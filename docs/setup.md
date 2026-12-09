@@ -66,7 +66,7 @@ rm /tmp/dossier-prod.env
 
 **Order: migrate first, then deploy.** The new version refuses to store anything until the schema matches (the collector answers 503 and the dashboard shows a "run migrate" message), while the old version keeps working on the migrated schema: migrations only add tables, columns, indexes and constraints the old version's writes already satisfy, and keep every key it upserts on. This is tested by replaying every 0.3 collector write against a migrated database.
 
-Migrations build their indexes inside one transaction, which is fine for small sites. On large tables that must keep taking writes, run `npx dossier migrate --concurrently` instead: it adds columns in a short transaction, then builds each index with `CREATE INDEX CONCURRENTLY` and validates constraints without blocking writes. If it is interrupted, run it again; an index left invalid by an interrupted concurrent build must be dropped first (`DROP INDEX CONCURRENTLY <name>`).
+Migrations build their indexes inside one transaction, which is fine for small sites. On large tables that must keep taking writes, run `npx dossier migrate --concurrently` instead: it adds columns in a short transaction, then builds each index with `CREATE INDEX CONCURRENTLY` and validates constraints without blocking writes. If it is interrupted, run it again: indexes an interrupted concurrent build left invalid are rebuilt in place, and the migration is only recorded once every index is valid.
 
 ### Any other Postgres
 
@@ -264,7 +264,7 @@ npx dossier site set shop ip_storage=truncated goals=signup:Signed\ up
 npx dossier site list
 ```
 
-Put the same script tag on each site, pointing at the shared collector (or at a path the site proxies to it). The collector picks the site from the page's origin: the site whose `hosts` contain it, else the `default` site's 0.3 rules, else the request is refused. Hosts can be exact (`shop.example.com`) or `*.example.com` for any subdomain. Configured and request hosts are normalized the same way (lowercase, internationalized names in punycode, ports 80 and 443 dropped), and the same host can belong to only one site, however it is written. When patterns of different sites overlap, the most specific wins: an exact host beats any wildcard, and `*.shop.example.com` beats `*.example.com`. Changes apply to running servers within 30 seconds.
+Put the same script tag on each site, pointing at the shared collector (or at a path the site proxies to it). The collector picks the site from the page's origin: the site whose `hosts` contain it, else the `default` site's 0.3 rules, else the request is refused. Hosts can be exact (`shop.example.com`) or `*.example.com` for any subdomain. Configured and request hosts are normalized the same way (lowercase, internationalized names in punycode, ports 80 and 443 dropped), and the same host can belong to only one site, however it is written. When patterns of different sites overlap, the most specific wins: an exact host beats any wildcard, and `*.shop.example.com` beats `*.example.com`. Changes apply to running servers within 30 seconds. A tracker (or custom integration) may also name its site with `site` in the request body or `?site=` on the collector URL; that only chooses among sites that accept the page's origin, so it never lets one site post as another.
 
 `dossier site set <id>` takes `--name`, `--hosts a,b` (replaces the list), `--add-host`, `--remove-host`, `--team true|false`, and `key=value` settings (`key=` removes one). Each setting falls back to the environment when unset:
 
@@ -306,13 +306,13 @@ An event with a `sid` of the same site is attached to that session (`"joined": "
 1. `form`: a session that sent `form_submit` (the tracker's `forms: true`) within 120 seconds before the event, the submit itself on the event's page if one is given (a newsletter signup on `/newsletter` never matches a `/contact` delivery);
 2. `page`: else a session that was on the event's page (query string ignored) within 30 minutes before it.
 
-With `ip`, only sessions from the same network that day qualify and the most recent wins. If the event's day is so old that its network salt is already deleted, the IP can no longer be compared and the event is stored without a session rather than joined on page and time alone. Without `ip` (or `vid`), a rule only matches when exactly one session qualifies, because page and time alone cannot tell two simultaneous visitors apart. An event that matches nothing is stored without a session. The join is exported as `joinSession` from `@trevor050/dossier/server` for other ingest paths.
+With `ip`, only sessions seen on the same network that day, at or before the event, qualify, and the most recent wins. If the event's day is so old that its network salt is already deleted, the IP can no longer be compared and the event is stored without a session rather than joined on page and time alone. Without `ip` (or `vid`), a rule only matches when exactly one session qualifies, because page and time alone cannot tell two simultaneous visitors apart. An event that matches nothing is stored without a session. The join is exported as `joinSession` from `@trevor050/dossier/server` for other ingest paths.
 
 ## Team exclusion
 
 Visits by you and your team skew small sites. Besides the [opt-out parameters](#staff-and-opt-out-parameters), Dossier recognizes team networks per UTC day:
 
-- **Team sites.** `npx dossier site add staff --hosts staff.example.com --team` (or `site set <id> --team true`). Any network that loads a team site is a team network for the rest of that UTC day, on every site of the instance, including its visits earlier that day. Bots do not count. Each request is judged on its own day: a tab left open across midnight gets today's verdict for today's events.
+- **Team sites.** `npx dossier site add staff --hosts staff.example.com --team` (or `site set <id> --team true`). Any network that loads a team site is a team network for the rest of that UTC day, on every site of the instance, including its visits earlier that day. Bots do not count. Each request is judged on its own day: a tab left open across midnight gets today's verdict for today's events. A visit (session) counts as team as soon as any of its requests did, and stays that way; events keep their own per-request flag.
 - **Cloudflare Access.** A network that opens the dashboard through [Cloudflare Access](#dashboard-sign-in) is a team network for the day.
 - **Server events** with `staff: true`, or sent with the IP of a team network, are flagged too.
 
@@ -475,7 +475,7 @@ Each entry is an event name, optionally followed by `:` and the label to show. L
 | `PORT`, `HOST` | `8787`, all | `dossier serve` port and interface (`--port`, `--host` win). |
 | `DOSSIER_TRUST_PROXY` | off | `dossier serve`: header to take the client IP from (`cf-connecting-ip`, `x-forwarded-for`), or `true` for X-Real-IP / X-Forwarded-For. Same as `--trust-proxy`. Only safe when Dossier is reachable solely through that proxy. |
 | `DOSSIER_TRUST_PROXY_HOPS` | `1` | Proxies that append to X-Forwarded-For in front of Dossier. The client is read that many entries from the right; entries a client sent itself are ignored. |
-| `DOSSIER_ALLOW_INSECURE_ACCESS_ISSUER` | off | Tests only: allows a plain-http loopback `DOSSIER_CF_TEAM_DOMAIN` when `NODE_ENV=production`. |
+| `DOSSIER_ALLOW_INSECURE_ACCESS_ISSUER` | off | Local testing only: `1` allows a plain-http loopback `DOSSIER_CF_TEAM_DOMAIN` (`http://127.0.0.1:<port>`). Never set it in production. |
 | `DOSSIER_RETENTION_INTERVAL_MIN` | `60` | `dossier serve`: minutes between retention runs; `0` turns the job off. |
 | `DOSSIER_LOG_FORMAT` | `text` (`json` off a TTY) | `json` for one JSON object per line. `dossier serve` uses JSON when stdout is not a terminal. |
 | `DOSSIER_LOG_REQUESTS` | off | `1` logs one line per request (method, path, status, time; never IPs). |

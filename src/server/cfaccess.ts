@@ -40,9 +40,10 @@ export type Fetcher = (url: string) => Promise<{ ok: boolean; status: number; js
 export function teamOrigin(teamDomain: string, env: NodeJS.ProcessEnv = process.env): string {
   const raw = teamDomain.trim().toLowerCase();
   const host = raw.replace(/^https?:\/\//, '').replace(/\/.*$/, '');
-  // Plain http only for a loopback issuer in local testing: never when NODE_ENV=production unless
+  // Plain http only for a loopback issuer, and only with DOSSIER_ALLOW_INSECURE_ACCESS_ISSUER=1
+  // (local testing). Every real Access team is https.
   // DOSSIER_ALLOW_INSECURE_ACCESS_ISSUER=1. A real Access team is always https.
-  const insecureOk = env.NODE_ENV !== 'production' || env.DOSSIER_ALLOW_INSECURE_ACCESS_ISSUER === '1';
+  const insecureOk = env.DOSSIER_ALLOW_INSECURE_ACCESS_ISSUER === '1';
   if (insecureOk && raw.startsWith('http://') && /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(host)) return `http://${host}`;
   return `https://${host}`;
 }

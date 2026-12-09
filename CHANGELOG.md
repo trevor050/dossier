@@ -32,12 +32,13 @@ Run `npx dossier migrate` after upgrading (adds migration 5). A 0.3 install keep
 ### Upgrade safety and hardening
 
 - Migration 5 keeps every key a 0.3 collector upserts on (identity edges stay keyed on `(a, b, kind)`, with non-default sites' signal nodes namespaced instead; the `default` site keeps `dossier_salts`, other sites use `dossier_site_salts`), so "migrate, then deploy" is safe; a test replays every 0.3 collector write against a migrated database. The instance-wide session date indexes that retention uses are kept.
-- `dossier migrate --concurrently` (also `serve --migrate --concurrently`) builds indexes with `CREATE INDEX CONCURRENTLY` and validates foreign keys outside the migration's transaction.
+- `dossier migrate --concurrently` (also `serve --migrate --concurrently`) builds indexes with `CREATE INDEX CONCURRENTLY` and validates foreign keys outside the migration's transaction. Indexes an interrupted run left invalid are rebuilt, and the migration is only recorded once all are valid.
+- A database that applied a pre-release migration 5 (0.4 development builds only) is refused with a message to recreate it.
 - Composite foreign keys (`sessions (site_id, vid)`, `events (site_id, sid)`) make cross-site sessions and events impossible even when two sites race to create the same id.
 - Hosts are normalized identically on both sides (punycode, default ports, trailing dot); the most specific pattern wins (exact over wildcard, longer wildcard over shorter), and the same host can belong to one site only.
 - `X-Forwarded-For` is read from the right (`DOSSIER_TRUST_PROXY_HOPS`, default 1); the Compose file publishes on 127.0.0.1 only.
-- Cloudflare Access keys: failed refreshes back off (up to 5 minutes), cached keys work for at most 6 hours past their TTL, then sign-in fails closed. A plain-http loopback issuer is refused when `NODE_ENV=production`.
-- Server events: an explicit `sid` is not attached when the event predates the session by more than 30 s; a form join needs the submit on the event's page; an IP whose day's salt is gone leaves the event unattached instead of joining on page alone.
+- Cloudflare Access keys: failed refreshes back off (up to 5 minutes), cached keys work for at most 6 hours past their TTL, then sign-in fails closed. A plain-http loopback issuer needs `DOSSIER_ALLOW_INSECURE_ACCESS_ISSUER=1` (local testing only).
+- Server events: an explicit `sid` is not attached when the event predates the session by more than 30 s; a form join needs the submit on the event's page; an IP whose day's salt is gone leaves the event unattached instead of joining on page alone; network evidence only counts if it was seen at or before the event.
 - Team status is decided per request (each event stores its own network hash), and staff events never count toward goals unless team traffic is included.
 - Site settings never echo `notify_url` (hosts only); retention is labeled instance-wide. Health reports a database outage as `database_unreachable`, and shutdown stays within its timeout even if the pool hangs.
 

@@ -427,27 +427,59 @@ export type MigrateOptions = {
   concurrently?: boolean;
 };
 
+/** Index names a migration's `post` statements create. */
+function postIndexes(m: Migration): string[] {
+  return (m.post ?? []).flatMap((p) => {
+    const match = /INDEX \{\{CONCURRENTLY\}\} IF NOT EXISTS (\w+)/.exec(p);
+    return match ? [match[1]!] : [];
+  });
+}
+
+/** Indexes among `names` that exist but are invalid (left by an interrupted CREATE INDEX CONCURRENTLY). */
+async function invalidIndexes(db: Db, names: string[]): Promise<string[]> {
+  if (!names.length) return [];
+  const { rows } = await db.query<{ name: string }>(
+    `SELECT c.relname AS name FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+      WHERE c.relname = ANY($1::text[]) AND NOT i.indisvalid`,
+    [names],
+  );
+  return rows.map((r) => r.name);
+}
+
 const postSql = (stmt: string, concurrently: boolean) => stmt.replaceAll('{{CONCURRENTLY}}', concurrently ? 'CONCURRENTLY' : '');
 
 /** Apply all pending migrations, each in its own transaction. Safe to run repeatedly. */
 export async function migrate(db: Db, log: (msg: string) => void = () => {}, opts: MigrateOptions = {}): Promise<string[]> {
   await db.exec(BOOKKEEPING);
   const done = new Set(await appliedMigrations(db));
+  await assertNoPrereleaseSchema(db, done);
   const applied: string[] = [];
   for (const m of MIGRATIONS) {
     if (done.has(m.id)) continue;
     log(`applying ${String(m.id).padStart(3, '0')}_${m.name}${opts.concurrently && m.post?.length ? ' (concurrently)' : ''}`);
     const record = `INSERT INTO dossier_migrations (id, name) VALUES (${m.id}, '${m.name}') ON CONFLICT (id) DO NOTHING;`;
+    // `IF NOT EXISTS` would skip an index an interrupted concurrent build left invalid: rebuild those
+    // in place (REINDEX keeps anything that depends on the index, unlike drop + create).
+    const names = postIndexes(m);
+    const broken = await invalidIndexes(db, names);
+    for (const name of broken) log(`  rebuilding invalid index ${name}`);
     if (!opts.concurrently || !m.post?.length) {
+      const rebuilds = broken.map((n) => `REINDEX INDEX ${n};`).join('\n');
       const post = (m.post ?? []).map((p) => `${postSql(p, false)};`).join('\n');
-      await db.exec(`BEGIN;\n${m.sql}\n${post}\n${record}\nCOMMIT;`);
+      await db.exec(`BEGIN;\n${m.sql}\n${rebuilds}\n${post}\n${record}\nCOMMIT;`);
     } else {
       // Every statement is idempotent, so an interrupted run is finished by running migrate again.
       await db.exec(`BEGIN;\n${m.sql}\nCOMMIT;`);
+      for (const name of broken) await db.exec(`REINDEX INDEX CONCURRENTLY ${name}`);
       for (const p of m.post) {
         const stmt = postSql(p, true);
         log(`  ${stmt.replace(/\s+/g, ' ').slice(0, 100)}`);
         await db.exec(stmt);
+      }
+      // Only record the migration once every index it builds is usable.
+      const stillBroken = await invalidIndexes(db, names);
+      if (stillBroken.length) {
+        throw new Error(`migration ${m.id}: index ${stillBroken.join(', ')} is invalid after a concurrent build; run dossier migrate again`);
       }
       await db.exec(record);
     }
@@ -466,13 +498,36 @@ export class SchemaNotReadyError extends Error {
   }
 }
 
+/**
+ * A development build of 0.4 shipped an earlier migration 5 to local databases. Those record
+ * migration 5 as applied but lack what the released one creates, and cannot be upgraded in
+ * place. Released installs never hit this.
+ */
+export class PrereleaseSchemaError extends SchemaNotReadyError {
+  constructor() {
+    super(5);
+    this.message =
+      'This database has a pre-release version of Dossier migration 5 (from a 0.4 development build): it records migration 5 as applied but lacks dossier_site_salts and the site foreign keys. It cannot be upgraded in place. Recreate the database (drop it, create it, run `npx dossier migrate`).';
+  }
+}
+
+async function assertNoPrereleaseSchema(db: Db, applied: Set<number>): Promise<void> {
+  if (!applied.has(5)) return;
+  const { rows } = await db.query<{ salts: string | null; fk: boolean }>(
+    `SELECT to_regclass('dossier_site_salts')::text AS salts,
+            EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'sessions_site_vid_fkey') AS fk`,
+  );
+  if (!rows[0]?.salts || !rows[0]?.fk) throw new PrereleaseSchemaError();
+}
+
 const readyDbs = new WeakSet<Db>();
 
-/** Throws SchemaNotReadyError when migrations are pending. Cached per process once ready. */
+/** Throws SchemaNotReadyError when migrations are pending (or the schema is a pre-release one). Cached per process once ready. */
 export async function assertSchemaReady(db: Db): Promise<void> {
   if (readyDbs.has(db)) return;
   const ids = await appliedMigrations(db);
   const current = ids.length ? Math.max(...ids) : 0;
   if (current < LATEST_MIGRATION) throw new SchemaNotReadyError(current);
+  await assertNoPrereleaseSchema(db, new Set(ids));
   readyDbs.add(db);
 }
