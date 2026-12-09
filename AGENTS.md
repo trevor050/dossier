@@ -3,7 +3,8 @@
 Self-hosted person-level analytics. Package `@trevor050/dossier` (not yet on npm). Canonical consumer: `trevor050/colgate-room-portfolio` (pixi canvas site; uses `enter/leave` for overlays, `sections: false`).
 
 ## Layout
-- `src/client/` tracker (`initDossier`), `clock.ts` (ActivityClock, DwellCounter: pure, tested), `privacy.ts`.
+- `src/client/` tracker (`initDossier`), `clock.ts` (ActivityClock, DwellCounter: pure, tested), `privacy.ts`. `persist`: localStorage|cookie|none|link (`resolvePersist`); `stores=false` gates every write.
+- `src/server/cookieless.ts` (daily salt in `dossier_salts`, `cl_` vids, `cs_` sids), `ipstore.ts` (truncate /24 /48, `storedIp`), `notify.ts` (claim in `link_notices`, formats, `inBackground` with Vercel waitUntil via `Symbol.for('@vercel/request-context')`).
 - `src/chunks/` esbuild-only entries (tracker IIFE, rrweb recorder, fingerprint). Excluded from tsc build.
 - `src/server/` Web `Request→Response` handlers: `collect.ts` (GET = tracker script/`?asset=`, POST events, POST `?kind=replay`), `admin/handler.ts` (HTML + `?api=` JSON + `?asset=`). `node.ts` adapts to node:http. `vercel/*.ts` = `export default { fetch }`.
 - `src/server/migrations.ts` append-only list. Never edit a shipped migration; add one. Runtime never runs DDL; `assertSchemaReady` caches per Db.
@@ -13,7 +14,8 @@ Self-hosted person-level analytics. Package `@trevor050/dossier` (not yet on npm
 
 ## Commands
 - `npm run build` (assets → tsc → postbuild version check). `npm test` (vitest, PGlite integration). `npm run typecheck`.
-- `npm run demo` → localhost:8787 (`/api/admin`, sample site at `/`).
+- `npm run demo` → localhost:8787 (`/api/admin`, sample site at `/`). Demo sets `DOSSIER_GOALS` (seed has goal events and one cookieless visitor).
+- `npx dossier notify-test [--return]` with `DOSSIER_NOTIFY_URL`; a local `node:http` listener is enough to check payloads.
 - `node scripts/e2e.mjs` (needs a server with sample site; `TOKEN=` for non-demo). `node scripts/screenshots.mjs docs/screenshots` (needs demo running). Both use `playwright-core@1.65.0` = cached chromium-1254; bumping it needs a matching browser download.
 - Local PG used for verification: `initdb .local/pg`, `pg_ctl -D .local/pg -o "-p 54329 -k $PWD/.local" start`.
 
@@ -23,7 +25,12 @@ Self-hosted person-level analytics. Package `@trevor050/dossier` (not yet on npm
 - Headless Chromium beacons carry `HeadlessChrome` UA even with context UA override; that correctly flags sessions as bots. e2e flushes + `optOut()` before navigating away.
 - `is_bot` is sticky (OR) per session unless `visitors.bot_override` is set.
 - Admin cookie Path = request pathname (`/api/admin`). Mount path agnostic; dashboard uses `location.pathname` as API base.
-- Tracker must not write storage before privacy checks (tested).
+- Tracker must not write storage before privacy checks (tested). In `persist: 'none'` / untagged `'link'` it must write nothing at all except the `?dossier=off` opt-out (tested with a prototype spy in client.test.ts: happy-dom storages are proxies, assigning `localStorage.setItem = fn` stores an item instead of patching).
+- client.test.ts: never leave a handle running (always assign to `handle` so afterEach stops it): leaked trackers react to later tests' pagehide/visibility events. happy-dom `Max-Age=0` cookies can survive the same millisecond; expire with a 1970 date.
+- Cookieless ingest: collector overwrites input vid/sid/scid/fpid BEFORE the `existing` lookup; it must never call `upsertIdentityEdges` or PTR/IPinfo for them, and stores `stricter(ipStorage, 'truncated')`. Everything that writes an IP must use `keptIp`, never raw `ip` (raw only for rate limit, hashing, lookups).
+- New cookieless sid = hash(vid, 30-min bucket) so racing requests agree; cannot collide with an older inactive session of the same vid in real time (tests use `cookielessSid(db, vid, now)` directly).
+- Notifications: decided only on a session's first link-carrying request (`!existing?.link_id`). `first` = no 'first' row for the link (partial unique index dedups races); `return` measured against sessions CREATED before this one, so a second tab never counts. Tests stub global fetch; keep `DOSSIER_NOTIFY_URL` unset elsewhere or tests hit the network.
+- Ids must match `[A-Za-z0-9_-]{6,128}`: test sids shorter than 6 chars get a silent 400.
 - Session timing source of truth = `session_pages` (one row per page load, highest `seq` wins, rolled up on read by `rollup.ts`). `sessions.active_seconds/sections/pages` are only a cache refreshed on write. Never add to running totals. No pageview id ⇒ `_legacy` key (last write wins, ordered by session_seconds).
 - Clicks: count via `admin/actions.ts` (`collapseActions`), never `COUNT(*)` over events; one action can be click_target+open_overlay or click_target+click_link.
 - E2E waits for real collector summaries before leaving each section. `E2E_OBSERVER_DELAY_MS=5000` stresses delayed browser visibility callbacks; fixed sleeps missed Projects in that case.
