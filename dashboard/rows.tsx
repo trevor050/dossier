@@ -55,7 +55,7 @@ export function LinkRow({ link }: { link: LinkSummary }) {
         <span class={`state ${link.opened ? 'yes' : 'no'}`} aria-hidden="true" />
         <span class="who">
           <strong>
-            {link.label}
+            <span class="name">{link.label}</span>
             <Goals goals={link.goals} />
           </strong>
           <span class="sub">
@@ -101,7 +101,7 @@ export function PersonRow({ person: p }: { person: PersonSummary }) {
         <span class={`state ${p.is_bot ? 'bot' : 'yes'}`} aria-hidden="true" />
         <span class="who">
           <strong class={p.name_source === 'pseudonym' ? 'pseudo' : ''}>
-            {p.name}
+            <span class="name">{p.name}</span>
             <Goals goals={p.goals} />
           </strong>
           <span class="sub">
