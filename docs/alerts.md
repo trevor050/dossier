@@ -87,11 +87,12 @@ Actions name environment variables (they must start with `DOSSIER_ALERT_`). The 
 - **Throttle.** One message per subject per `throttle_minutes` (default 30). Moments that arrive in between are kept and go out with the subject's next message. Urgent and forced moments skip it.
 - **Quiet aggregation.** With `quiet_seconds`, a subject waits until it has been quiet that long (at most `quiet_max_seconds`) and then goes out as one message.
 - **Backfill.** A new rule records moments older than `backfill_minutes` (default 15) as handled without sending: no history flood.
-- **Retries.** Each channel is its own delivery. A failed one is retried alone after 1, 2, 4 ... 30 minutes (8 attempts; a 4xx other than 408/429 stops at once); one that succeeded is never sent again. Long Discord messages are split into pieces and a retry continues after the delivered ones.
+- **Retries.** Each channel is its own delivery. A failed one is retried alone after 1, 2, 4 ... 30 minutes (8 attempts; a 4xx other than 408/429 stops at once); one that succeeded is never sent again. Long Discord messages are split into pieces and a retry continues after the delivered ones. A retry checks the rule as it is at that moment: switched to shadow (or `DOSSIER_ALERTS=shadow`) turns it into a shadow entry, disabled or deleted cancels it. Stored errors are a fixed class (`HTTP 502`, `timeout`, `network error`) plus a short snippet with every part of the URL, topic and token removed.
+- **Concurrency.** The throttle check, the claim, the delivery rows and the subject's last-message time are written in one transaction, serialized per rule and subject (a Postgres advisory lock), so several processes never send two digests for one subject and a crash in between loses nothing.
 
 ## Delivery log, test sends, API
 
-Every message is logged per channel in `alert_deliveries` with its title, text and request bodies: `sent`, `retrying`, `failed`, `shadow` (composed, not sent) or `test`. **Test** (dashboard) or `dossier alerts test <rule>` composes what the rule would send now for its most recent subject and logs it as a test; it never sends. The log is kept `DOSSIER_ALERT_LOG_DAYS` (default 30).
+Every message is logged per channel in `alert_deliveries` with its title, text and request bodies: `sent`, `retrying`, `failed`, `cancelled` (rule disabled before it went out), `shadow` (composed, not sent) or `test`. **Test** (dashboard) or `dossier alerts test <rule>` composes what the rule would send now for its most recent subject and logs it as a test; it never sends. The log is kept `DOSSIER_ALERT_LOG_DAYS` (default 30).
 
 ```
 GET  ?api=alerts                       rules, global mode, which channel variables are set (never their values)

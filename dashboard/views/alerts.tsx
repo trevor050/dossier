@@ -28,7 +28,7 @@ type AlertsData = {
 };
 
 const STATUS_LABEL: Record<DeliveryRow['status'], string> = {
-  pending: 'sending', sent: 'sent', failed: 'retrying', dead: 'failed', shadow: 'shadow', test: 'test',
+  pending: 'sending', sent: 'sent', failed: 'retrying', dead: 'failed', cancelled: 'cancelled', shadow: 'shadow', test: 'test',
 };
 
 export function AlertsPanel({ demo }: { demo: boolean }) {

@@ -1,6 +1,6 @@
 import { detectFormat } from '../notify.js';
 import type { Message } from './compose.js';
-import { chunks, clean, ntfyCap, slack } from './escape.js';
+import { chunks, clean, md, mdLines, ntfyCap, slack } from './escape.js';
 import type { ActionSpec, ActionType } from './spec.js';
 
 /**
@@ -56,7 +56,7 @@ export function buildPayload(action: ActionSpec, msg: Message, env: Env): Payloa
   const detail = detailFor(action, msg, env);
   const text = detail === 'full' ? msg.full : msg.minimal;
   if (action.type === 'discord') {
-    const content = detail === 'full' ? msg.discord : `**${clean(msg.title)}**\n${clean(text)}`;
+    const content = detail === 'full' ? msg.discord : `**${md(msg.title)}**\n${mdLines(text)}`;
     return { type: 'discord', detail, done: 0, bodies: chunks(content).map((c) => ({ content: c, allowed_mentions: { parse: [] } })) };
   }
   if (action.type === 'ntfy') {
@@ -71,7 +71,7 @@ export function buildPayload(action: ActionSpec, msg: Message, env: Env): Payloa
   // Generic webhook: Discord and Slack URLs get their own shapes, anything else JSON.
   const format = detectFormat(env[action.url_env] ?? '');
   if (format === 'discord') {
-    const content = detail === 'full' ? msg.discord : `**${clean(msg.title)}**\n${clean(text)}`;
+    const content = detail === 'full' ? msg.discord : `**${md(msg.title)}**\n${mdLines(text)}`;
     return { type: 'webhook', detail, done: 0, bodies: chunks(content).map((c) => ({ content: c, allowed_mentions: { parse: [] } })) };
   }
   if (format === 'slack') return { type: 'webhook', detail, done: 0, bodies: [{ text: slack(`*${msg.title}*\n${text}`) }] };
@@ -83,11 +83,56 @@ export function buildPayload(action: ActionSpec, msg: Message, env: Env): Payloa
 
 export type SendResult = { ok: true } | { ok: false; error: string; retryAfterMs?: number; permanent: boolean; done: number };
 
-/** Scrub anything secret (URL, topic, token) out of an error before it is stored or logged. */
-function redact(text: string, secrets: Array<string | undefined>): string {
+/**
+ * Every secret-bearing piece of a channel's configuration: the whole URL, its origin-less forms,
+ * each path segment (ntfy topic, Discord webhook id and token), query values, user info and the
+ * bearer token. Short pieces (under 4 characters) cannot be told apart from ordinary text and are
+ * left alone; they carry no secret on their own.
+ */
+export function secretParts(url: string | undefined, token: string | undefined): string[] {
+  const parts = new Set<string>();
+  const add = (v: string | null | undefined) => {
+    if (v && v.length >= 4) {
+      parts.add(v);
+      try {
+        const dec = decodeURIComponent(v);
+        if (dec.length >= 4) parts.add(dec);
+      } catch {
+        /* not URI-encoded */
+      }
+    }
+  };
+  add(token);
+  if (url) {
+    add(url);
+    try {
+      const u = new URL(url);
+      add(u.host + u.pathname);
+      add(u.pathname);
+      for (const seg of u.pathname.split('/')) add(seg);
+      for (const v of u.searchParams.values()) add(v);
+      add(u.username);
+      add(u.password);
+    } catch {
+      /* not a URL: the whole string is already covered */
+    }
+  }
+  // Longest first, so a whole URL is replaced before its pieces.
+  return [...parts].sort((a, b) => b.length - a.length);
+}
+
+/** Replace every secret part (case-insensitive), then any remaining URL, BEFORE truncating. */
+export function redact(text: string, secrets: readonly string[], max = 160): string {
   let out = text;
-  for (const s of secrets) if (s && s.length >= 4) out = out.split(s).join('[redacted]');
-  return out.replace(/https?:\/\/\S+/g, '[url]').slice(0, 300);
+  for (const s of secrets) out = out.replace(new RegExp(s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), '[redacted]');
+  out = out.replace(/https?:\/\/\S+/gi, '[url]').replace(/[\x00-\x1f\x7f]+/g, ' ').trim();
+  return out.length > max ? `${out.slice(0, max)}…` : out;
+}
+
+/** Stored error: a fixed class plus a short, redacted snippet of what the server said. */
+function errorText(kind: string, detail: string, secrets: readonly string[]): string {
+  const snippet = redact(detail, secrets, 120);
+  return snippet ? `${kind}: ${snippet}` : kind;
 }
 
 /** Deliver a payload's remaining bodies. Never throws. */
@@ -95,6 +140,7 @@ export async function sendPayload(action: ActionSpec, payload: Payload, env: Env
   const url = env[action.url_env];
   const token = action.token_env ? env[action.token_env] : undefined;
   let done = payload.done;
+  const secrets = secretParts(url, token);
   if (!url || !/^https?:\/\//i.test(url)) return { ok: false, error: `${action.url_env} is not set to an http(s) URL`, permanent: false, done };
   let target = url;
   const headers: Record<string, string> = { 'content-type': 'application/json', 'user-agent': USER_AGENT };
@@ -112,19 +158,20 @@ export async function sendPayload(action: ActionSpec, payload: Payload, env: Env
       }
       const res = await fetchFn(target, { method: 'POST', headers, body: JSON.stringify(body), signal: AbortSignal.timeout(SEND_TIMEOUT_MS) });
       if (!res.ok) {
-        const detail = (await res.text().catch(() => '')).slice(0, 200);
+        // Read a bounded amount; redaction happens on the full read text, truncation after it.
+        const detail = (await res.text().catch(() => '')).slice(0, 4000);
         const retryAfter = Number(res.headers.get('retry-after'));
         const permanent = res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429;
         return {
-          ok: false, error: redact(`HTTP ${res.status}${detail ? ` ${detail}` : ''}`, [url, token]), permanent, done,
+          ok: false, error: errorText(`HTTP ${res.status}`, detail, secrets), permanent, done,
           ...(Number.isFinite(retryAfter) && retryAfter > 0 ? { retryAfterMs: Math.min(retryAfter * 1000, 3_600_000) } : {}),
         };
       }
     }
     return { ok: true };
   } catch (err) {
-    const msg = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
-    return { ok: false, error: redact(msg, [url, token]), permanent: false, done };
+    const kind = err instanceof Error && err.name === 'TimeoutError' ? 'timeout' : 'network error';
+    return { ok: false, error: errorText(kind, err instanceof Error ? err.message : String(err), secrets), permanent: false, done };
   }
 }
 

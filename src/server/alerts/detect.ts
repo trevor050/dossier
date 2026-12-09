@@ -10,7 +10,7 @@ import { LOOKUP_EVENTS, OPTOUT_RE } from '../outreach/adapter.js';
 import { outreachModel, type OutreachModel, type UnitRecord } from '../outreach/model.js';
 import { orgKind, targetMatcher } from '../outreach/score.js';
 import type { Site } from '../sites.js';
-import { pageMatches, type TriggerSpec, type TriggerType } from './spec.js';
+import { configKey, pageMatches, type TriggerSpec, type TriggerType } from './spec.js';
 
 /**
  * Moment detection
@@ -76,6 +76,8 @@ export type Moment = {
   facts: MomentFacts;
   /** Inbox moments: the stored line. */
   message?: InboxMessage;
+  /** Configurable triggers (intent pages/CTA, server event types/fields): the trigger options that produced it. Unset = any. */
+  config?: string;
 };
 
 export type SessionFacts = {
@@ -338,9 +340,13 @@ export async function detectMoments(db: Db, site: Site, opts: DetectOptions = {}
   const push = (m: Omit<Moment, 'mini' | 'force' | 'named'> & { mini?: string; force?: boolean }) => {
     out.push({ ...m, mini: m.mini ?? m.label, force: m.force ?? m.urgent, named: m.subject.startsWith('p:') || m.subject.startsWith('org:') });
   };
-  const intentTrigger = triggers.find((t) => t.type === 'intent');
-  const intentPages = intentTrigger?.pages ?? DEFAULT_INTENT_PAGES;
-  const cta = new RegExp(intentTrigger?.cta ?? DEFAULT_CTA, 'i');
+  // Each distinct intent configuration is evaluated on its own and its moments carry its config key,
+  // so one rule's intent pages or call-to-action pattern never leak into another rule.
+  const intentConfigs = new Map<string, { pages: string[]; cta: RegExp }>();
+  for (const t of triggers.filter((x) => x.type === 'intent')) {
+    intentConfigs.set(configKey(t), { pages: t.pages ?? DEFAULT_INTENT_PAGES, cta: new RegExp(t.cta ?? DEFAULT_CTA, 'i') });
+  }
+  if (!intentConfigs.size) intentConfigs.set(configKey({ type: 'intent' }), { pages: DEFAULT_INTENT_PAGES, cta: new RegExp(DEFAULT_CTA, 'i') });
   const checkPage = site.settings.sender_check_page ? pathOf(site.settings.sender_check_page) : null;
 
   for (const s of sessions.values()) {
@@ -414,10 +420,10 @@ export async function detectMoments(db: Db, site: Site, opts: DetectOptions = {}
       }
       if (!subject) continue;
       const f = facts(v, { page: e?.page ?? it.c?.page ?? it.view ?? null });
-      const intent = (key: string, label: string, mini?: string) =>
-        push({ ...base, key: `intent:${v.sid}:${key}`, trigger: 'intent', kind: 'intent', at: it.t, subject, label, mini, urgent: false, facts: f });
+      const intent = (key: string, label: string, mini?: string, config?: string) =>
+        push({ ...base, key: `intent:${v.sid}:${key}`, trigger: 'intent', kind: 'intent', at: it.t, subject, label, mini, urgent: false, facts: f, config });
       if (it.view !== undefined) {
-        if (pageMatches(intentPages, it.view)) intent(`view:${it.view}`, `viewed ${it.view}`);
+        for (const [ck, cfg] of intentConfigs) if (pageMatches(cfg.pages, it.view)) intent(`view:${it.view}`, `viewed ${it.view}`, undefined, ck);
       } else if (it.c) {
         const c = it.c;
         const target = c.target;
@@ -430,8 +436,8 @@ export async function detectMoments(db: Db, site: Site, opts: DetectOptions = {}
         } else if (c.type === 'email') {
           const addr = target.slice(7).split('?')[0]!;
           intent(`click:mailto:${addr}`, `clicked to email ${addr}`);
-        } else if (c.label && cta.test(c.label)) {
-          intent(`click:${c.label.slice(0, 40)}`, `clicked "${c.label.slice(0, 60)}"`);
+        } else if (c.label) {
+          for (const [ck, cfg] of intentConfigs) if (cfg.cta.test(c.label)) intent(`click:${c.label.slice(0, 40)}`, `clicked "${c.label.slice(0, 60)}"`, undefined, ck);
         }
       } else if (e) {
         if (e.type === 'form_start' || e.type === 'form_submit') {
@@ -555,7 +561,7 @@ export async function detectMoments(db: Db, site: Site, opts: DetectOptions = {}
       const subject = (e.s && !e.s.scanner ? subjectOf(e.s) : null) ?? (e.s ? `sess:${e.s.visit.sid}` : e.net ? `net:${e.net}` : `anon:${e.ts}`);
       const detail = ['domain', 'topic', 'label', 'outcome', 'value'].map((k) => str(e.data?.[k])).filter(Boolean).join(', ');
       push({
-        key: `event:${e.type}:${new Date(e.ts).toISOString()}:${e.s?.visit.sid ?? e.net ?? ''}`, trigger: 'server_event', kind: 'event', at: e.ts, subject,
+        key: `event:${e.type}:${new Date(e.ts).toISOString()}:${e.s?.visit.sid ?? e.net ?? ''}`, trigger: 'server_event', kind: 'event', at: e.ts, subject, config: configKey(t),
         sid: e.s?.visit.sid ?? null, sessionStart: e.s?.visit.start ?? null, label: `${e.type.replace(/_/g, ' ')}${detail ? ` (${detail})` : ''}${e.page ? ` on ${pathOf(e.page)}` : ''}`,
         mini: e.type.replace(/_/g, ' '), urgent: false, facts: { ...facts(e.s?.visit ?? null), staff: e.staff, page: e.page },
       });

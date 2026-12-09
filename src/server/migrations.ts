@@ -650,7 +650,7 @@ export const MIGRATIONS: Migration[] = [
         channel_type TEXT NOT NULL,
         payload JSONB,
         mode TEXT NOT NULL CHECK (mode IN ('live', 'shadow', 'test')),
-        status TEXT NOT NULL CHECK (status IN ('pending', 'sent', 'failed', 'dead', 'shadow', 'test')),
+        status TEXT NOT NULL CHECK (status IN ('pending', 'sent', 'failed', 'dead', 'cancelled', 'shadow', 'test')),
         urgent BOOLEAN NOT NULL DEFAULT false,
         attempts INTEGER NOT NULL DEFAULT 0,
         next_attempt_at TIMESTAMPTZ,

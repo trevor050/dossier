@@ -299,3 +299,10 @@ export function pageMatches(patterns: readonly string[], page: string | null | u
     return p === (pat.replace(/\/+$/, '') || '/');
   });
 }
+
+/** Identity of a configurable trigger's options (moments carry it; a rule only takes its own). */
+export function configKey(t: TriggerSpec): string {
+  if (t.type === 'intent') return JSON.stringify(['intent', t.pages ?? null, t.cta ?? null]);
+  if (t.type === 'server_event') return JSON.stringify(['server_event', t.events ?? null, t.props ?? null]);
+  return '';
+}
