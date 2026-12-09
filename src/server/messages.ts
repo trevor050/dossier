@@ -391,12 +391,13 @@ type SessionInfo = {
   geo: Record<string, unknown> | null;
   ipinfo: Record<string, unknown> | null;
   net_hash: string | null;
+  net_org: string | null;
   started_at: Date | string;
 };
 
 async function sessionInfo(db: Db, siteId: string, sid: string): Promise<SessionInfo | null> {
   const { rows } = await db.query<SessionInfo>(
-    `SELECT sid, vid, staff, geo, ipinfo, net_hash, started_at FROM sessions WHERE sid = $1 AND site_id = $2`,
+    `SELECT sid, vid, staff, geo, ipinfo, net_hash, net_org, started_at FROM sessions WHERE sid = $1 AND site_id = $2`,
     [sid, siteId],
   );
   return rows[0] ?? null;
@@ -473,7 +474,10 @@ export async function storeMessage(db: Db, site: Site, m: MessageInput, opts: St
   const geo = session?.geo ?? session?.ipinfo ?? null;
   const placeOf = (k: string) => (geo && typeof geo[k] === 'string' && geo[k] ? (geo[k] as string) : null);
   const hasOwnPlace = Boolean(m.city || m.region || m.country);
-  const org = (m.ip ? networkOrg(m.ip) : undefined) ?? (typeof session?.ipinfo?.org === 'string' ? session.ipinfo.org : null);
+  const org =
+    (m.ip ? networkOrg(m.ip) : undefined) ??
+    (typeof session?.ipinfo?.org === 'string' ? session.ipinfo.org : null) ??
+    (typeof session?.net_org === 'string' ? session.net_org : null);
 
   const { rows } = await db.query<Record<string, unknown>>(
     `INSERT INTO messages (id, site_id, external_id, kind, thread, sender, topic, topic_label, subject, name, email, org, phone, fields,
