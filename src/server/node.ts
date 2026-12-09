@@ -6,12 +6,18 @@ export type NodeListenerOptions = {
   /**
    * Where the client IP comes from.
    * - `false` (default): the socket's remote address.
-   * - `true`: X-Real-IP, then the first X-Forwarded-For entry (0.3 behavior).
-   * - a header name, e.g. `cf-connecting-ip`: that header (first entry for list headers),
-   *   falling back to the socket address when a request arrives without it.
-   * Only trust a header your own proxy sets and overwrites, or clients can pick their IP.
+   * - `true`: X-Real-IP, else X-Forwarded-For as below.
+   * - a header name, e.g. `cf-connecting-ip`: that header, falling back to the socket address
+   *   when a request arrives without it.
+   * X-Forwarded-For is read from the right: proxies append the address they received from, so
+   * with `trustedHops` proxies in front the client is the entry `trustedHops` from the end.
+   * Entries to its left are whatever the client sent and are ignored.
+   * Only trust a header your own proxy sets and overwrites, and only expose Dossier through that
+   * proxy, or clients can pick their IP.
    */
   trustProxy?: boolean | string;
+  /** Proxies that append to X-Forwarded-For in front of this server. Default 1. */
+  trustedHops?: number;
   /** Receives background work (notifications) so a server can wait for it on shutdown. */
   waitUntil?: (promise: Promise<unknown>) => void;
 };
@@ -26,14 +32,29 @@ export function parseTrustProxy(value: string | boolean | undefined | null): boo
   return v;
 }
 
-export function nodeClientIp(req: IncomingMessage, trustProxy: boolean | string = false): string | undefined {
+function headerValue(req: IncomingMessage, name: string): string | undefined {
+  const raw = req.headers[name];
+  return Array.isArray(raw) ? raw.join(',') : raw;
+}
+
+/** The client entry of an X-Forwarded-For list: `hops` from the right (1 = the last, added by the nearest proxy). */
+export function forwardedFor(value: string | undefined, hops = 1): string | null {
+  if (!value) return null;
+  const list = value.split(',').map((v) => v.trim()).filter(Boolean);
+  const entry = list[list.length - Math.max(1, Math.trunc(hops))];
+  return entry ? normalizeIp(entry) : null;
+}
+
+export function nodeClientIp(req: IncomingMessage, trustProxy: boolean | string = false, trustedHops = 1): string | undefined {
   if (typeof trustProxy === 'string') {
-    const raw = req.headers[trustProxy];
-    const first = (Array.isArray(raw) ? raw[0] : raw)?.split(',')[0];
-    const ip = first ? normalizeIp(first) : null;
+    const ip =
+      trustProxy === 'x-forwarded-for'
+        ? forwardedFor(headerValue(req, trustProxy), trustedHops)
+        : normalizeIp(headerValue(req, trustProxy)?.split(',')[0] ?? '');
     if (ip) return ip;
   } else if (trustProxy) {
-    return undefined; // let clientIp() read X-Real-IP / X-Forwarded-For
+    const ip = normalizeIp(headerValue(req, 'x-real-ip') ?? '') ?? forwardedFor(headerValue(req, 'x-forwarded-for'), trustedHops);
+    if (ip) return ip;
   }
   return req.socket.remoteAddress ?? undefined;
 }
@@ -59,7 +80,7 @@ export function toNodeListener(handler: Handler, opts: NodeListenerOptions = {})
         ...(hasBody ? { duplex: 'half' } : {}),
       } as RequestInit);
 
-      const ip = nodeClientIp(req, opts.trustProxy ?? false);
+      const ip = nodeClientIp(req, opts.trustProxy ?? false, opts.trustedHops ?? 1);
       const response = await handler(request, { ...(ip ? { ip } : {}), ...(opts.waitUntil ? { waitUntil: opts.waitUntil } : {}) });
 
       res.statusCode = response.status;

@@ -3,7 +3,7 @@ import type { Db } from './db.js';
 import { HttpError, json, logError, normalizeIp, readJson, text, type RequestContext } from './http.js';
 import { joinSession, type JoinRule } from './join.js';
 import { assertSchemaReady, SchemaNotReadyError } from './migrations.js';
-import { isTeamNetwork, networkHashesBetween } from './network.js';
+import { isTeamNetwork, networkHashesBetween, networkHashOn } from './network.js';
 import { RateLimiter } from './security.js';
 import { siteForServerKey, type Site } from './sites.js';
 import { cleanString, type Result } from './validate.js';
@@ -27,6 +27,9 @@ export const SERVER_LIMITS = {
   /** Backends may send a little late; older events are refused. */
   maxAgeDays: 7,
 } as const;
+
+/** An event with an explicit sid may be dated this much before its session's start (backend vs browser clocks). */
+export const SID_SKEW_MS = 30_000;
 
 const NAME_RE = /^[A-Za-z][A-Za-z0-9_:.-]{0,63}$/;
 const ID_RE = /^[A-Za-z0-9_-]{6,128}$/;
@@ -112,15 +115,24 @@ export async function storeServerEvents(db: Db, site: Site, events: ServerEventI
     let joined: StoredServerEvent['joined'] = null;
     let sessionStaff = false;
 
+    // The event's own-day hash. With an IP whose day's salt is gone, no network can be compared,
+    // and joining on page and time alone would ignore what the caller told us: leave it unattached.
+    const ownHash = e.ip ? await networkHashOn(db, e.ip, e.ts) : null;
+    const networkUnknown = Boolean(e.ip) && !ownHash;
+
     if (e.sid) {
-      const { rows } = await db.query<{ sid: string; vid: string; staff: boolean }>(
-        `SELECT sid, vid, staff FROM sessions WHERE sid = $1 AND site_id = $2`,
+      const { rows } = await db.query<{ sid: string; vid: string; staff: boolean; started_at: Date | string }>(
+        `SELECT sid, vid, staff, started_at FROM sessions WHERE sid = $1 AND site_id = $2`,
         [e.sid, site.id],
       );
-      if (rows[0]) [sid, vid, joined, sessionStaff] = [rows[0].sid, rows[0].vid, 'sid', rows[0].staff];
+      const row = rows[0];
+      // Never attach to a session that started after the event (beyond a small clock-skew allowance).
+      if (row && e.ts.getTime() >= new Date(row.started_at).getTime() - SID_SKEW_MS) {
+        [sid, vid, joined, sessionStaff] = [row.sid, row.vid, 'sid', row.staff];
+      }
     }
-    const netHashes = e.ip ? await networkHashesBetween(db, e.ip, new Date(e.ts.getTime() - 30 * 60_000), e.ts) : [];
-    if (!sid) {
+    if (!sid && !networkUnknown) {
+      const netHashes = e.ip ? await networkHashesBetween(db, e.ip, new Date(e.ts.getTime() - 30 * 60_000), e.ts) : [];
       const vidOk = e.vid
         ? (await db.query(`SELECT 1 FROM visitors WHERE vid = $1 AND site_id = $2`, [e.vid, site.id])).rows.length > 0
         : false;
@@ -130,9 +142,9 @@ export async function storeServerEvents(db: Db, site: Site, events: ServerEventI
         sessionStaff = (await db.query<{ staff: boolean }>(`SELECT staff FROM sessions WHERE sid = $1`, [sid])).rows[0]?.staff === true;
       } else if (vidOk) vid = e.vid;
     }
-    // The hash stored with the event is for its own day; it only matches that day's sessions and team networks.
-    const ownHash = netHashes[netHashes.length - 1] ?? null;
-    const staff = e.staff || sessionStaff || site.settings.team === true || (await isTeamNetwork(db, ownHash));
+    // Team status is the event's own: its flag, a team site, or its network being team on its day.
+    // Without an IP, an attached event inherits its session's flag.
+    const staff = e.staff || site.settings.team === true || (await isTeamNetwork(db, ownHash)) || (!e.ip && sessionStaff);
 
     const { rows } = await db.query<{ id: string | number }>(
       `INSERT INTO events (sid, vid, ts, type, seq, data, site_id, staff, page, net_hash, source, joined_by)

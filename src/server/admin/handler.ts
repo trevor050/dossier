@@ -253,13 +253,13 @@ export function createAdminHandler(options: AdminOptions = {}): Handler {
           case 'person': {
             const id = q(url, 'id');
             if (!id) return json({ error: 'missing id' }, { status: 400 });
-            const data = await api.person(db, config, siteId, id, days(url, 3650));
+            const data = await api.person(db, config, siteId, id, days(url, 3650), scope.includeStaff);
             return data ? json(data) : json({ error: 'not_found' }, { status: 404 });
           }
           case 'session': {
             const sid = q(url, 'sid');
             if (!sid) return json({ error: 'missing sid' }, { status: 400 });
-            const data = await api.session(db, config, siteId, sid);
+            const data = await api.session(db, config, siteId, sid, scope.includeStaff);
             return data ? json(data) : json({ error: 'not_found' }, { status: 404 });
           }
           case 'replay': {

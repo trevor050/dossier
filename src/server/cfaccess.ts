@@ -17,6 +17,10 @@ const LEEWAY_SECONDS = 60;
 const JWKS_TTL_MS = 60 * 60_000;
 /** An unknown key id refetches at most this often (a forged kid cannot hammer Cloudflare). */
 const JWKS_MIN_REFRESH_MS = 30_000;
+/** Longest wait between attempts while fetches keep failing. */
+const JWKS_MAX_BACKOFF_MS = 5 * 60_000;
+/** How long past their TTL cached keys stay usable while Cloudflare cannot be reached. */
+export const JWKS_STALE_GRACE_MS = 6 * 60 * 60_000;
 
 export type AccessConfig = {
   /** `myteam.cloudflareaccess.com` (with or without https://). */
@@ -33,17 +37,33 @@ export class AccessError extends Error {}
 
 export type Fetcher = (url: string) => Promise<{ ok: boolean; status: number; json(): Promise<unknown> }>;
 
-export function teamOrigin(teamDomain: string): string {
+export function teamOrigin(teamDomain: string, env: NodeJS.ProcessEnv = process.env): string {
   const raw = teamDomain.trim().toLowerCase();
   const host = raw.replace(/^https?:\/\//, '').replace(/\/.*$/, '');
-  // Plain http only for a loopback issuer (local testing); a real Access team is always https.
-  if (raw.startsWith('http://') && /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(host)) return `http://${host}`;
+  // Plain http only for a loopback issuer in local testing: never when NODE_ENV=production unless
+  // DOSSIER_ALLOW_INSECURE_ACCESS_ISSUER=1. A real Access team is always https.
+  const insecureOk = env.NODE_ENV !== 'production' || env.DOSSIER_ALLOW_INSECURE_ACCESS_ISSUER === '1';
+  if (insecureOk && raw.startsWith('http://') && /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(host)) return `http://${host}`;
   return `https://${host}`;
 }
 
-type CachedKeys = { keys: Map<string, KeyObject>; fetchedAt: number; lastAttempt: number };
+type CachedKeys = {
+  keys: Map<string, KeyObject> | null;
+  fetchedAt: number;
+  /** No fetch before this time (refresh spacing after success, backoff after failures). */
+  nextAttemptAt: number;
+  failures: number;
+};
 
-/** JWKS cache per team. One instance per process is enough. */
+/**
+ * JWKS cache per team. One instance per process is enough.
+ *
+ * Keys are refetched after JWKS_TTL_MS, or early when a token names an unknown key id, never
+ * more often than JWKS_MIN_REFRESH_MS. A failed fetch backs off exponentially (up to
+ * JWKS_MAX_BACKOFF_MS) instead of retrying on every request. While Cloudflare is unreachable
+ * the last keys keep working for JWKS_STALE_GRACE_MS past their TTL; after that verification
+ * fails closed until a fetch succeeds.
+ */
 export class JwksCache {
   private teams = new Map<string, CachedKeys>();
   private inflight = new Map<string, Promise<void>>();
@@ -53,39 +73,46 @@ export class JwksCache {
   async key(teamDomain: string, kid: string, now = Date.now()): Promise<KeyObject | null> {
     const origin = teamOrigin(teamDomain);
     let entry = this.teams.get(origin);
-    const stale = !entry || now - entry.fetchedAt > JWKS_TTL_MS;
-    const unknown = entry && !entry.keys.has(kid) && now - entry.lastAttempt > JWKS_MIN_REFRESH_MS;
-    if (stale || unknown) {
-      await this.refresh(origin, now).catch((err) => {
-        // Keep serving cached keys when Cloudflare is briefly unreachable.
-        if (!this.teams.get(origin)) throw err;
-      });
+    const fresh = Boolean(entry?.keys) && now - entry!.fetchedAt <= JWKS_TTL_MS;
+    const unknown = Boolean(entry?.keys) && !entry!.keys!.has(kid);
+    if ((!fresh || unknown) && now >= (entry?.nextAttemptAt ?? 0)) {
+      await this.refresh(origin, now).catch(() => {});
       entry = this.teams.get(origin);
     }
-    return entry?.keys.get(kid) ?? null;
+    if (!entry?.keys) throw new AccessError('Access signing keys are unavailable');
+    if (now - entry.fetchedAt > JWKS_TTL_MS + JWKS_STALE_GRACE_MS) {
+      throw new AccessError('Access signing keys are stale and could not be refreshed');
+    }
+    return entry.keys.get(kid) ?? null;
   }
 
   private refresh(origin: string, now: number): Promise<void> {
     const running = this.inflight.get(origin);
     if (running) return running;
-    const prev = this.teams.get(origin);
-    if (prev) prev.lastAttempt = now;
     const job = (async () => {
-      const res = await this.fetcher(`${origin}/cdn-cgi/access/certs`);
-      if (!res.ok) throw new AccessError(`could not fetch Access keys: HTTP ${res.status}`);
-      const body = (await res.json()) as { keys?: unknown };
-      const keys = new Map<string, KeyObject>();
-      for (const jwk of Array.isArray(body.keys) ? body.keys : []) {
-        const k = jwk as JsonWebKey & { kid?: string; kty?: string; alg?: string; use?: string };
-        if (!k.kid || k.kty !== 'RSA' || (k.alg && k.alg !== 'RS256') || (k.use && k.use !== 'sig')) continue;
-        try {
-          keys.set(k.kid, createPublicKey({ key: k, format: 'jwk' }));
-        } catch {
-          // skip malformed keys
+      const prev = this.teams.get(origin);
+      try {
+        const res = await this.fetcher(`${origin}/cdn-cgi/access/certs`);
+        if (!res.ok) throw new AccessError(`could not fetch Access keys: HTTP ${res.status}`);
+        const body = (await res.json()) as { keys?: unknown };
+        const keys = new Map<string, KeyObject>();
+        for (const jwk of Array.isArray(body.keys) ? body.keys : []) {
+          const k = jwk as JsonWebKey & { kid?: string; kty?: string; alg?: string; use?: string };
+          if (!k.kid || k.kty !== 'RSA' || (k.alg && k.alg !== 'RS256') || (k.use && k.use !== 'sig')) continue;
+          try {
+            keys.set(k.kid, createPublicKey({ key: k, format: 'jwk' }));
+          } catch {
+            // skip malformed keys
+          }
         }
+        if (!keys.size) throw new AccessError('Access key set has no RS256 keys');
+        this.teams.set(origin, { keys, fetchedAt: now, nextAttemptAt: now + JWKS_MIN_REFRESH_MS, failures: 0 });
+      } catch (err) {
+        const failures = (prev?.failures ?? 0) + 1;
+        const backoff = Math.min(JWKS_MIN_REFRESH_MS * 2 ** (failures - 1), JWKS_MAX_BACKOFF_MS);
+        this.teams.set(origin, { keys: prev?.keys ?? null, fetchedAt: prev?.fetchedAt ?? 0, nextAttemptAt: now + backoff, failures });
+        throw err;
       }
-      if (!keys.size) throw new AccessError('Access key set has no RS256 keys');
-      this.teams.set(origin, { keys, fetchedAt: now, lastAttempt: now });
     })().finally(() => this.inflight.delete(origin));
     this.inflight.set(origin, job);
     return job;

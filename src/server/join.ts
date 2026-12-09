@@ -8,12 +8,15 @@ import type { Db } from './db.js';
  * or to none. Rules, in order:
  *
  *   1. `form`: a session that sent a form submit event (FORM_SUBMIT_EVENTS) within
- *      FORM_WINDOW_SECONDS before the event, on the event's page when one is given.
+ *      FORM_WINDOW_SECONDS before the event, the submit itself on the event's page when
+ *      one is given (a session that visited /contact earlier and submitted on /newsletter
+ *      does not match a /contact delivery).
  *   2. `page`: a session that was on the event's page within PAGE_WINDOW_MINUTES before it.
  *
  * Always: same site; the session started at or before the event (never one that
  * starts after it); not a bot; and, when the event carries an IP, the same daily
- * network hash. With a network or a visitor id, the most recent match wins. With
+ * network hash (on the session, or on any of its requests: networks change mid-visit and
+ * a visit can cross UTC midnight). With a network or a visitor id, the most recent match wins. With
  * neither, a rule only matches when exactly one session qualifies, because page and
  * time alone cannot tell two simultaneous visitors apart.
  */
@@ -57,13 +60,13 @@ export async function joinSession(db: Db, q: JoinQuery): Promise<JoinResult | nu
     s.site_id = $1
     AND s.started_at <= $2::timestamptz
     AND COALESCE(s.is_bot, false) = false
-    AND ($3::text[] IS NULL OR s.net_hash = ANY($3::text[]))
+    AND ($3::text[] IS NULL OR s.net_hash = ANY($3::text[])
+         OR EXISTS (SELECT 1 FROM events ne WHERE ne.sid = s.sid AND ne.net_hash = ANY($3::text[])))
     AND ($4::text IS NULL OR s.vid = $4::text)`;
   const onPage = (alias: string) =>
     `rtrim(split_part(split_part(${alias}, '?', 1), '#', 1), '/') = rtrim($5::text, '/')`;
-  const visitedPage = `($5::text IS NULL OR ${onPage('s.page')}
-    OR EXISTS (SELECT 1 FROM session_pages sp WHERE sp.sid = s.sid AND ${onPage('sp.page')})
-    OR EXISTS (SELECT 1 FROM events pe WHERE pe.sid = s.sid AND ${onPage(`COALESCE(pe.page, pe.data->>'path')`)}))`;
+  // The submit's own page: the request page stored with it, else one the tracker put in its data.
+  const submittedHere = `($5::text IS NULL OR ${onPage(`COALESCE(e.page, e.data->>'page', e.data->>'path')`)})`;
 
   const form = await db.query<{ sid: string; vid: string; at: Date | string }>(
     `SELECT s.sid, s.vid, MAX(e.ts) AS at
@@ -71,7 +74,7 @@ export async function joinSession(db: Db, q: JoinQuery): Promise<JoinResult | nu
       WHERE ${base}
         AND e.type = ANY($6::text[])
         AND e.ts BETWEEN $2::timestamptz - ($7::int * INTERVAL '1 second') AND $2::timestamptz + ($8::int * INTERVAL '1 second')
-        AND ${visitedPage}
+        AND ${submittedHere}
       GROUP BY s.sid, s.vid
       ORDER BY MAX(e.ts) DESC
       LIMIT 2`,

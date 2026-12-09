@@ -234,6 +234,7 @@ type SettingsData = {
   ip_storage: 'full' | 'truncated' | 'none';
   goals: Array<{ name: string; label: string }>;
   notifications: { targets: string[]; return_hours: number } | null;
+  retention_scope?: 'instance';
 };
 
 export function SettingsView({ demo }: { demo: boolean }) {
@@ -266,6 +267,7 @@ export function SettingsView({ demo }: { demo: boolean }) {
     <div class="columns">
       <section class="block">
         <h2>Retention</h2>
+        <p class="muted small">Applies to every site in this Dossier instance, as does cleanup.</p>
         <form class="settings" onSubmit={save}>
           <label>
             Keep human visits for

@@ -23,6 +23,12 @@ function safeHost(url: string): string {
   }
 }
 
+/** Site settings safe to show: webhook URLs carry secrets in their path or query, so only hosts leave the server. */
+export function publicSiteSettings(settings: Site['settings']): Record<string, unknown> {
+  const { notify_url, ...rest } = settings;
+  return notify_url ? { ...rest, notify_targets: notify_url.split(/[\s,]+/).filter(Boolean).map(safeHost) } : rest;
+}
+
 const iso = (v: unknown): string | null => (v == null ? null : v instanceof Date ? v.toISOString() : String(v));
 
 type ViewScope = { siteId: string; includeStaff: boolean };
@@ -69,11 +75,12 @@ export async function links(db: Db, siteId: string) {
   return list.map((l) => ({ ...l, visits: Number(stats.get(l.id)?.visits ?? 0), last_seen: iso(stats.get(l.id)?.last_seen) }));
 }
 
-export async function person(db: Db, config: DossierConfig, siteId: string, id: string, days: number) {
+export async function person(db: Db, config: DossierConfig, siteId: string, id: string, days: number, includeStaff = false) {
   const links = await loadLinks(db, siteId);
   const labels = new Map(links.map((l) => [l.id, l.label]));
   // A person page shows everything about them, team traffic included (it is marked per session).
-  const sessions = await loadSessions(db, { siteId, days, includeBots: true, includeStaff: true, goals: config.goals });
+  // Goals still leave out staff events (a teammate's test submission) unless team traffic is included.
+  const sessions = await loadSessions(db, { siteId, days, includeBots: true, includeStaff: true, includeStaffEvents: includeStaff, goals: config.goals });
   const index = await buildPeople(db, sessions, config.linkThreshold, labels, siteId);
   const pid = index.personOfVid.get(id) ?? id;
   const list = index.sessionsByPerson.get(pid);
@@ -124,11 +131,19 @@ export async function person(db: Db, config: DossierConfig, siteId: string, id: 
   };
 }
 
-export async function session(db: Db, config: DossierConfig, siteId: string, sid: string) {
+export async function session(db: Db, config: DossierConfig, siteId: string, sid: string, includeStaff = false) {
   const sessions = await db.query<{ vid: string }>(`SELECT vid FROM sessions WHERE sid = $1 AND site_id = $2`, [sid, siteId]);
   const vid = sessions.rows[0]?.vid;
   if (!vid) return null;
-  const all = await loadSessions(db, { siteId, days: 3650, includeBots: true, includeStaff: true, vids: [vid], goals: config.goals });
+  const all = await loadSessions(db, {
+    siteId,
+    days: 3650,
+    includeBots: true,
+    includeStaff: true,
+    includeStaffEvents: includeStaff,
+    vids: [vid],
+    goals: config.goals,
+  });
   const s = all.find((x) => x.sid === sid);
   if (!s) return null;
   const { rows: events } = await db.query<Record<string, unknown>>(
@@ -265,7 +280,9 @@ export async function settings(db: Db, config: DossierConfig, site: Site) {
     [site.id],
   );
   return {
-    site: { id: site.id, name: site.name, hosts: site.hosts, settings: site.settings, server_key: site.hasServerKey },
+    site: { id: site.id, name: site.name, hosts: site.hosts, settings: publicSiteSettings(site.settings), server_key: site.hasServerKey },
+    /** Retention settings and cleanup apply to every site of the instance. */
+    retention_scope: 'instance' as const,
     settings: await getSettings(db),
     storage: {
       visitors: Number(rows[0]?.visitors ?? 0),

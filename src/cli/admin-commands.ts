@@ -1,4 +1,4 @@
-import { links as listLinks } from '../server/admin/api.js';
+import { links as listLinks, publicSiteSettings } from '../server/admin/api.js';
 import { getConfig } from '../server/config.js';
 import { createPgDb, databaseUrl, type Db } from '../server/db.js';
 import { createLink, deleteLink, findLink } from '../server/links.js';
@@ -77,7 +77,8 @@ function settingArgs(positional: string[]): Record<string, unknown> {
 
 function describeSite(s: Site): string {
   const hosts = s.hosts.length ? s.hosts.join(', ') : s.id === 'default' ? '(DOSSIER_ALLOWED_HOSTS + collector host)' : '(none)';
-  const settings = Object.entries(s.settings)
+  // Webhook URLs carry secrets in their path or query: print hosts only.
+  const settings = Object.entries(publicSiteSettings(s.settings))
     .filter(([k]) => k !== 'team')
     .map(([k, v]) => `${k}=${v}`)
     .join(' ');

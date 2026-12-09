@@ -257,7 +257,8 @@ async function ingestEvents(
   const owner = (await db.query<{ site_id: string }>(`SELECT site_id FROM visitors WHERE vid = $1`, [input.vid])).rows[0];
   if (owner && owner.site_id !== site.id) return 204;
 
-  // Team networks: today's network hash, marked when this is a team site (humans only, see below).
+  // Team networks are judged per request, on today's hash: a tab left open across UTC midnight
+  // gets today's verdict for today's events, not the one its session started with.
   const netHash = await networkHash(db, ip);
   const teamNetwork = site.settings.team === true || (await isTeamNetwork(db, netHash));
 
@@ -300,7 +301,7 @@ async function ingestEvents(
   const linkId = await resolveLinkId(db, site.id, input.refTag);
   const startedAt = input.events[0]?.ts ?? new Date();
 
-  await db.query(
+  const { rows: ownedVisitor } = await db.query(
     `INSERT INTO visitors (vid, display_name, first_ip, last_ip, first_user_agent, last_user_agent,
                            first_referrer, last_referrer, first_ref_tag, last_ref_tag, first_fingerprint_id, last_fingerprint_id, ptr, cookieless,
                            site_id)
@@ -313,11 +314,15 @@ async function ingestEvents(
        last_ref_tag = COALESCE(EXCLUDED.last_ref_tag, visitors.last_ref_tag),
        last_fingerprint_id = COALESCE(EXCLUDED.last_fingerprint_id, visitors.last_fingerprint_id),
        ptr = COALESCE(EXCLUDED.ptr, visitors.ptr)
-     WHERE visitors.site_id = EXCLUDED.site_id`,
+     WHERE visitors.site_id = EXCLUDED.site_id
+     RETURNING vid`,
     [input.vid, makeDisplayName(input.vid), keptIp, userAgent, input.referrer, input.refTag, input.fpid, ptr, cookieless, site.id],
   );
+  // Nothing inserted or updated: another site created this vid between the check above and now.
+  if (!ownedVisitor.length) return 204;
 
-  const { rows: sessionRows } = await db.query<{ is_bot: boolean; event_count: number; link_id: string | null; staff: boolean }>(
+  const sessionRows = await insertSession(
+    db,
     `INSERT INTO sessions (sid, vid, session_cookie_id, fingerprint_id, ref_tag, link_id, started_at, ip, ptr, user_agent,
                            accept_language, referrer, page, is_mobile, orientation, geo, ipinfo, device, bot_score, bot_reasons, is_bot,
                            cookieless, site_id, net_hash, staff)
@@ -384,12 +389,12 @@ async function ingestEvents(
   if (!session.is_bot && !cookieless) {
     await upsertIdentityEdges(
       db,
-      buildIdentityEdges({ vid: input.vid, scid: input.scid, fpid: input.fpid, ip: keptIp, userAgent }),
+      buildIdentityEdges({ vid: input.vid, scid: input.scid, fpid: input.fpid, ip: keptIp, userAgent, siteId: site.id }),
       site.id,
     );
   }
 
-  await insertEvents(db, site.id, input, Number(session.event_count ?? 0), config.maxEventsPerSession, session.staff === true);
+  await insertEvents(db, site.id, input, Number(session.event_count ?? 0), config.maxEventsPerSession, teamNetwork, netHash);
 
   // The first request of a session that carries a named link may be news for the operator.
   if (session.link_id && !session.is_bot && !existing?.link_id && config.notifyUrls.length) {
@@ -476,7 +481,29 @@ async function storePageSummary(db: Db, siteId: string, input: CollectInput, s: 
   );
 }
 
-async function insertEvents(db: Db, siteId: string, input: CollectInput, already: number, cap: number, staff: boolean) {
+/**
+ * Insert or update the session. The composite foreign key (site_id, vid) refuses a session on
+ * one site for a visitor of another; that only happens when two sites race to create the same
+ * vid, and the loser's request is dropped like any other cross-site id.
+ */
+async function insertSession(db: Db, sql: string, params: unknown[]) {
+  try {
+    return (await db.query<{ is_bot: boolean; event_count: number; link_id: string | null; staff: boolean }>(sql, params)).rows;
+  } catch (err) {
+    if ((err as { code?: unknown }).code === '23503') return [];
+    throw err;
+  }
+}
+
+async function insertEvents(
+  db: Db,
+  siteId: string,
+  input: CollectInput,
+  already: number,
+  cap: number,
+  staff: boolean,
+  netHash: string | null,
+) {
   const room = Math.max(0, cap - already);
   const events = input.events.slice(0, room);
   if (!events.length) return;
@@ -484,10 +511,10 @@ async function insertEvents(db: Db, siteId: string, input: CollectInput, already
   const rows: string[] = [];
   for (const e of events) {
     const i = values.length;
-    rows.push(`($${i + 1}, $${i + 2}, $${i + 3}, $${i + 4}, $${i + 5}, $${i + 6}::jsonb, $${i + 7}, $${i + 8}, $${i + 9})`);
-    values.push(input.sid, input.vid, e.ts.toISOString(), e.type, e.seq, e.data ? JSON.stringify(e.data) : null, siteId, staff, input.page);
+    rows.push(`($${i + 1}, $${i + 2}, $${i + 3}, $${i + 4}, $${i + 5}, $${i + 6}::jsonb, $${i + 7}, $${i + 8}, $${i + 9}, $${i + 10})`);
+    values.push(input.sid, input.vid, e.ts.toISOString(), e.type, e.seq, e.data ? JSON.stringify(e.data) : null, siteId, staff, input.page, netHash);
   }
-  await db.query(`INSERT INTO events (sid, vid, ts, type, seq, data, site_id, staff, page) VALUES ${rows.join(', ')}`, values);
+  await db.query(`INSERT INTO events (sid, vid, ts, type, seq, data, site_id, staff, page, net_hash) VALUES ${rows.join(', ')}`, values);
   await db.query(`UPDATE sessions SET event_count = event_count + $2 WHERE sid = $1`, [input.sid, events.length]);
 }
 

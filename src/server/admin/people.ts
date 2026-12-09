@@ -154,6 +154,8 @@ export type LoadSessionsOptions = {
   days: number;
   includeBots: boolean;
   includeStaff?: boolean;
+  /** Count goal events flagged staff (team networks, `staff: true` server events). Default: `includeStaff`. */
+  includeStaffEvents?: boolean;
   vids?: string[];
   limit?: number;
   goals?: Goal[];
@@ -222,18 +224,18 @@ export async function loadSessions(db: Db, opts: LoadSessionsOptions): Promise<S
       overlays_raw: r.overlays,
     };
   });
-  await applyGoals(db, records, opts.goals ?? []);
+  await applyGoals(db, records, opts.goals ?? [], opts.includeStaffEvents ?? opts.includeStaff ?? false);
   return applyPageViews(db, records);
 }
 
 /** Attach the configured goal events each session reached. */
-async function applyGoals(db: Db, records: SessionRecord[], goals: Goal[]): Promise<void> {
+async function applyGoals(db: Db, records: SessionRecord[], goals: Goal[], includeStaffEvents: boolean): Promise<void> {
   if (!records.length || !goals.length) return;
   const { rows } = await db.query<{ sid: string; type: string; n: number; last_at: Date | string }>(
     `SELECT sid, type, COUNT(*)::int AS n, MAX(ts) AS last_at FROM events
-      WHERE sid = ANY($1::text[]) AND type = ANY($2::text[])
+      WHERE sid = ANY($1::text[]) AND type = ANY($2::text[]) AND ($3::boolean OR staff = false)
       GROUP BY sid, type`,
-    [records.map((r) => r.sid), goals.map((g) => g.name)],
+    [records.map((r) => r.sid), goals.map((g) => g.name), includeStaffEvents],
   );
   const bySid = new Map(records.map((r) => [r.sid, r]));
   for (const row of rows) {
