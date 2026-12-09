@@ -32,6 +32,23 @@ export type CollectInput = {
   internal: boolean;
   /** The browser stores nothing; the collector derives the visitor and session ids. */
   cookieless: boolean;
+  /** `persist: 'link'` with a tag not kept yet: cookieless unless the tag names a registered link. */
+  linkPending: boolean;
+};
+
+export type ChatInput = {
+  vid: string;
+  sid: string;
+  cookieless: boolean;
+  linkPending: boolean;
+  pageviewId: string | null;
+  page: string | null;
+  ts: Date;
+  event: string;
+  from: 'visitor' | 'operator' | 'bot' | null;
+  thread: string | null;
+  text: string | null;
+  fields: Record<string, string | number | boolean> | null;
 };
 
 export type ReplayInput = { vid: string; sid: string; chunkSeq: number | null; events: unknown[] };
@@ -41,6 +58,9 @@ export type Result<T> = { ok: true; value: T } | { ok: false; error: string };
 export const LIMITS = {
   collectBodyBytes: 64 * 1024,
   replayBodyBytes: 1024 * 1024,
+  chatBodyBytes: 16 * 1024,
+  chatTextChars: 2000,
+  chatFields: 20,
   eventsPerRequest: 200,
   replayEventsPerRequest: 2000,
   eventDataBytes: 2048,
@@ -198,6 +218,62 @@ export function parseCollect(body: unknown, now = Date.now()): Result<CollectInp
       },
       internal: body.internal === true,
       cookieless: body.cookieless === true,
+      linkPending: body.link_pending === true && body.cookieless !== true,
+    },
+  };
+}
+
+const CHAT_EVENTS = new Set(['click', 'ready', 'fail', 'open', 'close', 'start', 'message', 'form']);
+
+/** Chat text keeps its line breaks (control characters other than newline and tab are dropped). */
+function chatText(v: unknown): string | null {
+  if (typeof v !== 'string') return null;
+  // eslint-disable-next-line no-control-regex
+  const s = v.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '').trim();
+  if (!s) return null;
+  return s.length > LIMITS.chatTextChars ? s.slice(0, LIMITS.chatTextChars) : s;
+}
+
+function chatFields(v: unknown): Record<string, string | number | boolean> | null {
+  if (!isObject(v)) return null;
+  const out: Record<string, string | number | boolean> = {};
+  for (const [k, val] of Object.entries(v).slice(0, LIMITS.chatFields)) {
+    const key = cleanString(k, 60);
+    if (!key) continue;
+    if (typeof val === 'string') {
+      const s = cleanString(val, 500);
+      if (s) out[key] = s;
+    } else if (typeof val === 'number' && Number.isFinite(val)) out[key] = val;
+    else if (typeof val === 'boolean') out[key] = val;
+  }
+  return Object.keys(out).length ? out : null;
+}
+
+export function parseChat(body: unknown, now = Date.now()): Result<ChatInput> {
+  if (!isObject(body)) return { ok: false, error: 'body must be an object' };
+  const vid = id(body.vid);
+  const sid = id(body.sid);
+  if (!vid || !sid) return { ok: false, error: 'vid and sid are required' };
+  if (typeof body.event !== 'string' || !CHAT_EVENTS.has(body.event)) return { ok: false, error: 'unknown chat event' };
+  const from = body.from === 'visitor' || body.from === 'operator' || body.from === 'bot' ? body.from : null;
+  const text = chatText(body.text);
+  const fields = chatFields(body.fields);
+  if (!text && !fields) return { ok: false, error: 'text or fields required' };
+  return {
+    ok: true,
+    value: {
+      vid,
+      sid,
+      cookieless: body.cookieless === true,
+      linkPending: body.link_pending === true && body.cookieless !== true,
+      pageviewId: id(body.pageview_id),
+      page: path(body.page),
+      ts: eventTs(body.ts, now),
+      event: body.event,
+      from,
+      thread: cleanString(body.thread, 128),
+      text,
+      fields,
     },
   };
 }
