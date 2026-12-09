@@ -2,7 +2,7 @@ import type { Db } from '../db.js';
 import type { Site } from '../sites.js';
 import { invalidateOutreach, outreachModel } from './model.js';
 import { importSends, listSends, updateSend } from './sends.js';
-import { accountDetail, accounts, campaigns, hot, prospectDetail, prospects, type Range } from './views.js';
+import { accountDetail, accounts, campaigns, hot, prospectDetail, prospects, sendAnalytics, type Range } from './views.js';
 
 /**
  * Admin routes for outreach (all scoped to `?site=`):
@@ -14,28 +14,46 @@ import { accountDetail, accounts, campaigns, hot, prospectDetail, prospects, typ
  *   GET  ?api=account&org=<org>[&asn=N]
  *   GET  ?api=hot                     prospects and target orgs active in the last 24 h, sender checks
  *   GET  ?api=sends                   stored sends
+ *   GET  ?api=send_analytics          inferred activity per send (for CRM push-back)
  *   POST ?api=outreach_import         {filename, csv, campaign?, page?, assume_sent?}
- *   POST ?api=send                    {id, sent_at?, bounced?, replied?, call_booked?, reply_type?}
+ *   POST ?api=send                    {id, sent_at?, bounced?, replied?, door1?, door2?, call_booked?, opted_out?, excluded?, stage?, reply_type?}
  */
 
-export const OUTREACH_GET_ROUTES = ['prospects', 'prospect', 'campaigns', 'accounts', 'account', 'hot', 'sends'];
+export const OUTREACH_GET_ROUTES = ['prospects', 'prospect', 'campaigns', 'accounts', 'account', 'hot', 'sends', 'send_analytics'];
 export const OUTREACH_POST_ROUTES = ['outreach_import', 'send'];
 /** Manifests are CSV text in a JSON body. */
 export const IMPORT_BODY_BYTES = 4 * 1024 * 1024;
 
 export class OutreachInputError extends Error {}
 
-function rangeOf(url: URL, now: number): Range {
+const RANGE_DAYS: Record<string, number> = { '7d': 7, '30d': 30, '90d': 90, all: 3650 };
+
+/** Midnight of `now`'s day in `timeZone` (UTC when unset), as epoch ms. */
+export function startOfDay(now: number, timeZone?: string): number {
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat('en-US', { timeZone: timeZone || 'UTC', hourCycle: 'h23', hour: '2-digit', minute: '2-digit', second: '2-digit' })
+      .formatToParts(now)
+      .map((p) => [p.type, p.value]),
+  );
+  const sinceMidnight = (Number(parts.hour) * 3600 + Number(parts.minute) * 60 + Number(parts.second)) * 1000 + (now % 1000);
+  return now - sinceMidnight;
+}
+
+/** `?range=today|7d|30d|90d|all` (the dashboard shell) or `?days=N`; default 30 days. */
+function rangeOf(url: URL, now: number, site: Site): Range {
+  const to = now + 60_000;
+  const range = url.searchParams.get('range');
+  if (range === 'today') return { from: startOfDay(now, (site.settings as { timezone?: string }).timezone), to };
   const n = Number(url.searchParams.get('days'));
-  const days = Number.isFinite(n) && n > 0 ? Math.min(3650, n) : 30;
-  return { from: now - days * 86_400_000, to: now + 60_000 };
+  const days = range && RANGE_DAYS[range] ? RANGE_DAYS[range]! : Number.isFinite(n) && n > 0 ? Math.min(3650, n) : 30;
+  return { from: now - days * 86_400_000, to };
 }
 
 /** Returns the JSON body, or null for "not found". */
 export async function outreachGet(db: Db, site: Site, route: string, url: URL): Promise<unknown> {
   if (route === 'sends') return { sends: await listSends(db, site.id) };
   const model = await outreachModel(db, site);
-  const range = rangeOf(url, model.generated);
+  const range = rangeOf(url, model.generated, site);
   const meta = { build_ms: model.builtMs, events: model.events };
   switch (route) {
     case 'prospects':
@@ -57,6 +75,8 @@ export async function outreachGet(db: Db, site: Site, route: string, url: URL): 
     }
     case 'hot':
       return hot(model);
+    case 'send_analytics':
+      return { generated: new Date(model.generated).toISOString(), sends: sendAnalytics(model) };
     default:
       return null;
   }

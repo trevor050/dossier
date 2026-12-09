@@ -413,7 +413,8 @@ export const MIGRATIONS: Migration[] = [
       );
 
       -- One row per email sent (or planned) to one person. The person's tracked link is a
-      -- Dossier link; its code is the outreach token. send_key keeps manifest imports idempotent.
+      -- Dossier link; its code is the outreach token. manifest = the source (file name or crm:list);
+      -- send_key = email|campaign|arm (or token:<code>) keeps imports and CRM syncs idempotent.
       CREATE TABLE IF NOT EXISTS sends (
         id BIGSERIAL PRIMARY KEY,
         site_id TEXT NOT NULL REFERENCES sites(id),
@@ -440,6 +441,14 @@ export const MIGRATIONS: Migration[] = [
         reply_type TEXT NOT NULL DEFAULT '',
         call_booked BOOLEAN NOT NULL DEFAULT false,
         notes TEXT NOT NULL DEFAULT '',
+        -- Outcomes beyond the manifest basics, as CRM pipelines record them.
+        door1 BOOLEAN NOT NULL DEFAULT false,
+        door2 BOOLEAN NOT NULL DEFAULT false,
+        opted_out BOOLEAN NOT NULL DEFAULT false,
+        excluded BOOLEAN NOT NULL DEFAULT false,
+        stage TEXT NOT NULL DEFAULT '',
+        hook TEXT NOT NULL DEFAULT '',
+        external_id TEXT,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         UNIQUE (site_id, manifest, send_key)

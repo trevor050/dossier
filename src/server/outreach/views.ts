@@ -167,7 +167,10 @@ export type CampaignRow = {
   sent: number;
   bounced: number;
   replied: number;
+  door1: number;
+  door2: number;
   calls_booked: number;
+  opted_out: number;
   planned_unconfirmed: number;
   reply_rate: number;
   inferred_visited_prospects: number;
@@ -211,6 +214,19 @@ export function campaigns(model: OutreachModel, range: Range) {
       sa.link_opened ||= r.linkOpened;
     }
   }
+  // Outcomes the reference rollup does not have (CRM stages), counted the same way: confirmed sends only.
+  const extra = new Map<string, { door1: number; door2: number; opted_out: number }>();
+  for (const by of ROLLUP_DIMENSIONS) {
+    for (const [key, v] of model.sendIndex) {
+      if (!v.send.sent || !v.row) continue;
+      const g = `${by}\0${groupKey(model, key, by)}`;
+      const x = extra.get(g) ?? { door1: 0, door2: 0, opted_out: 0 };
+      x.door1 += Number(v.row.door1);
+      x.door2 += Number(v.row.door2);
+      x.opted_out += Number(v.row.opted_out);
+      extra.set(g, x);
+    }
+  }
   const checkRecords = model.records.filter((r) => r.check !== null && r.check >= range.from && r.check <= range.to);
   const rollups = {} as Record<RollupBy, CampaignRow[]>;
   for (const by of ROLLUP_DIMENSIONS) {
@@ -228,8 +244,9 @@ export function campaigns(model: OutreachModel, range: Range) {
         const key = (row as unknown as Record<string, string>)[by]!;
         const { sent, bounced, replied, calls_booked, planned_unconfirmed, reply_rate, inferred_visited_prospects, inferred_visits,
           inferred_conversions, inferred_link_opens, inferred_visit_rate } = row;
+        const more = extra.get(`${by}\0${key}`) ?? { door1: 0, door2: 0, opted_out: 0 };
         return {
-          key, sent, bounced, replied, calls_booked, planned_unconfirmed, reply_rate, inferred_visited_prospects, inferred_visits,
+          key, sent, bounced, replied, door1: more.door1, door2: more.door2, opted_out: more.opted_out, calls_booked, planned_unconfirmed, reply_rate, inferred_visited_prospects, inferred_visits,
           inferred_conversions, inferred_link_opens, inferred_visit_rate, sender_checks: checks.get(key)?.size ?? 0, small_n: sent < SMALL_N,
         };
       });
@@ -350,4 +367,52 @@ export function hot(model: OutreachModel) {
     sender_check_page: model.senderCheckPage,
     sender_checks: { day: checks.length, hour: checks.filter((r) => now - r.check! <= NOW_MS).length },
   };
+}
+
+// ---- per-send analytics (for CRM push-back) --------------------------------------
+
+/** Inferred site activity per send, all time. Never written into ground-truth columns. */
+export type SendAnalytics = {
+  send_id: number;
+  external_id: string | null;
+  source: string;
+  email: string;
+  campaign: string | null;
+  arm: string;
+  link: string | null;
+  visits: number;
+  last_visit: string | null;
+  engaged_seconds: number;
+  lead_score: number;
+  hot: boolean;
+  checked_our_email: boolean;
+  scanned_own_domain: boolean;
+  link_opened: boolean;
+  match_confidence: number | null;
+};
+
+export function sendAnalytics(model: OutreachModel): SendAnalytics[] {
+  const keyOfRow = new Map<number, string>();
+  for (const [key, v] of model.sendIndex) if (v.row) keyOfRow.set(v.row.id, key);
+  const bySend = new Map<string, UnitRecord[]>();
+  for (const r of model.records) {
+    if (r.status !== 'matched' || !r.sendKey) continue;
+    const list = bySend.get(r.sendKey);
+    if (list) list.push(r);
+    else bySend.set(r.sendKey, [r]);
+  }
+  return model.sends
+    .filter((s) => !s.excluded)
+    .map((s) => {
+      const key = keyOfRow.get(s.id);
+      const list = (key && bySend.get(key)) || [];
+      const x = list.length ? roll(list) : null;
+      return {
+        send_id: s.id, external_id: s.external_id, source: s.manifest, email: s.email, campaign: s.campaign, arm: s.arm, link: s.link_id,
+        visits: list.length, last_visit: x ? iso(x.last) : null, engaged_seconds: x?.engaged ?? 0, lead_score: x?.score ?? 0,
+        hot: x ? model.generated - x.last <= HOT_MS : false, checked_our_email: list.some((r) => r.check !== null),
+        scanned_own_domain: list.some((r) => r.scannedOwn), link_opened: list.some((r) => r.linkOpened),
+        match_confidence: list.length ? Math.max(...list.map((r) => r.confidence)) : null,
+      };
+    });
 }
