@@ -23,20 +23,20 @@ Status: `-` not built · `built` built, not compared · `behind` · `par` · `be
 | Inbox | Chat transcripts per conversation + pre-chat form | inbox-log chat | - | |
 | Inbox | Inbox UI: search, filters, staff-test hide, visit behind message, deep links | portal | - | |
 | Team | `?isaentech` cookie, Access auto-sync, team networks per day | site + scripts | - | |
-| Outreach | Manifest import, tokens, per-send records | outreach-links.py | - | |
-| Outreach | Matching: token > own-domain scan > org > city; ambiguity; unconfirmed sends | aen_prospects.py | - | parity script zero-diff |
-| Outreach | Rollups: ground truth vs inferred, small-n | aen_prospects.py | - | |
+| Outreach | Manifest import, tokens, per-send records | outreach-links.py | built | |
+| Outreach | Matching: token > own-domain scan > org > city; ambiguity; unconfirmed sends | aen_prospects.py | built | parity script zero-diff |
+| Outreach | Rollups: ground truth vs inferred, small-n | aen_prospects.py | built | |
 | Alerts | Form/chat pings with text, "not emailed" warning | visits-alerts.py | - | |
 | Alerts | Prospect alerts: likely visit, own-domain scan (urgent), /contacted check, return | visits-alerts.py | - | |
 | Alerts | Per-channel delivery, throttle, mention safety, minimal mode | visits-alerts.py | - | |
 | Dashboard | Overview: KPIs vs prior period, insights with n gates, trend | portal | - | |
-| Dashboard | Prospects (score, confidence + evidence, timeline) | portal | - | |
-| Dashboard | Campaigns (by arm/sender/domain/campaign/segment) | portal | - | |
-| Dashboard | Accounts (orgs minus ISPs/hosting, target flag) | portal | - | |
+| Dashboard | Prospects (score, confidence + evidence, timeline) | portal | built | |
+| Dashboard | Campaigns (by arm/sender/domain/campaign/segment) | portal | built | |
+| Dashboard | Accounts (orgs minus ISPs/hosting, target flag) | portal | built | |
 | Dashboard | Acquisition, Content (+ drill-down), Behavior | portal | - | |
 | Dashboard | Funnels (site, chat, scanner, forms) | portal | - | |
 | Dashboard | Audience, Quality (vitals p75, errors, 404s, bots), Live | portal | - | |
-| Dashboard | Hot right now strip, sender checks | portal | - | |
+| Dashboard | Hot right now strip, sender checks | portal | built | |
 | Dashboard | Brand (knight mark + wordmark), mobile 390px, state in URL | portal | - | |
 | Ops | Access-only dashboard, data on orange, retention, backups | route + files | - | |
 | Ops | History import (Nov 15 onward) | visits.jsonl | - | |

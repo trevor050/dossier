@@ -33,6 +33,9 @@ const BROWSER_TYPES = ['visit', 'pageview', 'not_found', 'form_start', 'form_sub
 
 export type SessionInfo = {
   sid: string;
+  vid: string;
+  /** The browser keeps no ids (cookieless): its visitor id is a daily hash, not a remembered browser. */
+  cookieless: boolean;
   started: number;
   net: string | null;
   linkId: string | null;
@@ -91,11 +94,11 @@ function splitPath(raw: string | null | undefined, drop: ReadonlySet<string>): {
 
 export async function loadSessions(db: Db, siteId: string, since: Date): Promise<Map<string, SessionInfo>> {
   const { rows } = await db.query<{
-    sid: string; started_at: Date | string; net_hash: string | null; link_id: string | null; org: string | null; asn: string | null;
+    sid: string; vid: string; cookieless: boolean; started_at: Date | string; net_hash: string | null; link_id: string | null; org: string | null; asn: string | null;
     city: string | null; region: string | null; country: string | null; active_seconds: number | null; device: string | null;
     page: string | null; referrer: string | null;
   }>(
-    `SELECT s.sid, s.started_at, s.net_hash, s.link_id,
+    `SELECT s.sid, s.vid, s.cookieless, s.started_at, s.net_hash, s.link_id,
             COALESCE(s.ipinfo->>'org', s.geo->>'org') AS org, COALESCE(s.ipinfo->>'asn', s.geo->>'asn') AS asn,
             s.geo->>'city' AS city, s.geo->>'region' AS region, s.geo->>'country' AS country,
             s.active_seconds, s.device->>'type' AS device, s.page, s.referrer
@@ -107,7 +110,7 @@ export async function loadSessions(db: Db, siteId: string, since: Date): Promise
   for (const r of rows) {
     const { org, asn } = splitAsn(r.org, r.asn);
     out.set(r.sid, {
-      sid: r.sid, started: ms(r.started_at), net: r.net_hash, linkId: r.link_id, org, asn, city: r.city, region: r.region,
+      sid: r.sid, vid: r.vid, cookieless: r.cookieless === true, started: ms(r.started_at), net: r.net_hash, linkId: r.link_id, org, asn, city: r.city, region: r.region,
       country: r.country, engaged: Number(r.active_seconds ?? 0), device: r.device, landing: r.page, referrer: r.referrer,
     });
   }

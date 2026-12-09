@@ -2,7 +2,7 @@
 
 ## 0.4.0 (unreleased)
 
-Run `npx dossier migrate` after upgrading (adds migration 5). A 0.3 install keeps working with no configuration change: its data becomes the `default` site, `DOSSIER_ALLOWED_HOSTS` stays that site's host list, and token sign-in stays the default.
+Run `npx dossier migrate` after upgrading (adds migrations 5 and 6). A 0.3 install keeps working with no configuration change: its data becomes the `default` site, `DOSSIER_ALLOWED_HOSTS` stays that site's host list, and token sign-in stays the default.
 
 ### Sites
 
@@ -23,6 +23,17 @@ Run `npx dossier migrate` after upgrading (adds migration 5). A 0.3 install keep
 - **`dossier serve` is production grade**: graceful shutdown (finishes in-flight requests and notifications; a second signal exits), `/api/health` on any prefix, JSON logs off a TTY, `--trust-proxy <header>` / `DOSSIER_TRUST_PROXY` (e.g. `cf-connecting-ip`), a retention job every `DOSSIER_RETENTION_INTERVAL_MIN` minutes, `--migrate` and `--host`. Routes work under any path prefix, so a site can proxy `/a/*` to Dossier and keep `script-src 'self'`.
 - **Docker**: a non-root image that runs with a read-only root filesystem, and a `docker-compose.yml` with Postgres 17. See `docs/self-host.md`.
 - **Cloudflare Access**: `DOSSIER_AUTH=cloudflare-access` (or `token,cloudflare-access`) verifies `Cf-Access-Jwt-Assertion` (RS256 against the team's JWKS, issuer, audience, expiry; keys cached and refreshed on rotation), with an optional `DOSSIER_ADMIN_EMAILS` allowlist.
+
+### Outreach attribution
+
+- **Campaigns and sends** (migration 6): `campaigns` (name, arm, sender, segment) and `sends` (person, campaign, arm, sender mailbox, planned and actual send time, bounced, replied, Door 1, Door 2, call booked, opted out, excluded, stage, notes, towns, domains), per site. Each person's tracked link is a Dossier link whose code is the outreach token.
+- `dossier outreach import <csv...> --site <id> [--campaign] [--page] [--assume-sent] [--out links.csv]` and `dossier outreach list`. Imports are idempotent (keyed by file, email, campaign and arm) and read flexible column names, `towns`, domains, stages and outcome columns. A row without a send time is planned, never counted.
+- The prospect matcher (`src/outreach`) now runs on stored data: an adapter turns sessions, browser events and server events (including scanner lookups) into its events, with bots and team networks left out. Attribution on stored events matches the matcher run directly on the same events (tested). Campaign pages, own domains and the home region are site settings (`campaign_pages`, `own_domains`, `home_region`) instead of built-in values.
+- A browser that keeps its ids and once arrived through a prospect's link counts for that prospect on later visits (0.95, with that evidence). Cookieless visitors never do.
+- Dashboard: **Prospects** (lead score with its formula, match confidence with evidence, "email link opened", "maybe forwarded", visit timeline, visits not counted: ambiguous or send not confirmed), **Campaigns** (by arm, sender, sender domain, campaign or segment; ground truth and inferred column groups; small-n markers; unconfirmed-send banner; sender checks and "no thanks" clicks), **Accounts** (network organizations without consumer ISPs, mobile and hosting; target flag from `target_words`; linked prospects) and a **Hot right now** strip. New settings: `sender_check_page`, `intent_pages`, `target_words`, `conversion_events`.
+- Attribution is computed per site in one pass and cached (rebuilt in the background after a minute): about 1.5 s for 300,000 events on Postgres, views under 100 ms.
+- CRM sync interface (`CrmSync`): upsert sends by email, campaign and arm with stages mapped to sticky outcome columns, and push per-send analytics back (`GET ?api=send_analytics`). No connector ships yet.
+- Admin API: `prospects`, `prospect`, `campaigns`, `accounts`, `account`, `hot`, `sends`, `send_analytics`, `POST outreach_import`, `POST send`. See `docs/outreach.md`.
 
 ### Links
 

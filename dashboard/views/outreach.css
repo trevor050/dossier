@@ -118,6 +118,10 @@
 .ox-t th.g-inferred {
   background: color-mix(in srgb, var(--accent-2, #e8d27f) 4%, transparent);
 }
+.ox-t td .ox-who {
+  display: block;
+  min-width: 10em;
+}
 .ox-who b {
   font-weight: 620;
   color: var(--ink);

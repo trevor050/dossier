@@ -34,6 +34,8 @@ export const MODEL_TTL_MS = 60_000;
 /** Below this confidence an unconfirmed candidate is not worth listing as "send not confirmed". */
 const UNCONFIRMED_LISTING_MIN = 0.45;
 const TIMELINE_LIMIT = 60;
+/** A later visit from the browser that opened a prospect's link (not cookieless). */
+const RECOGNIZED_CONFIDENCE = 0.95;
 
 export type MatchStatus = 'matched' | 'ambiguous' | 'unconfirmed';
 
@@ -166,6 +168,17 @@ export async function buildOutreachModel({ db, site, now = Date.now() }: BuildIn
   const conversionEvents = settings.conversion_events ? listSetting(settings.conversion_events) : DEFAULT_CONVERSION_EVENTS;
   const events = await loadOutreachEvents(db, site.id, sessions, { since, conversionEvents, linkParams });
 
+  // Recognition: a browser that keeps its ids (not cookieless) and once arrived through a
+  // prospect's link is that link's browser on later visits too (persist: 'link' remembers it).
+  const linkOfVid = new Map<string, { link: string; at: number }>();
+  for (const s of sessions.values()) {
+    if (s.cookieless || !s.linkId || !book.byToken.has(s.linkId)) continue;
+    const seen = linkOfVid.get(s.vid);
+    if (!seen || s.started < seen.at) linkOfVid.set(s.vid, { link: s.linkId, at: s.started });
+  }
+  const keyOfToken = new Map<string, string>();
+  for (const [key, v] of sendIndex) if (v.send.token && !keyOfToken.has(v.send.token)) keyOfToken.set(v.send.token, key);
+
   const records: UnitRecord[] = [];
   const kinds: OutreachModel['kinds'] = [];
   const kindCache = new Map<string, OrgKind>();
@@ -236,6 +249,7 @@ export async function buildOutreachModel({ db, site, now = Date.now() }: BuildIn
       let confidence = 0;
       let reasons: string[] = [];
       let candidates: UnitRecord['candidates'] = [];
+      let recognizedKey: string | null = null;
       if (resolution.status === 'matched') {
         status = 'matched';
         pid = resolution.prospect.pid;
@@ -247,7 +261,15 @@ export async function buildOutreachModel({ db, site, now = Date.now() }: BuildIn
         candidates = resolution.candidates.map((m) => ({ pid: m.prospect.pid, label: m.prospect.label(), confidence: m.confidence, reasons: m.reasons }));
       } else {
         const pending = resolution.candidates.find((m) => !m.confirmed_send && m.confidence >= UNCONFIRMED_LISTING_MIN);
-        if (pending) {
+        const known = session && !session.cookieless ? linkOfVid.get(session.vid) : undefined;
+        const knownProspect = known && known.at < t0 ? book.byToken.get(known.link) : undefined;
+        if (knownProspect?.confirmedSend) {
+          status = 'matched';
+          pid = knownProspect.pid;
+          confidence = RECOGNIZED_CONFIDENCE;
+          reasons = [`same browser that opened their link (token ${known!.link}) on ${new Date(known!.at).toISOString().slice(0, 10)}; the site remembers browsers that arrive through a link`];
+          recognizedKey = keyOfToken.get(known!.link) ?? null;
+        } else if (pending) {
           status = 'unconfirmed';
           confidence = pending.confidence;
           candidates = [{ pid: pending.prospect.pid, label: pending.prospect.label(), confidence: pending.confidence, reasons: pending.reasons }];
@@ -270,7 +292,7 @@ export async function buildOutreachModel({ db, site, now = Date.now() }: BuildIn
         unit, sid, t0, t1, day: new Date(t0).toISOString().slice(0, 10), org, asn, kind,
         place: [session?.city, session?.region, session?.country].filter(Boolean).join(', '),
         device: session?.device ?? null, pages, views, engaged, score, intent: intentOf(pages, converted, rules), conv, converted,
-        status, pid, confidence, reasons, sendKey: key, linkOpened, candidates, check, optout, scannedOwn,
+        status, pid, confidence, reasons, sendKey: key ?? recognizedKey, linkOpened, candidates, check, optout, scannedOwn,
         last: lastEvent ? describe(lastEvent) : '',
         timeline: status === 'matched' ? list.slice(0, TIMELINE_LIMIT).map((e) => [e._t, describe(e)] as [number, string]) : null,
       });

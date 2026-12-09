@@ -29,6 +29,14 @@ Self-hosted person-level analytics. Package `@trevor050/dossier` (not yet on npm
 - Dashboard state = URL hash query (`dashboard/state.ts`): `#site=..&t=<view>&r=..&h=..&b=1&staff=1&<view-local keys>`. `go(patch)`, `link(patch)`, `useHash()`. Changing `t` drops view-local keys (pass `keep`). 0.3 hashes (`#/p/<id>`, `#/l/`, `#/s/`) are rewritten; notify.ts still emits `#/p/`.
 - `src/demo/` seed + sample site for `dossier demo`. All names/networks invented (AS0000 Example ...). Keep it that way.
 
+## Outreach (src/outreach = matcher port, src/server/outreach = Dossier side)
+- `src/outreach/*` is a zero-diff port of AenTech's `aen_prospects.py`; `node scripts/outreach-parity.mjs` must print 0 differences after ANY change there. Book defaults (campaign pages, own domains, NJ home region, staff host) are AenTech's and keep parity; Dossier always passes explicit values from site settings (`model.ts`), so generic sites get none of them unless configured.
+- Pipeline: `sends.ts` (upsertSends: CSV + CRM share it; key = (site, manifest=source, send_key=email|campaign|arm or token:<code>); `bookFromSends` mirrors the reference loader, skips excluded) -> `adapter.ts` (stored rows -> OutreachEvent; first view of a linked session gets `q=o=<link_id>`; bots/staff dropped in SQL) -> `model.ts` (one `attributeAll` pass with `onUnit` hook -> compact UnitRecords; SWR cache per Db+site, TTL 60 s, stale up to 10 min; `invalidateOutreach` after writes) -> `views.ts` (range filters only; campaigns inferred columns rebuild `by_prospect` from in-range records and reuse `Book.rollup`).
+- Never put inferred numbers into ground-truth columns or vice versa. Unconfirmed sends (no sent_at) never get visits; CRM outcomes are sticky, CSV outcomes follow the file.
+- Recognition rung: non-cookieless vid that arrived via a prospect's link -> later sessions matched at 0.95 (only when the matcher said none and the send is confirmed).
+- Bench: `OUTREACH_BENCH=1 [OUTREACH_BENCH_PG=postgres://...] npx vitest run test/outreach/bench.test.ts` (300k events: ~1.5 s build on local PG, ~4 s PGlite). `test/outreach/store-helpers.ts` stores matcher events as rows (inverse adapter) for parity tests.
+- Demo: `src/demo/outreach-seed.ts` adds site `northwind` (all invented; private ASNs). City matches mostly tie (2 prospects per town) by design.
+
 ## Commands
 - `npm run build` (assets → tsc → postbuild version check). `npm test` (vitest, PGlite integration). `npm run typecheck`.
 - `npm run demo` → localhost:8787 (`/api/admin`, sample site at `/`). Demo sets `DOSSIER_GOALS` (seed has goal events and one cookieless visitor).
