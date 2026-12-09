@@ -67,7 +67,9 @@ describe("matching and attribution", () => {
     expect(m.reasons[0]).toContain("portal.fernbrook-sd.example was scanned");
     expect(b.match([ev(at(9, 15), { k: "scan", e: "domain_searched", d: "fernbrookpto.example", s: "x" })])[0]?.prospect.org).toBe(m.prospect.org);
     const before = b.match([ev(at(8, 15), { k: "lookup", d: "fernbrook-sd.example" })])[0]!;
-    expect(before.confidence).toBeLessThan(0.7);
+    // The reference matcher still scores a pre-send scan (0.6, "before our email"). Dossier's
+    // resolver never credits it: see test/outreach/rulings.test.ts (P1-2).
+    expect(before.confidence).toBe(0.6);
     expect(before.reasons[0]).toContain("before our email");
     expect(b.match([{ ...after, d: "aeneastech.com" }])).toEqual([]);
   });

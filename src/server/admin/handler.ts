@@ -14,6 +14,7 @@ import * as analytics from '../analytics/report.js';
 import * as explore from '../analytics/explore.js';
 import { parseRange } from '../analytics/range.js';
 import { deleteMessages, inboxBadge, inboxItem, inboxList } from './inbox.js';
+import { IMPORT_BODY_BYTES, OUTREACH_GET_ROUTES, OUTREACH_POST_ROUTES, OutreachInputError, outreachGet, outreachPost } from '../outreach/api.js';
 
 export type AdminOptions = {
   db?: Db;
@@ -167,7 +168,12 @@ function strArray(v: unknown, max = 100): string[] {
   return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && x.length <= 128).slice(0, max) : [];
 }
 
-function publicSite(s: Site) {
+async function sitesWithSends(db: Db): Promise<Set<string>> {
+  const { rows } = await db.query<{ site_id: string }>(`SELECT DISTINCT site_id FROM sends`);
+  return new Set(rows.map((r) => r.site_id));
+}
+
+function publicSite(s: Site, outreach: ReadonlySet<string> = new Set()) {
   return {
     id: s.id,
     name: s.name,
@@ -175,6 +181,10 @@ function publicSite(s: Site) {
     team: s.settings.team === true,
     brand: { logo: s.settings.brand_logo ?? null, accent: s.settings.brand_accent ?? null, accent2: s.settings.brand_accent_2 ?? null },
     timezone: s.settings.timezone ?? null,
+    // The query parameter links use on this site (first of link_params; `to` by default).
+    link_param: s.settings.link_params?.split(',')[0]?.trim() || 'to',
+    // Has outreach sends: the dashboard shows Prospects and Campaigns.
+    outreach: outreach.has(s.id),
   };
 }
 
@@ -198,7 +208,8 @@ export function createAdminHandler(options: AdminOptions = {}): Handler {
         if (auth.ok && db) {
           try {
             await assertSchemaReady(db);
-            sites = (await loadSites(db)).map(publicSite);
+            const withSends = await sitesWithSends(db);
+            sites = (await loadSites(db)).map((s) => publicSite(s, withSends));
           } catch {
             // reported by the data routes
           }
@@ -255,6 +266,16 @@ export function createAdminHandler(options: AdminOptions = {}): Handler {
       if (!site) return json({ error: 'unknown_site' }, { status: 404 });
       const config = siteConfig(base, site);
       const scope = { siteId, includeStaff: url.searchParams.get('staff') === '1' };
+
+      if (req.method === 'GET' && OUTREACH_GET_ROUTES.includes(route)) {
+        try {
+          const data = await outreachGet(db, site, route, url);
+          return data ? json(data) : json({ error: 'not_found' }, { status: 404 });
+        } catch (err) {
+          if (err instanceof OutreachInputError) return json({ error: err.message }, { status: 400 });
+          throw err;
+        }
+      }
 
       if (req.method === 'GET') {
         const includeBots = url.searchParams.get('bots') === '1';
@@ -349,8 +370,10 @@ export function createAdminHandler(options: AdminOptions = {}): Handler {
             return json(await api.content(db, { ...scope, days: days(url, 30) }));
           case 'settings':
             return json(await api.settings(db, config, site));
-          case 'sites':
-            return json({ sites: (await loadSites(db)).map(publicSite) });
+          case 'sites': {
+            const withSends = await sitesWithSends(db);
+            return json({ sites: (await loadSites(db)).map((s) => publicSite(s, withSends)) });
+          }
           case 'links':
             return json({ links: await api.links(db, siteId) });
           case 'inbox': {
@@ -386,10 +409,19 @@ export function createAdminHandler(options: AdminOptions = {}): Handler {
 
       if (req.method !== 'POST') return text('Method not allowed', 405);
       if (!sameOrigin(req)) return text('Forbidden', 403);
-      if (demo && ['delete', 'prune', 'settings', 'inbox_delete'].includes(route)) {
+      if (demo && ['delete', 'prune', 'settings', 'inbox_delete', 'outreach_import'].includes(route)) {
         return json({ error: 'Disabled in demo mode' }, { status: 403 });
       }
-      const body = await readJsonObject(req, 16_384);
+      const body = await readJsonObject(req, route === 'outreach_import' ? IMPORT_BODY_BYTES : 16_384);
+      if (OUTREACH_POST_ROUTES.includes(route)) {
+        try {
+          const data = await outreachPost(db, site, route, body);
+          return data ? json(data) : json({ error: 'not_found' }, { status: 404 });
+        } catch (err) {
+          if (err instanceof OutreachInputError) return json({ error: err.message }, { status: 400 });
+          throw err;
+        }
+      }
       // Visitor commands only touch visitors of this site.
       const siteVids = async () => {
         const { rows } = await db.query<{ vid: string }>(`SELECT vid FROM visitors WHERE vid = ANY($1::text[]) AND site_id = $2`, [

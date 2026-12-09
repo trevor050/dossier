@@ -482,6 +482,113 @@ export const MIGRATIONS: Migration[] = [
       CREATE INDEX IF NOT EXISTS idx_message_threads_owner_vid ON message_threads(owner_vid) WHERE owner_vid IS NOT NULL;
     `,
   },
+  {
+    // Id 8: 6 and 7 belong to the site-analytics and inbox lanes, which merge first. This
+    // migration only touches its own tables (and links/sites, which exist since migration 5).
+    id: 8,
+    name: 'outreach-campaigns-sends',
+    sql: `
+      -- Outreach campaigns of a site. Arm, sender and segment are defaults for the campaign's sends.
+      CREATE TABLE IF NOT EXISTS campaigns (
+        id BIGSERIAL PRIMARY KEY,
+        site_id TEXT NOT NULL REFERENCES sites(id),
+        name TEXT NOT NULL,
+        arm TEXT,
+        sender TEXT,
+        segment TEXT,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        UNIQUE (site_id, name)
+      );
+
+      -- One row per email sent (or planned) to one person. The person's tracked link is a
+      -- Dossier link; its code is the outreach token. manifest = the source (file name or crm:list);
+      -- send_key = email|campaign|arm (or token:<code>) keeps imports and CRM syncs idempotent.
+      CREATE TABLE IF NOT EXISTS sends (
+        id BIGSERIAL PRIMARY KEY,
+        site_id TEXT NOT NULL REFERENCES sites(id),
+        campaign_id BIGINT REFERENCES campaigns(id) ON DELETE SET NULL,
+        link_id TEXT REFERENCES links(id) ON DELETE SET NULL,
+        manifest TEXT NOT NULL DEFAULT '',
+        send_key TEXT NOT NULL,
+        send_order TEXT NOT NULL DEFAULT '',
+        email TEXT NOT NULL DEFAULT '',
+        name TEXT NOT NULL DEFAULT '',
+        title TEXT NOT NULL DEFAULT '',
+        org TEXT NOT NULL DEFAULT '',
+        county TEXT NOT NULL DEFAULT '',
+        segment TEXT,
+        towns TEXT[] NOT NULL DEFAULT '{}',
+        domains TEXT[] NOT NULL DEFAULT '{}',
+        cc TEXT[] NOT NULL DEFAULT '{}',
+        arm TEXT NOT NULL DEFAULT '',
+        sender TEXT NOT NULL DEFAULT '',
+        planned_at TIMESTAMPTZ,
+        sent_at TIMESTAMPTZ,
+        bounced BOOLEAN NOT NULL DEFAULT false,
+        replied BOOLEAN NOT NULL DEFAULT false,
+        reply_type TEXT NOT NULL DEFAULT '',
+        call_booked BOOLEAN NOT NULL DEFAULT false,
+        notes TEXT NOT NULL DEFAULT '',
+        -- Outcomes beyond the manifest basics, as CRM pipelines record them.
+        door1 BOOLEAN NOT NULL DEFAULT false,
+        door2 BOOLEAN NOT NULL DEFAULT false,
+        opted_out BOOLEAN NOT NULL DEFAULT false,
+        excluded BOOLEAN NOT NULL DEFAULT false,
+        stage TEXT NOT NULL DEFAULT '',
+        hook TEXT NOT NULL DEFAULT '',
+        external_id TEXT,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        UNIQUE (site_id, manifest, send_key)
+      );
+      -- Columns added during 0.4 development, for databases that created an earlier draft of the table.
+      ALTER TABLE sends ADD COLUMN IF NOT EXISTS door1 BOOLEAN NOT NULL DEFAULT false;
+      ALTER TABLE sends ADD COLUMN IF NOT EXISTS door2 BOOLEAN NOT NULL DEFAULT false;
+      ALTER TABLE sends ADD COLUMN IF NOT EXISTS opted_out BOOLEAN NOT NULL DEFAULT false;
+      ALTER TABLE sends ADD COLUMN IF NOT EXISTS excluded BOOLEAN NOT NULL DEFAULT false;
+      ALTER TABLE sends ADD COLUMN IF NOT EXISTS stage TEXT NOT NULL DEFAULT '';
+      ALTER TABLE sends ADD COLUMN IF NOT EXISTS hook TEXT NOT NULL DEFAULT '';
+      ALTER TABLE sends ADD COLUMN IF NOT EXISTS external_id TEXT;
+      CREATE INDEX IF NOT EXISTS idx_sends_site_campaign ON sends(site_id, campaign_id);
+      CREATE INDEX IF NOT EXISTS idx_sends_link ON sends(link_id) WHERE link_id IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS idx_sends_site_email ON sends(site_id, lower(email));
+      -- A CRM record is one send of its source, whatever its email becomes. Rows of an earlier draft
+      -- that share a record id are merged: the most recently updated row is kept (ties: highest id),
+      -- outcomes and notes it lacks are copied onto it, and the others are marked superseded_by it.
+      -- Superseded rows stay for provenance but are left out of matching and every count.
+      ALTER TABLE sends ADD COLUMN IF NOT EXISTS superseded_by BIGINT;
+      DROP INDEX IF EXISTS idx_sends_external;
+      WITH ranked AS (
+        SELECT id, first_value(id) OVER (PARTITION BY site_id, manifest, external_id ORDER BY updated_at DESC, id DESC) AS keep
+          FROM sends WHERE external_id IS NOT NULL AND superseded_by IS NULL
+      ), merged AS (
+        SELECT r.keep, bool_or(s.bounced) AS bounced, bool_or(s.replied) AS replied, bool_or(s.door1) AS door1, bool_or(s.door2) AS door2,
+               bool_or(s.call_booked) AS call_booked, bool_or(s.opted_out) AS opted_out, bool_or(s.excluded) AS excluded,
+               min(s.sent_at) AS sent_at, min(s.planned_at) AS planned_at,
+               max(NULLIF(s.notes, '')) AS notes, max(NULLIF(s.reply_type, '')) AS reply_type, max(NULLIF(s.stage, '')) AS stage,
+               max(NULLIF(s.hook, '')) AS hook
+          FROM ranked r JOIN sends s ON s.id = r.id
+         WHERE r.id <> r.keep
+         GROUP BY r.keep
+      )
+      UPDATE sends k SET
+        bounced = k.bounced OR m.bounced, replied = k.replied OR m.replied, door1 = k.door1 OR m.door1, door2 = k.door2 OR m.door2,
+        call_booked = k.call_booked OR m.call_booked, opted_out = k.opted_out OR m.opted_out, excluded = k.excluded OR m.excluded,
+        sent_at = COALESCE(k.sent_at, m.sent_at), planned_at = COALESCE(k.planned_at, m.planned_at),
+        notes = CASE WHEN k.notes = '' THEN COALESCE(m.notes, '') ELSE k.notes END,
+        reply_type = CASE WHEN k.reply_type = '' THEN COALESCE(m.reply_type, '') ELSE k.reply_type END,
+        stage = CASE WHEN k.stage = '' THEN COALESCE(m.stage, '') ELSE k.stage END,
+        hook = CASE WHEN k.hook = '' THEN COALESCE(m.hook, '') ELSE k.hook END
+        FROM merged m WHERE k.id = m.keep;
+      UPDATE sends s SET superseded_by = r.keep
+        FROM (SELECT id, first_value(id) OVER (PARTITION BY site_id, manifest, external_id ORDER BY updated_at DESC, id DESC) AS keep
+                FROM sends WHERE external_id IS NOT NULL AND superseded_by IS NULL) r
+       WHERE s.id = r.id AND r.id <> r.keep;
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_sends_external ON sends(site_id, manifest, external_id)
+        WHERE external_id IS NOT NULL AND superseded_by IS NULL;
+    `,
+  },
 ];
 
 export const LATEST_MIGRATION = MIGRATIONS[MIGRATIONS.length - 1]!.id;
