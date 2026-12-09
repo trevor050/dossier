@@ -10,7 +10,7 @@ const extra = process.env.HASH ? `&${process.env.HASH}` : '';
 const out = process.argv[2] ?? 'shots';
 const tabs = process.argv.slice(3).length
   ? process.argv.slice(3)
-  : ['overview', 'people', 'acquisition', 'content', 'behavior', 'funnels', 'audience', 'quality', 'live', 'settings'];
+  : ['brief', 'visits', 'people', 'segments', 'flows', 'attention', 'sources', 'actions', 'quality', 'live', 'settings'];
 mkdirSync(out, { recursive: true });
 
 const browser = await chromium.launch();

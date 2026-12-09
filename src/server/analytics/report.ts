@@ -1,6 +1,5 @@
 import type { DossierConfig } from '../config.js';
 import type { Db } from '../db.js';
-import { classifyNetwork } from '../asn.js';
 import type { FunnelDef, Site } from '../sites.js';
 import { normPath } from './channel.js';
 import { buckets, dayKey, hourKey, resolveWindow, type RangeKey, type Window } from './range.js';
@@ -8,7 +7,7 @@ import { countBy, groupBy, median, quantile, rating, ratio, VITAL_NAMES, VITALS,
 import { CONTACT_CONVERSIONS, firstSessionAt, HUMAN_TIERS, loadVisits, trackingSince, unattachedGoals, type Visit, type VisitQuery } from './visits.js';
 
 export const homeCountries = (site: Site) => (site.settings.home_countries ? site.settings.home_countries.split(',') : []);
-import { segmentCatalog, targetSegments } from './segments.js';
+import { segmentCatalog, targetSegments, WHO_LABELS, whoSegment } from './segments.js';
 
 /** Load visits and keep the selected segment only. */
 export async function loadSegment(db: Db, o: Pick<ReportOpts, 'segment' | 'site' | 'quality'>, q: VisitQuery) {
@@ -925,7 +924,7 @@ export async function audience(db: Db, o: ReportOpts) {
     .map(([org, list]) => ({
       org,
       asn: list.find((v) => v.asn != null)?.asn ?? null,
-      kind: org === '(unknown)' ? 'unknown' : classifyNetwork(org),
+      kind: WHO_LABELS[whoSegment(org === '(unknown)' ? null : org)],
       visits: list.length,
       people: new Set(list.map((v) => v.vid)).size,
       share: ratio(list.length, visits.length),

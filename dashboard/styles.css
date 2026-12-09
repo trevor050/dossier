@@ -907,7 +907,7 @@ ul.plain {
   align-items: center;
   gap: 8px;
   text-decoration: none;
-  margin-right: auto;
+  margin-right: 8px;
   min-width: 0;
 }
 .brand img {
@@ -996,6 +996,7 @@ ul.plain {
   max-width: 14em;
 }
 .hd-end {
+  margin-left: auto;
   display: flex;
   align-items: center;
   gap: 12px;
@@ -1346,6 +1347,12 @@ table.t td {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+table.t td:not(:first-child):not(.num) {
+  padding-left: 14px;
+}
+table.t th:not(:first-child):not(.num) .th {
+  padding-left: 14px;
+}
 table.t td.num {
   text-align: right;
   padding: 8px 0 8px 12px;
@@ -1483,7 +1490,7 @@ table.t td a:hover {
 .compare li > a,
 .compare li > div {
   display: grid;
-  grid-template-columns: minmax(0, 1.2fr) minmax(80px, 1fr) auto;
+  grid-template-columns: minmax(0, 1.2fr) minmax(80px, 1fr) 11.5em;
   gap: 12px;
   align-items: center;
   padding: 6px 0;
@@ -1879,6 +1886,10 @@ table.t td a:hover {
 .fnode rect {
   fill: var(--surface-2);
   stroke: var(--rule-strong);
+}
+.fnode .exit {
+  fill: color-mix(in srgb, var(--danger) 22%, transparent);
+  stroke: none;
 }
 .fnode.click {
   cursor: pointer;
@@ -2433,4 +2444,55 @@ table.t td a:hover {
   font-size: 13.5px;
   background: color-mix(in srgb, var(--warn) 12%, transparent);
   color: var(--ink);
+}
+.brief-side .pulse {
+  margin-top: 14px;
+}
+@media (min-width: 1200px) {
+  .brief-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 360px;
+    gap: 0 56px;
+    align-items: start;
+  }
+  .brief-side {
+    position: sticky;
+    top: 130px;
+  }
+  .brief-side .pulse {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px 16px;
+    margin: 14px 0 26px;
+  }
+  .brief-side .pulse span {
+    display: grid;
+  }
+  .brief-side .pulse b {
+    margin: 2px 0 0;
+    font-size: 20px;
+  }
+}
+@media (max-width: 1199px) {
+  .brief-side-lists {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0 36px;
+  }
+}
+@media (max-width: 860px) {
+  .brief-side-lists {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.vitals-mini .rating {
+  justify-self: start;
+}
+.st-page {
+  white-space: nowrap;
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: bottom;
 }

@@ -85,7 +85,7 @@ function PageDrill({ ctx, path }: { ctx: ViewContext; path: string }) {
               <b>{N(s.entries)}</b> entries · {pct(s.bounce_rate)} bounce
             </span>
             <span>
-              <b>{N(s.conversions_here)}</b> conversions here · {N(s.assisted)} assisted
+              <b>{N(s.conversions_here)}</b> {s.conversions_here === 1 ? "conversion" : "conversions"} here · {N(s.assisted)} assisted
             </span>
           </div>
           <div class="cols2">

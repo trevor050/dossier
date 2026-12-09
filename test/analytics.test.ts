@@ -247,7 +247,7 @@ describe('site analytics', () => {
   it('audience: device, browser, network organization', async () => {
     const r = await analytics.audience(db, opts());
     expect(Object.fromEntries(r.device.map((d) => [d.value, d.visits]))).toEqual({ desktop: 3, mobile: 1 });
-    expect(r.networks.find((n) => n.org === 'Example Broadband')).toMatchObject({ asn: 64500, kind: 'consumer ISP', visits: 1 });
+    expect(r.networks.find((n) => n.org === 'Example Broadband')).toMatchObject({ asn: 64500, kind: 'Residential ISPs', visits: 1 });
     expect(r.city[0]).toMatchObject({ value: 'Princeton, New Jersey', visits: 1 });
     expect(r.city.at(-1)).toMatchObject({ value: '(unknown)', visits: 3 });
   });

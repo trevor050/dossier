@@ -345,7 +345,7 @@ export function Funnel({ steps, total }: { steps: Array<{ label: string; visits:
 
 // ---- charts ---------------------------------------------------------------------------------
 
-function useWidth<T extends HTMLElement>(): [RefObject<T | null>, number] {
+export function useWidth<T extends HTMLElement>(): [RefObject<T | null>, number] {
   const ref = useRef<T>(null);
   const [w, setW] = useState(0);
   useLayoutEffect(() => {
@@ -452,7 +452,7 @@ export function TrendChart({
             </g>
           ))}
           {points.map((p, i) =>
-            i % every === 0 || i === n - 1 ? (
+            (i % every === 0 && n - 1 - i >= every) || i === n - 1 ? (
               <text x={x(i)} y={lineH - 2} class="axis" text-anchor={i === 0 ? 'start' : i === n - 1 ? 'end' : 'middle'}>
                 {labelOf(p)}
               </text>

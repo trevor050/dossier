@@ -20,6 +20,8 @@ function BriefView({ ctx }: { ctx: ViewContext }) {
   return (
     <>
       <RangeLine w={w} />
+      <div class="brief-grid">
+        <div>
       {data.checks.length > 0 && (
         <ul class="checks" aria-label="Data checks">
           {data.checks.map((c) => (
@@ -53,6 +55,8 @@ function BriefView({ ctx }: { ctx: ViewContext }) {
         </ol>
       )}
 
+        </div>
+        <aside class="brief-side">
       {k.visits > 0 && (
         <div class="pulse" aria-label="Key numbers">
           <span>
@@ -77,23 +81,8 @@ function BriefView({ ctx }: { ctx: ViewContext }) {
         </div>
       )}
 
-      {trend.data && k.visits > 0 && (
-        <Section title={w.hourly ? 'Today by hour' : 'Day by day'}>
-          <TrendChart
-            points={trend.data.trend as unknown as Array<Record<string, number | string>>}
-            series={[
-              { key: 'visits', label: 'Visits', color: 'var(--accent)' },
-              { key: 'pageviews', label: 'Page views', color: 'var(--accent-2)' },
-              { key: 'conversions', label: 'Conversions', color: 'var(--series-3)', bars: true },
-            ]}
-            labelOf={(pt) => (w.hourly ? `${String(pt.key).slice(11, 13)}:00` : dayLabel(`${pt.key}T12:00:00Z`, 'UTC'))}
-            partialLast
-          />
-        </Section>
-      )}
-
       {k.visits > 0 && (
-        <div class="cols2">
+        <div class="brief-side-lists">
           <Section title="Who" caption="From the network each visit came from. Click to see those visits.">
             <BarList
               rows={data.segments.by_who}
@@ -114,6 +103,23 @@ function BriefView({ ctx }: { ctx: ViewContext }) {
           </Section>
         </div>
       )}
+        </aside>
+      </div>
+      {trend.data && k.visits > 0 && (
+        <Section title={w.hourly ? 'Today by hour' : 'Day by day'}>
+          <TrendChart
+            points={trend.data.trend as unknown as Array<Record<string, number | string>>}
+            series={[
+              { key: 'visits', label: 'Visits', color: 'var(--accent)' },
+              { key: 'pageviews', label: 'Page views', color: 'var(--accent-2)' },
+              { key: 'conversions', label: 'Conversions', color: 'var(--series-3)', bars: true },
+            ]}
+            labelOf={(pt) => (w.hourly ? `${String(pt.key).slice(11, 13)}:00` : dayLabel(`${pt.key}T12:00:00Z`, 'UTC'))}
+            partialLast
+          />
+        </Section>
+      )}
+
     </>
   );
 }
