@@ -29,7 +29,8 @@ export type PageView = {
   sections: Dwell[] | null;
 };
 
-export type VisitEvent = { ts: number; type: string; page: string; data: Record<string, unknown> | null; server: boolean };
+/** `view` is the index of the page view the event happened on. */
+export type VisitEvent = { ts: number; type: string; page: string; view: number; data: Record<string, unknown> | null; server: boolean };
 
 export type Click = { ts: number; page: string; label: string; target: string; type: 'phone' | 'email' | 'outbound' | 'link' | 'button' };
 
@@ -167,9 +168,21 @@ function safeDecode(s: string): string {
 }
 
 /** Index of the page view showing at `ts` (the last one that started at or before it). */
-export function viewAt(views: PageView[], ts: number): number {
+/**
+ * The page view an event happened on. Browser events carry the page they were sent from
+ * (since 0.4 the tracker sends the outgoing page's events with that page when the visitor
+ * navigates in-app), so the latest view of that page at or before the event wins. Without
+ * a page, the view that started at or before the event (no tolerance: a click that causes
+ * a navigation belongs to the page it was on).
+ */
+export function viewAt(views: PageView[], ts: number, page?: string | null): number {
+  if (page) {
+    let match = -1;
+    for (let j = 0; j < views.length; j++) if (views[j]!.path === page && (views[j]!.ts <= ts || match < 0)) match = j;
+    if (match >= 0) return match;
+  }
   let i = 0;
-  for (let j = 0; j < views.length; j++) if (views[j]!.ts <= ts + 1000) i = j;
+  for (let j = 0; j < views.length; j++) if (views[j]!.ts <= ts) i = j;
   return i;
 }
 
@@ -295,9 +308,10 @@ export async function loadVisits(db: Db, q: VisitQuery): Promise<{ visits: Visit
       v.sections = Array.isArray(l.sections) ? (l.sections as Dwell[]) : null;
     });
 
+    const viewOf = (e: Record<string, unknown>): number => viewAt(views, ms(e.ts), str(e.page) ? normPath(str(e.page)) : null);
     const pageOf = (e: Record<string, unknown>): string => {
       if (e.source === 'server' && str(e.page)) return normPath(str(e.page));
-      return views[viewAt(views, ms(e.ts))]?.path ?? normPath(str(s.page));
+      return views[viewOf(e)]?.path ?? normPath(str(s.page));
     };
     const conversions = new Map<string, { ts: number; page: string }>();
     const visitEvents: VisitEvent[] = [];
@@ -314,7 +328,7 @@ export async function loadVisits(db: Db, q: VisitQuery): Promise<{ visits: Visit
         if (q.clicks) clicks.push({ ts, page: pageOf(e), ...clickOf(data, isOwn) });
         continue;
       }
-      if (extraSet.has(type)) visitEvents.push({ ts, type, page: pageOf(e), data, server: e.source === 'server' });
+      if (extraSet.has(type)) visitEvents.push({ ts, type, page: pageOf(e), view: viewOf(e), data, server: e.source === 'server' });
     }
 
     visits.push({
