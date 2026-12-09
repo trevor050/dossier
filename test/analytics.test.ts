@@ -274,6 +274,32 @@ describe('site analytics', () => {
     expect(engaged.kpis.visits).toBe(2);
   });
 
+  it('in-app navigations reported as their own page views get per-page time and scroll, counted once', async () => {
+    await createSite(db, { id: 'spa', hosts: ['spa.example'] });
+    const spa = (await getSite(db, 'spa'))!;
+    await writeVisit(db, 'spa', {
+      sid: 'spa-visit-1',
+      vid: 'spa-visitor',
+      start: ago(30),
+      spaViews: true,
+      pages: [
+        { path: '/', at: 0, active: 12, scroll: 40 },
+        { path: '/pricing', at: 20, active: 45, scroll: 90, spa: true, sections: [['plans', 30, 'Plans']] },
+        { path: '/contact', at: 80, active: 8, spa: true },
+      ],
+    });
+    const o = { ...opts(), siteId: 'spa', site: spa, config: siteConfig(getConfig(), spa) };
+    const c = await analytics.content(db, o);
+    expect(c.pages.map((p) => [p.path, p.views, p.median_engaged, p.avg_scroll])).toEqual([
+      ['/', 1, 12, 40],
+      ['/pricing', 1, 45, 90],
+      ['/contact', 1, 8, null],
+    ]);
+    expect(c.sections?.sections.map((x) => x.label)).toEqual(['Plans']);
+    const ov = await analytics.overview(db, o);
+    expect(ov.kpis).toMatchObject({ visits: 1, pageviews: 3, median_engaged: 65 });
+  });
+
   it('insights stay quiet on small samples', async () => {
     const r = await analytics.overview(db, opts());
     expect(r.insights).toEqual([]);

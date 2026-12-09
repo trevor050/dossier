@@ -195,7 +195,7 @@ export async function loadVisits(db: Db, q: VisitQuery): Promise<{ visits: Visit
   if (!sessions.length) return { visits: [], truncated };
 
   const { rows: loads } = await db.query<Record<string, unknown>>(
-    `SELECT sp.sid, sp.started_at, sp.page,
+    `SELECT sp.sid, sp.pvid, sp.started_at, sp.page,
             sp.summary->'active_seconds' AS active, sp.summary->'max_scroll_pct' AS scroll, sp.summary->'sections' AS sections,
             sp.summary->'interactions' AS interactions
        FROM session_pages sp JOIN sessions s ON s.sid = sp.sid
@@ -247,9 +247,12 @@ export async function loadVisits(db: Db, q: VisitQuery): Promise<{ visits: Visit
     // Page timeline: page loads plus in-app navigations, in time order.
     type Entry = { ts: number; path: string; load: Record<string, unknown> | null };
     const entries: Entry[] = sLoads.map((l) => ({ ts: ms(l.started_at), path: normPath(str(l.page) ?? str(s.page)), load: l }));
+    const loadIds = new Set(sLoads.map((l) => String(l.pvid)));
     for (const e of sEvents) {
       if (e.type !== 'pageview') continue;
       const d = (e.data ?? {}) as Record<string, unknown>;
+      // Since 0.4 an in-app navigation starts its own page view; its summary row stands for it.
+      if (typeof d.pvid === 'string' && loadIds.has(d.pvid)) continue;
       entries.push({ ts: ms(e.ts), path: normPath(str(d.path) ?? str(e.page)), load: null });
     }
     if (!entries.length) entries.push({ ts: start, path: normPath(str(s.page)), load: null });

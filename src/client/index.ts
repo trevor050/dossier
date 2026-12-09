@@ -354,14 +354,16 @@ function start(options: DossierOptions): Dossier {
   }
 
   // ---- state --------------------------------------------------------------
-  const clock = new ActivityClock(now(), idleAfterMs, document.visibilityState !== 'hidden');
-  const dwell = new DwellCounter();
+  // Per page view: a page load, or an in-app navigation to another path (see onNavigate).
+  let clock = new ActivityClock(now(), idleAfterMs, document.visibilityState !== 'hidden');
+  let dwell = new DwellCounter();
   const queue: WireEvent[] = [];
-  const pages = new Set<string>([location.pathname + location.search]);
+  let pages = new Set<string>([location.pathname + location.search]);
+  let viewPath = location.pathname;
   let seq = 0;
-  // Summaries are cumulative per page load; the collector keeps the highest summarySeq per pageviewId.
-  const pageviewId = randomId();
-  const pageviewStartedAt = new Date().toISOString();
+  // Summaries are cumulative per page view; the collector keeps the highest summarySeq per pageviewId.
+  let pageviewId = randomId();
+  let pageviewStartedAt = new Date().toISOString();
   let summarySeq = 0;
   let maxScroll = 0;
   const scrollMarks = new Set<number>();
@@ -398,7 +400,7 @@ function start(options: DossierOptions): Dossier {
     };
   }
 
-  function payload(withSummary: boolean): CollectBody {
+  function payload(withSummary: boolean, page = location.pathname + location.search): CollectBody {
     return {
       vid,
       sid: sid!,
@@ -406,7 +408,7 @@ function start(options: DossierOptions): Dossier {
       ...(fpid ? { fpid } : {}),
       ...(stores ? {} : pendingLink ? { link_pending: true } : { cookieless: true }),
       ...(tag ? { ref_tag: tag } : {}),
-      page: location.pathname + location.search,
+      page,
       ...(document.referrer ? { referrer: trimLong(document.referrer, 1000) } : {}),
       is_mobile: safe(() => matchMedia('(max-width: 900px)').matches, false),
       orientation: safe(() => (matchMedia('(orientation: portrait)').matches ? 'portrait' : 'landscape'), 'landscape'),
@@ -436,7 +438,7 @@ function start(options: DossierOptions): Dossier {
     }).catch(() => null);
   }
 
-  function send(opts: { summary?: boolean; beacon?: boolean } = {}): Promise<void> {
+  function send(opts: { summary?: boolean; beacon?: boolean; page?: string } = {}): Promise<void> {
     if (flushTimer) {
       clearTimeout(flushTimer);
       flushTimer = null;
@@ -445,7 +447,7 @@ function start(options: DossierOptions): Dossier {
     if (!queue.length && !opts.summary) return Promise.resolve();
     touchSession();
     const asked = pendingLink;
-    const done = post(endpoint, JSON.stringify(payload(Boolean(opts.summary))), Boolean(opts.beacon)).then(async (res) => {
+    const done = post(endpoint, JSON.stringify(payload(Boolean(opts.summary), opts.page)), Boolean(opts.beacon)).then(async (res) => {
       if (!asked || !pendingLink || !res?.ok || !(res.headers.get('content-type') ?? '').includes('json')) return;
       const answer = (await res.json().catch(() => null)) as { link?: unknown } | null;
       if (typeof answer?.link === 'boolean') settleLink(answer.link);
@@ -729,13 +731,36 @@ function start(options: DossierOptions): Dossier {
     }
   };
 
+  /**
+   * An in-app navigation to another path starts a new page view: the outgoing one is
+   * reported first (its engaged time, scroll and sections), then timing starts over, so
+   * single-page apps get per-page numbers like full page loads. A change of query or hash
+   * only (filters, the stripped link tag) stays in the same page view.
+   */
+  function startPageView(previous: string) {
+    // The URL has already changed: the outgoing report names the page it is about.
+    void send({ summary: true, page: previous });
+    clock = new ActivityClock(now(), idleAfterMs, document.visibilityState !== 'hidden');
+    dwell = dwell.next();
+    pageviewId = randomId();
+    pageviewStartedAt = new Date().toISOString();
+    summarySeq = 0;
+    maxScroll = 0;
+    scrollMarks.clear();
+    seenSections.clear();
+    pages = new Set<string>();
+    viewPath = location.pathname;
+  }
+
   // SPA navigation.
   const onNavigate = () => {
     const path = location.pathname + location.search;
     if (pages.has(path) && path === [...pages].pop()) return;
+    const newView = location.pathname !== viewPath;
+    if (newView) startPageView([...pages].pop() ?? viewPath);
     pages.add(path);
     navigated = true;
-    track('pageview', { path });
+    track('pageview', newView ? { path, pvid: pageviewId } : { path });
     checkStatusSoon();
   };
   for (const method of ['pushState', 'replaceState'] as const) {
