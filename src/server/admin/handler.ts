@@ -190,7 +190,7 @@ export function createAdminHandler(options: AdminOptions = {}): Handler {
           case 'session': {
             const sid = q(url, 'sid');
             if (!sid) return json({ error: 'missing sid' }, { status: 400 });
-            const data = await api.session(db, sid);
+            const data = await api.session(db, config, sid);
             return data ? json(data) : json({ error: 'not_found' }, { status: 404 });
           }
           case 'replay': {
