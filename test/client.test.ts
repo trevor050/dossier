@@ -375,3 +375,44 @@ describe('canvas apps that report sections with enter()/leave() (sections: false
     expect(clicks).toEqual([expect.objectContaining({ type: 'click_target', data: expect.objectContaining({ target: 'github', host: 'github.com' }) })]);
   });
 });
+
+describe('click labels', () => {
+  it('names clicks by aria-label or visible text, never form fields or private areas', async () => {
+    const { clickLabel } = await import('../src/client/labels.js');
+    document.body.innerHTML = `
+      <a id="a" href="/packages">  See
+         packages </a>
+      <button id="b" aria-label="Open chat"><svg></svg></button>
+      <a id="c" href="/x"><span id="c2">${'Long '.repeat(30)}</span></a>
+      <form><input id="d" type="submit" value="Send my secret"><button id="e">Send</button><textarea id="f">typed</textarea></form>
+      <div data-dossier-private><button id="g">Jane Doe</button></div>
+      <p id="h">Plain text</p>
+      <label><input id="i" type="checkbox"> I agree</label>
+      <button id="j"><input id="j2" value="typed"></button>`;
+    const label = (id: string) => clickLabel(document.getElementById(id)!);
+    expect(label('a')).toBe('See packages');
+    expect(label('b')).toBe('Open chat');
+    expect(label('c2')!.length).toBeLessThanOrEqual(60);
+    expect(label('c2')!.endsWith('…')).toBe(true);
+    expect(label('d')).toBeUndefined();
+    expect(label('e')).toBe('Send');
+    expect(label('f')).toBeUndefined();
+    expect(label('g')).toBeUndefined();
+    expect(label('h')).toBeUndefined();
+    expect(label('i')).toBeUndefined();
+    expect(label('j')).toBeUndefined();
+  });
+
+  it('sends the label with link and button clicks', async () => {
+    handle = initDossier({ sections: false });
+    document.body.innerHTML = '<a href="https://partner.example/grants">Grant guide</a><button>Book an assessment</button>';
+    document.querySelector('a')!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    document.querySelector('button')!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    await handle.flush();
+    const clicks = sent.flatMap((s) => s.body.events as Array<{ type: string; data: Record<string, unknown> }>).filter((e) => e.type.startsWith('click'));
+    expect(clicks).toEqual([
+      { type: 'click_link', ts: expect.any(String), seq: expect.any(Number), data: { host: 'partner.example', path: '/grants', label: 'Grant guide' } },
+      { type: 'click_target', ts: expect.any(String), seq: expect.any(Number), data: { label: 'Book an assessment' } },
+    ]);
+  });
+});

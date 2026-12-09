@@ -61,6 +61,7 @@ const VISITS: SyntheticVisit[] = [
       { at: 45, type: 'click_link', data: { host: 'tel', path: '+1 (555) 123-4567' } },
       { at: 46, type: 'click_target', data: { target: 'pricing-cta', group: 'hero', host: 'shop.example', path: '/contact' } },
       { at: 47, type: 'click_link', data: { host: 'partner.example', path: '/docs' } },
+      { at: 48, type: 'click_target', data: { label: 'Compare plans' } },
     ],
   },
   {
@@ -229,6 +230,7 @@ describe('site analytics', () => {
     expect(r.contact).toEqual([expect.objectContaining({ target: 'tel:+15551234567', clicks: 1, pages: ['/pricing'] })]);
     expect(r.outbound[0]).toMatchObject({ target: 'partner.example/docs' });
     expect(r.clicks.find((c) => c.label === 'pricing-cta')).toMatchObject({ type: 'link', page: '/pricing' });
+    expect(r.clicks.find((c) => c.label === 'Compare plans')).toMatchObject({ type: 'button', target: '(button)', page: '/pricing' });
     expect(r.transitions).toEqual(
       expect.arrayContaining([expect.objectContaining({ from: '/', to: '/contact', times: 1, share: 0.25 }), expect.objectContaining({ from: '/pricing', to: '/' })]),
     );

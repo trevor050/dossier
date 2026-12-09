@@ -3,6 +3,7 @@ import { VERSION } from '../version.js';
 import { ActivityClock, DwellCounter } from './clock.js';
 import { watchForms } from './forms.js';
 import { createHeadingTracker, type HeadingTracker } from './headings.js';
+import { clickLabel } from './labels.js';
 import { applyOptParams, isOptedOut, optOut, privacySignal, readCookie, setOptOutCookie, writeCookie } from './privacy.js';
 import { watchVitals } from './vitals.js';
 
@@ -641,6 +642,7 @@ function start(options: DossierOptions): Dossier {
       const target = e.target instanceof Element ? e.target : null;
       if (!target) return;
       const tracked = target.closest('[data-track]');
+      const label = clickLabel(target);
       const a = target.closest('a');
       const u = a?.href ? safe(() => new URL(a.href), null) : null;
       const link = u && /^https?:|^mailto:|^tel:/.test(u.protocol)
@@ -652,9 +654,14 @@ function start(options: DossierOptions): Dossier {
           target: trimLong(tracked.getAttribute('data-track'), 120),
           group: trimLong(tracked.getAttribute('data-track-group'), 80),
           ...(link ?? {}),
+          ...(label ? { label } : {}),
         });
       } else if (link) {
-        track('click_link', link);
+        track('click_link', label ? { ...link, label } : link);
+      } else if (label) {
+        // An unnamed button or control: its visible label is enough to say what was clicked.
+        const control = target.closest('button, [role="button"], [role="tab"], [role="menuitem"], summary');
+        if (control) track('click_target', { label });
       }
     },
     { capture: true, passive: true },
