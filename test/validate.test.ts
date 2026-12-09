@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { LIMITS, parseCollect, parseReplay } from '../src/server/validate.js';
+import { LIMITS, parseChat, parseCollect, parseReplay } from '../src/server/validate.js';
 
 const NOW = Date.parse('2026-11-10T12:00:00Z');
 const base = { vid: 'visitor-123', sid: 'session-456' };
@@ -132,5 +132,40 @@ describe('section labels', () => {
       seconds: 30,
       label: 'What I am working on',
     });
+  });
+});
+
+describe('parseChat', () => {
+  const base = { vid: 'visitor-1', sid: 'session-1', event: 'message' };
+
+  it('keeps text with its line breaks, drops other control characters and caps the length', () => {
+    const r = parseChat({ ...base, from: 'visitor', text: `line one\nline\u0007 two${'x'.repeat(3000)}`, thread: 'conv-1' });
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.value.text!.startsWith('line one\nline two')).toBe(true);
+    expect(r.value.text!.length).toBe(2000);
+    expect(r.value).toMatchObject({ from: 'visitor', thread: 'conv-1', event: 'message' });
+  });
+
+  it('keeps only small primitive form fields', () => {
+    const r = parseChat({ ...base, event: 'form', fields: { email: 'a@b.co', n: 3, ok: true, obj: { x: 1 }, empty: '  ' } });
+    expect(r.ok && r.value.fields).toEqual({ email: 'a@b.co', n: 3, ok: true });
+  });
+
+  it('rejects unknown events, unknown senders become null, and something must be captured', () => {
+    expect(parseChat({ ...base, event: 'shout', text: 'x' }).ok).toBe(false);
+    expect(parseChat({ ...base }).ok).toBe(false);
+    const r = parseChat({ ...base, from: 'admin', text: 'x' });
+    expect(r.ok && r.value.from).toBe(null);
+  });
+});
+
+describe('link_pending', () => {
+  it('is read from the body, and never together with cookieless', () => {
+    const body = { vid: 'visitor-1', sid: 'session-1', ref_tag: 'x' };
+    const pending = parseCollect({ ...body, link_pending: true });
+    expect(pending.ok && pending.value.linkPending).toBe(true);
+    const both = parseCollect({ ...body, link_pending: true, cookieless: true });
+    expect(both.ok && both.value.linkPending).toBe(false);
   });
 });

@@ -2,7 +2,7 @@
 import { Storage } from 'happy-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { initDossier, type Dossier } from '../src/client/index.js';
-import { createHeadingTracker, headingKey, sectionAt, slugifyHeading, splitSections, type HeadingMark } from '../src/client/headings.js';
+import { createHeadingTracker, headingKey, locateSection, sectionAt, slugifyHeading, splitSections, type HeadingMark } from '../src/client/headings.js';
 
 const mark = (top: number, level: number, key: string): HeadingMark => ({ top, level, key, label: key });
 
@@ -40,6 +40,14 @@ describe('splitSections', () => {
     expect(sectionAt(flat, 300)?.key).toBe('a');
     expect(sectionAt(flat, 500)?.key).toBe('b');
     expect(sectionAt(splitSections([], 600), 300)).toBeNull();
+  });
+
+  it('counts the area above the first heading as "Top" and below the content as the last section', () => {
+    const at = (line: number) => locateSection(sections, line)?.key ?? null;
+    expect(locateSection(sections, -10)).toEqual({ key: 'top', label: 'Top' });
+    expect(at(150)).toBe('work');
+    expect(at(2000)).toBe('photo'); // past the end of the content: the innermost section at the bottom
+    expect(locateSection(splitSections([], 600), 300)).toBeNull();
   });
 });
 
@@ -125,8 +133,17 @@ describe('heading tracker', () => {
     expect(t.current()).toEqual({ key: 'honorlyai', label: 'HonorlyAI' });
     scrollTo(1700); // line at 2100: ignored headings do not start sections
     expect(t.current()?.key).toBe('honorlyai');
-    scrollTo(2700); // line at 3100: below main, in the footer
-    expect(t.current()).toBeNull();
+    scrollTo(2700); // line at 3100: below main, in the footer, still counts for the last section
+    expect(t.current()).toEqual({ key: 'about', label: 'About' });
+    t.stop();
+  });
+
+  it('gives time above the first heading to an implicit "Top" section', () => {
+    document.body.innerHTML = '<main data-top="0" data-height="3000"><div data-top="0" data-height="900">Hero</div><h2 data-top="900">Work</h2></main>';
+    const t = createHeadingTracker(window);
+    expect(t.current()).toEqual({ key: 'top', label: 'Top' }); // line at 400
+    scrollTo(600); // line at 1000
+    expect(t.current()).toEqual({ key: 'work', label: 'Work' });
     t.stop();
   });
 
@@ -199,15 +216,29 @@ describe('initDossier sections fallback', () => {
     expect(views[0]!.data).toEqual({ section: 'hero', label: 'Trevor Rosato' });
   });
 
-  it("keeps explicit sections when the page has them, and uses headings with sections: 'headings'", async () => {
+  /** happy-dom never calls IntersectionObserver back: report every observed element as on screen. */
+  const everythingVisible = () => {
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        constructor(private readonly cb: (entries: Array<{ target: Element; isIntersecting: boolean }>) => void) {}
+        observe(el: Element) {
+          this.cb([{ target: el, isIntersecting: true }]);
+        }
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+  };
+
+  it("keeps explicit sections where they cover the screen, and uses headings with sections: 'headings'", async () => {
+    everythingVisible();
     document.body.innerHTML = `<main data-top="0" data-height="2000"><section id="intro" data-top="0" data-height="2000"><h2 data-top="10">Hello</h2></section></main>`;
     handle = initDossier({ persist: 'none' });
     expect(handle.enabled).toBe(true);
     present(5);
     await handle.flush();
-    // happy-dom has no IntersectionObserver callbacks, so nothing is "visible": explicit mode just records nothing,
-    // and above all it does not fall back to headings.
-    expect(lastSummary().sections.map((s) => s.key)).not.toContain('hello');
+    expect(lastSummary().sections).toEqual([{ key: 'intro', seconds: 5 }]);
     handle.stop();
 
     sent = [];
@@ -215,6 +246,19 @@ describe('initDossier sections fallback', () => {
     present(5);
     await handle.flush();
     expect(lastSummary().sections).toEqual([{ key: 'hello', seconds: 5, label: 'Hello' }]);
+  });
+
+  it('combines explicit sections with headings, and warns about a selector that only matches a few small elements', async () => {
+    everythingVisible();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    document.body.innerHTML = PAGE.replace('<h2 data-top="2400">About</h2>', '<h2 data-top="2400">About</h2><section id="links" data-top="2900" data-height="40">Links</section>');
+    handle = initDossier({ persist: 'none' }); // default selector matches only section#links
+    present(10); // line at 400: the hero heading, since #links is not on the reading line
+    await handle.flush();
+    expect(lastSummary().sections).toEqual([{ key: 'hero', seconds: 10, label: 'Trevor Rosato' }]);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(String(warn.mock.calls[0]![0])).toContain('section[id]');
+    warn.mockRestore();
   });
 
   it('picks up headings rendered after load', async () => {
