@@ -539,3 +539,93 @@ describe('review fixes: loader facts', () => {
     expect(withTeam.visits.find((v) => v.sid === 'history-now')!.returning).toBe(true);
   });
 });
+
+describe('review re-check: loader scale and legacy pages', () => {
+  it('reads 500,001 goal events over 101 sessions without a stack overflow, every conversion counted (P1 re-check #1)', async () => {
+    const big = await createPgliteDb();
+    try {
+      await migrate(big);
+      await createSite(big, { id: 'big', hosts: ['big.example'], settings: { goals: 'contact_sent:Contact' } });
+      const start = new Date(Date.now() - 3_600_000).toISOString();
+      await big.query(
+        `INSERT INTO visitors (vid, site_id) SELECT 'big-visitor-' || g, 'big' FROM generate_series(1, 101) g`,
+      );
+      await big.query(
+        `INSERT INTO sessions (sid, vid, started_at, updated_at, page, site_id, device)
+         SELECT 'big-session-' || g, 'big-visitor-' || g, $1::timestamptz + (g || ' seconds')::interval, NOW(), '/', 'big', '{"type":"desktop"}'::jsonb
+           FROM generate_series(1, 101) g`,
+        [start],
+      );
+      // 5,000 events for each of the first 100 sessions and 1 for the last: 500,001 in all.
+      await big.query(
+        `INSERT INTO events (sid, vid, ts, type, data, site_id, source)
+         SELECT 'big-session-' || s, 'big-visitor-' || s, $1::timestamptz + (s || ' seconds')::interval + (n || ' milliseconds')::interval,
+                'contact_sent', '{}'::jsonb, 'big', 'server'
+           FROM generate_series(1, 100) s, generate_series(1, 5000) n`,
+        [start],
+      );
+      await big.query(
+        `INSERT INTO events (sid, vid, ts, type, data, site_id, source) VALUES ('big-session-101', 'big-visitor-101', $1::timestamptz + interval '200 seconds', 'contact_sent', '{}'::jsonb, 'big', 'server')`,
+        [start],
+      );
+      expect(Number((await big.query<{ n: number }>(`SELECT COUNT(*)::int AS n FROM events`)).rows[0]!.n)).toBe(500_001);
+      const { loadVisits } = await import('../src/server/analytics/visits.js');
+      const r = await loadVisits(big, {
+        siteId: 'big',
+        from: new Date(Date.now() - 2 * 3_600_000),
+        to: new Date(),
+        includeBots: false,
+        includeStaff: false,
+        host: null,
+        goals: [{ name: 'contact_sent', label: 'Contact' }],
+        ownHosts: [],
+      });
+      expect(r.visits).toHaveLength(101);
+      expect(r.visits.filter((v) => v.conversions.size === 1)).toHaveLength(101);
+      expect(r.truncated).toBe(false);
+    } finally {
+      await big.close();
+    }
+  }, 120_000);
+
+  it('keeps counts exact and marks the result truncated when detail rows hit their cap', async () => {
+    await createSite(db, { id: 'keepcap', hosts: ['keepcap.example'], settings: { goals: 'contact_sent:Contact' } });
+    for (let i = 0; i < 3; i++) {
+      await writeVisit(db, 'keepcap', {
+        sid: `keepcap-${i}`,
+        vid: `keepcap-v${i}`,
+        start: ago(40 - i),
+        pages: [{ path: '/', at: 0, active: 10 }],
+        events: [
+          { at: 1, type: 'scan_lookup' },
+          { at: 2, type: 'scan_lookup' },
+          { at: 3, type: 'contact_sent' },
+        ],
+      });
+    }
+    const { loadVisits } = await import('../src/server/analytics/visits.js');
+    const r = await loadVisits(db, { siteId: 'keepcap', from: ago(120), to: now, includeBots: false, includeStaff: false, host: null, goals: [{ name: 'contact_sent', label: 'Contact' }], ownHosts: [], eventTypes: ['scan_lookup'], maxKeptEvents: 2 });
+    expect(r.truncated).toBe(true);
+    expect(r.visits.reduce((n, v) => n + v.events.length, 0)).toBe(2);
+    expect(r.visits.every((v) => v.conversions.has('contact_sent'))).toBe(true);
+  });
+
+  it('never files an old-tracker click under a page that started after it (P2 re-check #4)', async () => {
+    await createSite(db, { id: 'legacy', hosts: ['legacy.example'] });
+    const site = (await getSite(db, 'legacy'))!;
+    // 0.3-style: one summary for the load, an in-app navigation as a pageview event, and the
+    // click delivered in a later batch carrying the page the tracker was on then.
+    await writeVisit(db, 'legacy', {
+      sid: 'legacy-visit-1',
+      vid: 'legacy-visitor',
+      start: ago(30),
+      pages: [
+        { path: '/', at: 0, active: 9 },
+        { path: '/next', at: 10, active: 5, spa: true },
+      ],
+      events: [{ at: 5, type: 'click_target', data: { label: 'Early' }, page: '/next' }],
+    });
+    const r = await analytics.behavior(db, { ...opts(), siteId: 'legacy', site, config: siteConfig(getConfig(), site) });
+    expect(r.clicks.map((c) => [c.label, c.page])).toEqual([['Early', '/']]);
+  });
+});
