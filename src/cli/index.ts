@@ -5,12 +5,14 @@ import { createServer } from 'node:http';
 import { dirname, join, resolve } from 'node:path';
 import { createAdminHandler } from '../server/admin/handler.js';
 import { createCollectHandler } from '../server/collect.js';
-import { closeDb, createPgDb, createPgliteDb, databaseUrl, type Db } from '../server/db.js';
+import { getConfig } from '../server/config.js';
+import { closeDb, createPgDb, createPgliteDb, databaseUrl, migrationUrl, type Db } from '../server/db.js';
 import { migrate } from '../server/migrations.js';
 import { toNodeListener } from '../server/node.js';
+import { dashboardBase, describeNotice, detectFormat, sendNotice, type Notice } from '../server/notify.js';
 import { getSettings, pruneExpired } from '../server/retention.js';
 import { sampleSite } from '../demo/sample-site.js';
-import { seedDemo } from '../demo/seed.js';
+import { DEMO_GOALS, seedDemo } from '../demo/seed.js';
 import { VERSION } from '../version.js';
 
 const HELP = `dossier ${VERSION}
@@ -23,6 +25,7 @@ Commands
   demo               Run the dashboard on fake data, no database needed
   serve              Run collector + dashboard as a plain Node server (needs DATABASE_URL)
   prune              Delete data older than your retention settings
+  notify-test        Send a sample "link opened" notification to DOSSIER_NOTIFY_URL
   token              Print a random admin token
 
 Options
@@ -31,6 +34,7 @@ Options
   --trust-proxy      serve: read client IPs from X-Forwarded-For (only behind your own proxy)
   --dir <path>       init: project directory (default .)
   --force            init: overwrite existing files
+  --return           notify-test: send a "came back" notification instead of "opened"
 
 Environment is read from the process and from .env / .env.local in the current directory.
 `;
@@ -54,8 +58,7 @@ function loadEnvFiles() {
   }
 }
 
-function requireDb(): Db {
-  const url = databaseUrl();
+function requireDb(url = databaseUrl()): Db {
   if (!url) {
     console.error('DATABASE_URL is not set. Put it in .env or export it, e.g.\n  DATABASE_URL=postgres://user:pass@host:5432/db npx dossier migrate');
     process.exit(1);
@@ -130,7 +133,7 @@ Next:
       return;
     }
     case 'migrate': {
-      const db = requireDb();
+      const db = requireDb(migrationUrl());
       try {
         const applied = await migrate(db, (m) => console.log(`  ${m}`));
         console.log(applied.length ? `Applied ${applied.length} migration(s).` : 'Already up to date.');
@@ -151,6 +154,7 @@ Next:
     }
     case 'demo': {
       console.log('Starting demo with an in-memory database and fake visitors…');
+      process.env.DOSSIER_GOALS ??= DEMO_GOALS;
       const db = await createPgliteDb();
       await migrate(db);
       await seedDemo(db);
@@ -166,6 +170,35 @@ Next:
         { collect: createCollectHandler({ db }), admin: createAdminHandler({ db }) },
         { port, sample: flag('sample'), replay: Number(arg('replay') ?? 1), trustProxy: flag('trust-proxy') },
       );
+      return;
+    }
+    case 'notify-test': {
+      const config = getConfig();
+      if (!config.notifyUrls.length) {
+        console.error('DOSSIER_NOTIFY_URL is not set. For example:\n  DOSSIER_NOTIFY_URL=https://ntfy.sh/your-secret-topic npx dossier notify-test');
+        process.exit(1);
+      }
+      const notice: Notice = {
+        kind: flag('return') ? 'return' : 'first',
+        link: { id: 'test123', slug: 'notify-test', label: 'Notification test' },
+        vid: 'notify-test-visitor',
+        sid: 'notify-test-session',
+        page: '/',
+        referrer: null,
+        location: { city: 'Hamilton', region: 'New York', country: 'US' },
+        device: { browser: 'Safari', os: 'macOS', type: 'desktop' },
+        at: new Date(),
+        previousAt: flag('return') ? new Date(Date.now() - 2 * 86_400_000) : null,
+        dashboardUrl: `${dashboardBase(config.publicUrl, 'https://your-site.example/')}#/`,
+      };
+      for (const url of config.notifyUrls) console.log(`  ${detectFormat(url, config.notifyFormat).padEnd(8)} ${new URL(url).host}`);
+      console.log(`\n${describeNotice(notice).text}\n`);
+      const error = await sendNotice(config, notice);
+      if (error) {
+        console.error(`Failed: ${error}`);
+        process.exit(1);
+      }
+      console.log('Sent.');
       return;
     }
     case 'token':
