@@ -154,6 +154,18 @@ function eventTs(v: unknown, now: number): Date {
   return new Date(now);
 }
 
+/**
+ * The tracker reports every chat widget event as `chat` with `data.event`; it is stored as
+ * `chat_<event>` (`chat_click`, `chat_ready`, `chat_open`, `chat_start`, `chat_fail`, ...), and a
+ * message as `chat_message` (from the visitor) or `chat_reply` (from an operator or bot), which is
+ * what the chat funnel reads. `data` is kept as sent.
+ */
+export function storedEventType(type: string, data: Record<string, unknown> | null): string {
+  if (type !== 'chat' || !data || typeof data.event !== 'string' || !CHAT_EVENTS.has(data.event)) return type;
+  if (data.event === 'message') return data.from === 'operator' || data.from === 'bot' ? 'chat_reply' : 'chat_message';
+  return `chat_${data.event}`;
+}
+
 export function parseCollect(body: unknown, now = Date.now()): Result<CollectInput> {
   if (!isObject(body)) return { ok: false, error: 'body must be an object' };
   const vid = id(body.vid);
@@ -165,11 +177,12 @@ export function parseCollect(body: unknown, now = Date.now()): Result<CollectInp
   const events: CollectInput['events'] = [];
   for (const e of rawEvents) {
     if (!isObject(e) || typeof e.type !== 'string' || !EVENT_TYPE_RE.test(e.type)) continue;
+    const data = eventData(e.data);
     events.push({
-      type: e.type,
+      type: storedEventType(e.type, data),
       ts: eventTs(e.ts, now),
       seq: int(e.seq, 0, 2_000_000_000),
-      data: eventData(e.data),
+      data,
     });
   }
 
