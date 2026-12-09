@@ -57,6 +57,18 @@ export class ActivityClock {
     }
   }
 
+  /**
+   * A clock for the next page view: totals start over, but visibility and the time of the
+   * last real activity carry on, so a navigation the visitor did not make (a redirect, a
+   * script) does not wake up an idle visitor.
+   */
+  next(now: number): ActivityClock {
+    const c = new ActivityClock(now, this.idleAfterMs, !this.hidden);
+    c.lastActivity = this.lastActivity;
+    c.segmentStart = this.hidden || now - this.lastActivity > this.idleAfterMs ? null : now;
+    return c;
+  }
+
   isIdle(now: number): boolean {
     return this.hidden || this.segmentStart == null || now - this.lastActivity > this.idleAfterMs;
   }
