@@ -5,6 +5,7 @@ import { getConfig } from '../src/server/config.js';
 import { clearSaltCache } from '../src/server/cookieless.js';
 import { createPgliteDb, type Db } from '../src/server/db.js';
 import { deleteLink } from '../src/server/links.js';
+import { run03CollectorWrites } from './fixtures/v03-writes.js';
 import { LATEST_MIGRATION, migrate, MIGRATIONS } from '../src/server/migrations.js';
 import {
   createSite,
@@ -202,7 +203,7 @@ describe('multi-site collector', () => {
     const { rows } = await db.query<{ vid: string; site_id: string }>(`SELECT vid, site_id FROM visitors ORDER BY site_id`);
     expect(rows.map((r) => r.site_id)).toEqual(['alpha', 'beta']);
     expect(rows[0]!.vid).not.toBe(rows[1]!.vid);
-    const salts = await db.query<{ site_id: string }>(`SELECT site_id FROM dossier_salts ORDER BY site_id`);
+    const salts = await db.query<{ site_id: string }>(`SELECT site_id FROM dossier_site_salts ORDER BY site_id`);
     expect(salts.rows.map((r) => r.site_id)).toEqual(expect.arrayContaining(['alpha', 'beta']));
     const sessions = await db.query<{ n: number }>(`SELECT COUNT(*)::int AS n FROM sessions WHERE site_id = 'alpha'`);
     expect(sessions.rows[0]!.n).toBe(1);
@@ -305,9 +306,11 @@ describe('upgrading a 0.3 database', () => {
       const { rows } = await old.query<{ t: string; site_id: string }>(`
         SELECT 'visitors' AS t, site_id FROM visitors UNION ALL SELECT 'sessions', site_id FROM sessions
         UNION ALL SELECT 'events', site_id FROM events UNION ALL SELECT 'links', site_id FROM links
-        UNION ALL SELECT 'edges', site_id FROM identity_edges UNION ALL SELECT 'salts', site_id FROM dossier_salts`);
+        UNION ALL SELECT 'edges', site_id FROM identity_edges`);
       expect(rows.every((r) => r.site_id === 'default')).toBe(true);
-      expect(rows).toHaveLength(6);
+      expect(rows).toHaveLength(5);
+      // The default site keeps 0.3's salt table and today's salt, so cookieless ids stay stable across the upgrade.
+      expect((await old.query(`SELECT salt FROM dossier_salts`)).rows).toEqual([{ salt: 'salt-from-0-3' }]);
       expect((await old.query(`SELECT id FROM sites`)).rows).toEqual([{ id: 'default' }]);
       const max = await old.query<{ n: number }>(`SELECT MAX(id)::int AS n FROM dossier_migrations`);
       expect(max.rows[0]!.n).toBe(LATEST_MIGRATION);
@@ -320,8 +323,42 @@ describe('upgrading a 0.3 database', () => {
       const data = (await res.json()) as { links: Array<{ slug: string; opened: boolean }> };
       expect(data.links).toEqual([expect.objectContaining({ slug: 'old-recipient', opened: true })]);
       expect(await migrate(old)).toEqual([]);
+
+      // Migrate-then-deploy: the 0.3 collector keeps writing to the migrated schema meanwhile.
+      await run03CollectorWrites(old, 'during-deploy');
+      const written = await old.query<{ site_id: string; n: number }>(
+        `SELECT site_id, COUNT(*)::int AS n FROM sessions WHERE sid = 'v03-during-deploy-session' GROUP BY site_id`,
+      );
+      expect(written.rows).toEqual([{ site_id: 'default', n: 1 }]);
+      // The retention job's instance-wide index is still there.
+      const idx = await old.query<{ indexname: string }>(`SELECT indexname FROM pg_indexes WHERE indexname = 'idx_sessions_started_at'`);
+      expect(idx.rows).toHaveLength(1);
     } finally {
       await old.close();
+    }
+  });
+
+  it('accepts every 0.3 collector write on a freshly migrated database', async () => {
+    await run03CollectorWrites(db, 'fresh');
+    expect((await db.query(`SELECT 1 FROM events WHERE sid = 'v03-fresh-session'`)).rows).toHaveLength(1);
+  });
+
+  it('can build indexes concurrently, outside the migration transaction', async () => {
+    const big = await createPgliteDb();
+    try {
+      const log: string[] = [];
+      expect(await migrate(big, (m) => log.push(m), { concurrently: true })).toHaveLength(LATEST_MIGRATION);
+      expect(log.some((l) => l.includes('CREATE UNIQUE INDEX CONCURRENTLY'))).toBe(true);
+      const { rows } = await big.query<{ conname: string; convalidated: boolean }>(
+        `SELECT conname, convalidated FROM pg_constraint WHERE conname IN ('sessions_site_vid_fkey', 'events_site_sid_fkey') ORDER BY conname`,
+      );
+      expect(rows).toEqual([
+        { conname: 'events_site_sid_fkey', convalidated: true },
+        { conname: 'sessions_site_vid_fkey', convalidated: true },
+      ]);
+      expect(await migrate(big, () => {}, { concurrently: true })).toEqual([]);
+    } finally {
+      await big.close();
     }
   });
 });

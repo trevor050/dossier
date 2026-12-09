@@ -11,7 +11,9 @@ import type { Db } from './db.js';
  *
  * The site key is the request's host for the `default` site (as in 0.3) and the
  * site id for every other site, so a site with several hosts keeps one id per visitor.
- * Salts are per site (`dossier_salts.site_id`), so ids can never match across sites.
+ * Salts are per site, so ids can never match across sites: the `default` site keeps the
+ * 0.3 table `dossier_salts` (one row per day, so a 0.3 collector can still upsert it), every
+ * other site and the `_network` scope use `dossier_site_salts` (site_id, day).
  *   session id = the visitor's session active in the last 30 minutes, else a new one
  *
  * The salt is random, kept only in the database and in memory, and replaced every
@@ -41,16 +43,19 @@ export async function dailySalt(db: Db, now = new Date(), scope = 'default'): Pr
   const key = `${scope}|${day}`;
   const hit = cache.get(key);
   if (hit) return hit;
-  const { rows: created } = await db.query<{ salt: string }>(
-    `INSERT INTO dossier_salts (site_id, day, salt) VALUES ($1, $2::date, $3) ON CONFLICT (site_id, day) DO NOTHING RETURNING salt`,
-    [scope, day, randomBytes(32).toString('base64url')],
-  );
-  if (created.length) {
-    await db.query(`DELETE FROM dossier_salts WHERE day < $1::date - $2::int`, [day, SALT_KEEP_DAYS]);
-  }
-  const salt =
-    created[0]?.salt ??
-    (await db.query<{ salt: string }>(`SELECT salt FROM dossier_salts WHERE site_id = $1 AND day = $2::date`, [scope, day])).rows[0]?.salt;
+  const fresh = randomBytes(32).toString('base64url');
+  const { rows: created } =
+    scope === 'default'
+      ? await db.query<{ salt: string }>(
+          `INSERT INTO dossier_salts (day, salt) VALUES ($1::date, $2) ON CONFLICT (day) DO NOTHING RETURNING salt`,
+          [day, fresh],
+        )
+      : await db.query<{ salt: string }>(
+          `INSERT INTO dossier_site_salts (site_id, day, salt) VALUES ($1, $2::date, $3) ON CONFLICT (site_id, day) DO NOTHING RETURNING salt`,
+          [scope, day, fresh],
+        );
+  if (created.length) await deleteOldSalts(db, day);
+  const salt = created[0]?.salt ?? (await readSalt(db, day, scope));
   if (!salt) throw new Error('could not create the daily salt');
   // Hold at most the last two days in memory (server events may be hashed for yesterday).
   for (const k of cache.keys()) if (!k.endsWith(day) && !k.endsWith(utcDay(new Date(now.getTime() - 86_400_000)))) cache.delete(k);
@@ -58,13 +63,26 @@ export async function dailySalt(db: Db, now = new Date(), scope = 'default'): Pr
   return salt;
 }
 
+async function readSalt(db: Db, day: string, scope: string): Promise<string | null> {
+  const { rows } =
+    scope === 'default'
+      ? await db.query<{ salt: string }>(`SELECT salt FROM dossier_salts WHERE day = $1::date`, [day])
+      : await db.query<{ salt: string }>(`SELECT salt FROM dossier_site_salts WHERE site_id = $1 AND day = $2::date`, [scope, day]);
+  return rows[0]?.salt ?? null;
+}
+
+/** Delete salts older than yesterday, in both tables. */
+export async function deleteOldSalts(db: Db, day = utcDay()): Promise<void> {
+  await db.query(`DELETE FROM dossier_salts WHERE day < $1::date - $2::int`, [day, SALT_KEEP_DAYS]);
+  await db.query(`DELETE FROM dossier_site_salts WHERE day < $1::date - $2::int`, [day, SALT_KEEP_DAYS]);
+}
+
 /** Yesterday's (or any kept day's) salt if it still exists. Never creates one: a deleted salt stays deleted. */
 export async function existingSalt(db: Db, day: string, scope: string): Promise<string | null> {
   const key = `${scope}|${day}`;
   const hit = cache.get(key);
   if (hit) return hit;
-  const { rows } = await db.query<{ salt: string }>(`SELECT salt FROM dossier_salts WHERE site_id = $1 AND day = $2::date`, [scope, day]);
-  return rows[0]?.salt ?? null;
+  return readSalt(db, day, scope);
 }
 
 /** Forget in-memory salts (tests, and after the table is wiped). */

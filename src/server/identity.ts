@@ -16,8 +16,11 @@ import type { Db } from './db.js';
  *   - independent short paths (two different shared signals) are combined with
  *     noisy-or: 1 - (1 - p1)(1 - p2).
  *
- * Edges belong to one site (`identity_edges.site_id`): the same network and browser on
- * two sites of an instance are two unrelated nodes, so people never merge across sites.
+ * Edges belong to one site (`identity_edges.site_id`), and signal nodes of every site but
+ * `default` carry the site in their name (`fp:shop/…`), so the same network, browser or
+ * fingerprint on two sites are two unrelated nodes and people never merge across sites.
+ * Visitor ids are already unique to one site. Keeping node names distinct (rather than
+ * widening the key) keeps the 0.3 primary key (a, b, kind) that a 0.3 collector upserts on.
  */
 
 export type IdentityEdgeKind = 'vid_scid' | 'vid_fp' | 'vid_ipua' | 'scid_fp' | 'scid_ipua' | 'fp_ipua';
@@ -42,11 +45,13 @@ export type Link = {
   sharedNetwork: boolean;
 };
 
+/** `default` keeps 0.3 node names; other sites prefix theirs. `/` never occurs in ids or IPs. */
+const ns = (siteId: string) => (siteId === 'default' ? '' : `${siteId}/`);
 export const nodeVid = (vid: string) => `vid:${vid}`;
-export const nodeScid = (scid: string) => `scid:${scid}`;
-export const nodeFp = (fpid: string) => `fp:${fpid}`;
-export function nodeIpUa(ip: string, userAgent: string): string {
-  return `ipua:${ip}|${createHash('sha1').update(userAgent).digest('hex').slice(0, 16)}`;
+export const nodeScid = (scid: string, siteId = 'default') => `scid:${ns(siteId)}${scid}`;
+export const nodeFp = (fpid: string, siteId = 'default') => `fp:${ns(siteId)}${fpid}`;
+export function nodeIpUa(ip: string, userAgent: string, siteId = 'default'): string {
+  return `ipua:${ns(siteId)}${ip}|${createHash('sha1').update(userAgent).digest('hex').slice(0, 16)}`;
 }
 
 export function halfLifeHoursToLambda(halfLifeHours: number): number {
@@ -78,11 +83,13 @@ export function buildIdentityEdges(signals: {
   fpid: string | null;
   ip: string | null;
   userAgent: string | null;
+  siteId?: string;
 }): IdentityEdge[] {
+  const site = signals.siteId ?? 'default';
   const vid = nodeVid(signals.vid);
-  const scid = signals.scid ? nodeScid(signals.scid) : null;
-  const fp = signals.fpid ? nodeFp(signals.fpid) : null;
-  const ipua = signals.ip && signals.userAgent ? nodeIpUa(signals.ip, signals.userAgent) : null;
+  const scid = signals.scid ? nodeScid(signals.scid, site) : null;
+  const fp = signals.fpid ? nodeFp(signals.fpid, site) : null;
+  const ipua = signals.ip && signals.userAgent ? nodeIpUa(signals.ip, signals.userAgent, site) : null;
   const edges: IdentityEdge[] = [];
   if (scid) edges.push(edge('vid_scid', vid, scid));
   if (fp) edges.push(edge('vid_fp', vid, fp));
@@ -233,7 +240,7 @@ export async function upsertIdentityEdges(db: Db, edges: IdentityEdge[], siteId 
     await db.query(
       `INSERT INTO identity_edges (a, b, kind, weight, decay_lambda, first_seen_at, last_seen_at, hits, site_id)
        VALUES ($1, $2, $3, $4, $5, NOW(), NOW(), 1, $6)
-       ON CONFLICT (site_id, a, b, kind) DO UPDATE SET
+       ON CONFLICT (a, b, kind) DO UPDATE SET
          last_seen_at = NOW(),
          hits = identity_edges.hits + 1,
          weight = GREATEST(identity_edges.weight, EXCLUDED.weight),

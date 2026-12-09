@@ -139,6 +139,7 @@ export async function pruneExpired(db: Db, settings: Settings, batch = 1000): Pr
 
   // Cookieless salts are normally removed when the next day's is made; this covers quiet sites.
   await db.query(`DELETE FROM dossier_salts WHERE day < CURRENT_DATE - 1`);
+  await db.query(`DELETE FROM dossier_site_salts WHERE day < CURRENT_DATE - 1`);
   // Team networks only matter on their own day (their hashes never recur); keep a week for inspection.
   await db.query(`DELETE FROM team_networks WHERE day < CURRENT_DATE - 7`);
 
@@ -154,11 +155,12 @@ export async function deleteVisitors(db: Db, vids: string[]): Promise<{ visitors
   if (!vids.length) return { visitors: 0, sessions: 0 };
   const { rows: sessions } = await db.query<{
     sid: string;
+    site_id: string;
     ip: string | null;
     user_agent: string | null;
     session_cookie_id: string | null;
     fingerprint_id: string | null;
-  }>(`SELECT sid, ip, user_agent, session_cookie_id, fingerprint_id FROM sessions WHERE vid = ANY($1::text[])`, [vids]);
+  }>(`SELECT sid, site_id, ip, user_agent, session_cookie_id, fingerprint_id FROM sessions WHERE vid = ANY($1::text[])`, [vids]);
   const { rows: siteRows } = await db.query<{ site_id: string }>(`SELECT DISTINCT site_id FROM visitors WHERE vid = ANY($1::text[])`, [vids]);
   const siteIds = siteRows.map((r) => r.site_id);
   const { rows: ipRows } = await db.query<{ ip: string }>(
@@ -168,9 +170,9 @@ export async function deleteVisitors(db: Db, vids: string[]): Promise<{ visitors
 
   const nodes = new Set<string>(vids.map(nodeVid));
   for (const s of sessions) {
-    if (s.session_cookie_id) nodes.add(nodeScid(s.session_cookie_id));
-    if (s.fingerprint_id) nodes.add(nodeFp(s.fingerprint_id));
-    if (s.ip && s.user_agent) nodes.add(nodeIpUa(s.ip, s.user_agent));
+    if (s.session_cookie_id) nodes.add(nodeScid(s.session_cookie_id, s.site_id));
+    if (s.fingerprint_id) nodes.add(nodeFp(s.fingerprint_id, s.site_id));
+    if (s.ip && s.user_agent) nodes.add(nodeIpUa(s.ip, s.user_agent, s.site_id));
   }
   const ips = new Set<string>(ipRows.map((r) => r.ip));
   for (const s of sessions) if (s.ip) ips.add(s.ip);

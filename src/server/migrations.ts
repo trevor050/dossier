@@ -1,6 +1,16 @@
 import type { Db } from './db.js';
 
-export type Migration = { id: number; name: string; sql: string };
+export type Migration = {
+  id: number;
+  name: string;
+  sql: string;
+  /**
+   * Statements run after `sql`: index builds (`{{CONCURRENTLY}}` placeholder) and constraint
+   * validation. Inside the migration's transaction by default; with `concurrently`, after it,
+   * one at a time, so large tables are never locked for the length of an index build.
+   */
+  post?: string[];
+};
 
 /**
  * Ordered, append-only migrations. Never edit a migration that has shipped;
@@ -280,6 +290,11 @@ export const MIGRATIONS: Migration[] = [
   {
     id: 5,
     name: 'sites-team-server-events',
+    // Compatible with a 0.3 collector still running against it (migrate, then deploy): every
+    // ON CONFLICT target 0.3 uses (visitors.vid, sessions.sid, identity_edges (a, b, kind),
+    // dossier_salts.day, session_pages, session_ips, link_notices) keeps its unique key, and new
+    // columns have defaults. Index builds and constraint validation are in `post`, so
+    // `dossier migrate --concurrently` can run them without long table locks.
     sql: `
       -- Sites: one instance, many sites. Data never crosses sites. 0.3 data becomes the 'default' site.
       CREATE TABLE IF NOT EXISTS sites (
@@ -294,40 +309,37 @@ export const MIGRATIONS: Migration[] = [
       );
       INSERT INTO sites (id, name) VALUES ('default', 'Default') ON CONFLICT (id) DO NOTHING;
 
-      ALTER TABLE visitors ADD COLUMN IF NOT EXISTS site_id TEXT NOT NULL DEFAULT 'default' REFERENCES sites(id);
-      ALTER TABLE sessions ADD COLUMN IF NOT EXISTS site_id TEXT NOT NULL DEFAULT 'default' REFERENCES sites(id);
-      ALTER TABLE events ADD COLUMN IF NOT EXISTS site_id TEXT NOT NULL DEFAULT 'default' REFERENCES sites(id);
+      -- Constant defaults: metadata-only on Postgres 11+, no table rewrite.
+      ALTER TABLE visitors ADD COLUMN IF NOT EXISTS site_id TEXT NOT NULL DEFAULT 'default';
+      ALTER TABLE sessions ADD COLUMN IF NOT EXISTS site_id TEXT NOT NULL DEFAULT 'default';
+      ALTER TABLE events ADD COLUMN IF NOT EXISTS site_id TEXT NOT NULL DEFAULT 'default';
       ALTER TABLE session_pages ADD COLUMN IF NOT EXISTS site_id TEXT NOT NULL DEFAULT 'default';
       ALTER TABLE session_ips ADD COLUMN IF NOT EXISTS site_id TEXT NOT NULL DEFAULT 'default';
       ALTER TABLE replay_events ADD COLUMN IF NOT EXISTS site_id TEXT NOT NULL DEFAULT 'default';
       ALTER TABLE identity_edges ADD COLUMN IF NOT EXISTS site_id TEXT NOT NULL DEFAULT 'default';
-      ALTER TABLE links ADD COLUMN IF NOT EXISTS site_id TEXT NOT NULL DEFAULT 'default' REFERENCES sites(id);
+      ALTER TABLE links ADD COLUMN IF NOT EXISTS site_id TEXT NOT NULL DEFAULT 'default';
       ALTER TABLE link_notices ADD COLUMN IF NOT EXISTS site_id TEXT NOT NULL DEFAULT 'default';
 
-      -- Identity edges never connect two sites: the same network + browser on two sites are two nodes.
-      ALTER TABLE identity_edges DROP CONSTRAINT IF EXISTS identity_edges_pkey;
-      ALTER TABLE identity_edges ADD PRIMARY KEY (site_id, a, b, kind);
-      DROP INDEX IF EXISTS idx_identity_edges_a;
-      DROP INDEX IF EXISTS idx_identity_edges_b;
-      CREATE INDEX IF NOT EXISTS idx_identity_edges_site_b ON identity_edges(site_id, b);
-
-      -- Link slugs are unique per site.
+      -- Link slugs become unique per site (index in post). 0.3 never relied on this constraint in ON CONFLICT.
       ALTER TABLE links DROP CONSTRAINT IF EXISTS links_slug_key;
-      CREATE UNIQUE INDEX IF NOT EXISTS idx_links_site_slug ON links(site_id, slug);
       -- Links used to verify a setup: badged in the dashboard and in notifications.
       ALTER TABLE links ADD COLUMN IF NOT EXISTS test BOOLEAN NOT NULL DEFAULT false;
 
-      -- Cookieless salts are per site. The existing salt becomes the default site's, so ids made today stay stable.
-      ALTER TABLE dossier_salts ADD COLUMN IF NOT EXISTS site_id TEXT NOT NULL DEFAULT 'default';
-      ALTER TABLE dossier_salts DROP CONSTRAINT IF EXISTS dossier_salts_pkey;
-      ALTER TABLE dossier_salts ADD PRIMARY KEY (site_id, day);
+      -- Salts for every site but 'default' (which keeps dossier_salts, as in 0.3) and for network hashes.
+      CREATE TABLE IF NOT EXISTS dossier_site_salts (
+        site_id TEXT NOT NULL,
+        day DATE NOT NULL,
+        salt TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (site_id, day)
+      );
 
       -- Daily network hash (salted, unlinkable once the salt is deleted) and team flag.
       ALTER TABLE sessions ADD COLUMN IF NOT EXISTS net_hash TEXT;
       ALTER TABLE sessions ADD COLUMN IF NOT EXISTS staff BOOLEAN NOT NULL DEFAULT false;
 
       -- Server events: sent by a site's backend with its server key. Attached to a session when one matches,
-      -- else stored with no session.
+      -- else stored with no session. Browser events also get the page and the request's network hash.
       ALTER TABLE events ALTER COLUMN sid DROP NOT NULL;
       ALTER TABLE events ALTER COLUMN vid DROP NOT NULL;
       ALTER TABLE events ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT 'browser';
@@ -344,20 +356,44 @@ export const MIGRATIONS: Migration[] = [
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         PRIMARY KEY (day, net_hash)
       );
-
-      -- Indexes lead with site_id; the instance-wide ones they replace are dropped.
-      DROP INDEX IF EXISTS idx_sessions_started_at;
-      DROP INDEX IF EXISTS idx_sessions_is_bot_started_at;
-      CREATE INDEX IF NOT EXISTS idx_sessions_site_started ON sessions(site_id, started_at DESC);
-      CREATE INDEX IF NOT EXISTS idx_sessions_site_net ON sessions(site_id, net_hash, started_at DESC);
-      CREATE INDEX IF NOT EXISTS idx_sessions_net ON sessions(net_hash) WHERE net_hash IS NOT NULL;
-      CREATE INDEX IF NOT EXISTS idx_visitors_site_seen ON visitors(site_id, last_seen_at DESC);
-      CREATE INDEX IF NOT EXISTS idx_events_site_type_ts ON events(site_id, type, ts);
-      CREATE INDEX IF NOT EXISTS idx_events_site_ts ON events(site_id, ts);
-      CREATE INDEX IF NOT EXISTS idx_links_site_created ON links(site_id, created_at DESC);
-      CREATE INDEX IF NOT EXISTS idx_replay_events_site_ts ON replay_events(site_id, ts);
-      CREATE INDEX IF NOT EXISTS idx_session_pages_site_page ON session_pages(site_id, page, started_at);
     `,
+    post: [
+      // Unique keys first: the composite foreign keys below reference them.
+      `CREATE UNIQUE INDEX {{CONCURRENTLY}} IF NOT EXISTS idx_links_site_slug ON links(site_id, slug)`,
+      `CREATE UNIQUE INDEX {{CONCURRENTLY}} IF NOT EXISTS idx_visitors_site_vid ON visitors(site_id, vid)`,
+      `CREATE UNIQUE INDEX {{CONCURRENTLY}} IF NOT EXISTS idx_sessions_site_sid ON sessions(site_id, sid)`,
+      // Site-leading indexes for the dashboard. The instance-wide session date indexes stay: retention uses them.
+      `CREATE INDEX {{CONCURRENTLY}} IF NOT EXISTS idx_sessions_site_started ON sessions(site_id, started_at DESC)`,
+      `CREATE INDEX {{CONCURRENTLY}} IF NOT EXISTS idx_sessions_site_net ON sessions(site_id, net_hash, started_at DESC)`,
+      `CREATE INDEX {{CONCURRENTLY}} IF NOT EXISTS idx_sessions_net ON sessions(net_hash) WHERE net_hash IS NOT NULL`,
+      `CREATE INDEX {{CONCURRENTLY}} IF NOT EXISTS idx_visitors_site_seen ON visitors(site_id, last_seen_at DESC)`,
+      `CREATE INDEX {{CONCURRENTLY}} IF NOT EXISTS idx_events_site_type_ts ON events(site_id, type, ts)`,
+      `CREATE INDEX {{CONCURRENTLY}} IF NOT EXISTS idx_events_site_ts ON events(site_id, ts)`,
+      `CREATE INDEX {{CONCURRENTLY}} IF NOT EXISTS idx_events_net ON events(net_hash) WHERE net_hash IS NOT NULL`,
+      `CREATE INDEX {{CONCURRENTLY}} IF NOT EXISTS idx_events_unattached_ts ON events(ts) WHERE sid IS NULL`,
+      `CREATE INDEX {{CONCURRENTLY}} IF NOT EXISTS idx_links_site_created ON links(site_id, created_at DESC)`,
+      `CREATE INDEX {{CONCURRENTLY}} IF NOT EXISTS idx_replay_events_site_ts ON replay_events(site_id, ts)`,
+      `CREATE INDEX {{CONCURRENTLY}} IF NOT EXISTS idx_session_pages_site_page ON session_pages(site_id, page, started_at)`,
+      `CREATE INDEX {{CONCURRENTLY}} IF NOT EXISTS idx_identity_edges_site_a ON identity_edges(site_id, a)`,
+      `CREATE INDEX {{CONCURRENTLY}} IF NOT EXISTS idx_identity_edges_site_b ON identity_edges(site_id, b)`,
+      // Foreign keys are added NOT VALID (no scan, brief lock) and validated separately (no write lock).
+      ...[
+        ['visitors', 'visitors_site_fkey', 'FOREIGN KEY (site_id) REFERENCES sites(id)'],
+        ['sessions', 'sessions_site_fkey', 'FOREIGN KEY (site_id) REFERENCES sites(id)'],
+        ['events', 'events_site_fkey', 'FOREIGN KEY (site_id) REFERENCES sites(id)'],
+        ['links', 'links_site_fkey', 'FOREIGN KEY (site_id) REFERENCES sites(id)'],
+        // A session belongs to a visitor of its own site; an event to a session of its own site.
+        ['sessions', 'sessions_site_vid_fkey', 'FOREIGN KEY (site_id, vid) REFERENCES visitors(site_id, vid) ON DELETE CASCADE'],
+        ['events', 'events_site_sid_fkey', 'FOREIGN KEY (site_id, sid) REFERENCES sessions(site_id, sid) ON DELETE CASCADE'],
+      ].flatMap(([table, name, def]) => [
+        `DO $$ BEGIN
+           IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = '${name}') THEN
+             ALTER TABLE ${table} ADD CONSTRAINT ${name} ${def} NOT VALID;
+           END IF;
+         END $$`,
+        `ALTER TABLE ${table} VALIDATE CONSTRAINT ${name}`,
+      ]),
+    ],
   },
 ];
 
@@ -371,26 +407,50 @@ const BOOKKEEPING = `
   );
 `;
 
+/** Applied migration ids. Empty when the bookkeeping table does not exist yet; any other error (an outage) is thrown. */
 export async function appliedMigrations(db: Db): Promise<number[]> {
   try {
     const { rows } = await db.query<{ id: number }>(`SELECT id FROM dossier_migrations ORDER BY id`);
     return rows.map((r) => Number(r.id));
-  } catch {
-    return [];
+  } catch (err) {
+    const e = err as { code?: unknown; message?: unknown };
+    if (e?.code === '42P01' || /dossier_migrations" does not exist/.test(String(e?.message ?? ''))) return [];
+    throw err;
   }
 }
 
+export type MigrateOptions = {
+  /**
+   * Build indexes with CREATE INDEX CONCURRENTLY and validate constraints after each migration's
+   * transaction, instead of inside it. Use on large tables that must keep taking writes.
+   */
+  concurrently?: boolean;
+};
+
+const postSql = (stmt: string, concurrently: boolean) => stmt.replaceAll('{{CONCURRENTLY}}', concurrently ? 'CONCURRENTLY' : '');
+
 /** Apply all pending migrations, each in its own transaction. Safe to run repeatedly. */
-export async function migrate(db: Db, log: (msg: string) => void = () => {}): Promise<string[]> {
+export async function migrate(db: Db, log: (msg: string) => void = () => {}, opts: MigrateOptions = {}): Promise<string[]> {
   await db.exec(BOOKKEEPING);
   const done = new Set(await appliedMigrations(db));
   const applied: string[] = [];
   for (const m of MIGRATIONS) {
     if (done.has(m.id)) continue;
-    log(`applying ${String(m.id).padStart(3, '0')}_${m.name}`);
-    await db.exec(
-      `BEGIN;\n${m.sql}\nINSERT INTO dossier_migrations (id, name) VALUES (${m.id}, '${m.name}') ON CONFLICT (id) DO NOTHING;\nCOMMIT;`,
-    );
+    log(`applying ${String(m.id).padStart(3, '0')}_${m.name}${opts.concurrently && m.post?.length ? ' (concurrently)' : ''}`);
+    const record = `INSERT INTO dossier_migrations (id, name) VALUES (${m.id}, '${m.name}') ON CONFLICT (id) DO NOTHING;`;
+    if (!opts.concurrently || !m.post?.length) {
+      const post = (m.post ?? []).map((p) => `${postSql(p, false)};`).join('\n');
+      await db.exec(`BEGIN;\n${m.sql}\n${post}\n${record}\nCOMMIT;`);
+    } else {
+      // Every statement is idempotent, so an interrupted run is finished by running migrate again.
+      await db.exec(`BEGIN;\n${m.sql}\nCOMMIT;`);
+      for (const p of m.post) {
+        const stmt = postSql(p, true);
+        log(`  ${stmt.replace(/\s+/g, ' ').slice(0, 100)}`);
+        await db.exec(stmt);
+      }
+      await db.exec(record);
+    }
     applied.push(`${m.id}_${m.name}`);
   }
   return applied;

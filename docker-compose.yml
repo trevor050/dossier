@@ -37,7 +37,9 @@ services:
       # DOSSIER_CF_TEAM_DOMAIN: yourteam.cloudflareaccess.com
       # DOSSIER_CF_AUD: <application audience tag>
     ports:
-      - "${DOSSIER_PORT:-8787}:8787"
+      # Loopback only: reachable by a tunnel or reverse proxy on this machine, not from the network.
+      # The trusted client-IP header is only safe when the proxy is the only way in.
+      - "127.0.0.1:${DOSSIER_PORT:-8787}:8787"
     read_only: true
     tmpfs:
       - /tmp

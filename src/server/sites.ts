@@ -102,23 +102,56 @@ export function validateSetting(key: string, value: unknown): [keyof SiteSetting
   return [k, parsed];
 }
 
-export function normalizeHost(h: string): string | null {
-  const v = h.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
+/**
+ * One canonical form for configured hosts and request hosts alike, via WHATWG URL parsing:
+ * lowercase, Unicode names in punycode (`bücher.example` -> `xn--bcher-kva.example`), default
+ * ports (80, 443) dropped, a trailing dot removed. `*.` is kept as a prefix for wildcards.
+ */
+export function normalizeHost(h: string | null | undefined): string | null {
+  let v = String(h ?? '').trim().toLowerCase().replace(/^[a-z][a-z0-9+.-]*:\/\//, '').replace(/[/?#].*$/, '');
+  const wildcard = v.startsWith('*.');
+  if (wildcard) v = v.slice(2);
   if (!v) return null;
-  return /^(\*\.)?[a-z0-9.-]+(:\d{1,5})?$/.test(v) || /^\[[0-9a-f:]+\](:\d{1,5})?$/.test(v) ? v : null;
+  let host: string;
+  try {
+    host = new URL(`http://${v}`).host;
+  } catch {
+    return null;
+  }
+  host = host.replace(/:(80|443)$/, '').replace(/\.(?=:|$)/, '');
+  if (!/^[a-z0-9.-]+(:\d{1,5})?$/.test(host) && !/^\[[0-9a-f:.]+\](:\d{1,5})?$/.test(host)) return null;
+  if (wildcard && host.startsWith('[')) return null;
+  return wildcard ? `*.${host}` : host;
 }
 
-/** `*.example.com` matches any subdomain of example.com (not example.com itself). */
+/** `*.example.com` matches any subdomain of example.com (not example.com itself). Both sides normalized. */
 export function hostMatches(pattern: string, host: string): boolean {
   if (pattern.startsWith('*.')) return host.endsWith(pattern.slice(1)) && host.length > pattern.length - 1;
   return pattern === host;
+}
+
+/**
+ * The site that owns `host`, most specific first: a literal host beats any wildcard, and a
+ * longer wildcard beats a shorter one (`*.shop.example.com` over `*.example.com`). Two sites can
+ * never list the same pattern (rejected on write), so the result is deterministic.
+ */
+export function siteForHost(sites: Site[], host: string): Site | undefined {
+  let best: { site: Site; score: number } | undefined;
+  for (const site of sites) {
+    for (const p of site.hosts) {
+      if (!hostMatches(p, host)) continue;
+      const score = p.startsWith('*.') ? p.length : Number.MAX_SAFE_INTEGER;
+      if (!best || score > best.score) best = { site, score };
+    }
+  }
+  return best?.site;
 }
 
 function toSite(r: SiteRow): Site {
   return {
     id: r.id,
     name: r.name,
-    hosts: (r.hosts ?? []).map((h) => h.toLowerCase()),
+    hosts: (r.hosts ?? []).map((h) => normalizeHost(h) ?? h.toLowerCase()),
     settings: parseSiteSettings(r.settings),
     hasServerKey: Boolean(r.server_key_hash),
     createdAt: r.created_at instanceof Date ? r.created_at.toISOString() : String(r.created_at),
@@ -188,15 +221,15 @@ export function resolveSite(
   config: Pick<DossierConfig, 'allowedHosts' | 'allowLocalhost'>,
   explicit: string | null = null,
 ): SiteResolution {
-  const host = (req.headers.get('host') ?? hostFromUrl(req.url) ?? '').toLowerCase();
+  const host = normalizeHost(req.headers.get('host') ?? hostFromUrl(req.url)) ?? '';
   const origin = req.headers.get('origin');
-  const originHost = hostFromUrl(origin);
-  const sourceHost = originHost ?? hostFromUrl(req.headers.get('referer'));
+  const originHost = normalizeHost(hostFromUrl(origin));
+  const sourceHost = originHost ?? normalizeHost(hostFromUrl(req.headers.get('referer')));
   const fetchSite = req.headers.get('sec-fetch-site');
 
   const listedOn = (site: Site, h: string) => site.hosts.some((p) => hostMatches(p, h));
-  const defaultAccepts = (h: string) =>
-    h === host || config.allowedHosts.includes(h) || (config.allowLocalhost && LOCAL_HOST_RE.test(h));
+  const allowed = config.allowedHosts.map((h) => normalizeHost(h) ?? h);
+  const defaultAccepts = (h: string) => h === host || allowed.includes(h) || (config.allowLocalhost && LOCAL_HOST_RE.test(h));
   const accepts = (site: Site, h: string) => listedOn(site, h) || (site.id === DEFAULT_SITE && defaultAccepts(h));
 
   let checkHost: string;
@@ -210,7 +243,7 @@ export function resolveSite(
     if (!site) return { ok: false, corsOrigin: null, reason: 'unknown_site' };
     if (!accepts(site, checkHost)) return { ok: false, corsOrigin: null, reason: 'origin' };
   } else {
-    site = sites.find((s) => listedOn(s, checkHost));
+    site = siteForHost(sites, checkHost);
     if (!site) {
       const fallback = sites.find((s) => s.id === DEFAULT_SITE);
       if (fallback && defaultAccepts(checkHost)) site = fallback;

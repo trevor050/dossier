@@ -21,6 +21,12 @@ export function createHealthHandler(opts: HealthOptions): Handler {
     if (opts.isShuttingDown?.()) return json({ ...body, status: 'shutting_down' }, { status: 503 });
     if (!opts.db) return json({ ...body, status: 'no_database' }, { status: 503 });
     try {
+      // Reach the database first, so an outage is never reported as pending migrations.
+      await opts.db.query('SELECT 1');
+    } catch {
+      return json({ ...body, status: 'database_unreachable' }, { status: 503 });
+    }
+    try {
       const ids = await appliedMigrations(opts.db);
       const schema = ids.length ? Math.max(...ids) : 0;
       if (schema < LATEST_MIGRATION) return json({ ...body, status: 'migrations_pending', schema, expected: LATEST_MIGRATION }, { status: 503 });
@@ -39,6 +45,8 @@ export type ServeOptions = {
   /** HTML served at `/` (the sample site). */
   sampleHtml?: string | null;
   trustProxy?: boolean | string;
+  /** Proxies appending to X-Forwarded-For in front of the server (DOSSIER_TRUST_PROXY_HOPS). Default 1. */
+  trustedHops?: number;
   /** Minutes between retention runs; 0 disables. */
   retentionMinutes?: number;
   /** How long shutdown waits for in-flight requests and notifications. */
@@ -77,7 +85,7 @@ export function startServer(opts: ServeOptions): Promise<RunningServer> {
     void p.catch(() => {}).finally(() => pending.delete(p));
   };
   let shuttingDown = false;
-  const listenerOpts = { trustProxy: opts.trustProxy ?? false, waitUntil };
+  const listenerOpts = { trustProxy: opts.trustProxy ?? false, trustedHops: opts.trustedHops ?? 1, waitUntil };
   const collect = toNodeListener(createCollectHandler({ db: opts.db }), listenerOpts);
   const admin = toNodeListener(createAdminHandler({ db: opts.db, demo: opts.demo === true }), listenerOpts);
   const health = toNodeListener(createHealthHandler({ db: opts.db, isShuttingDown: () => shuttingDown }), listenerOpts);
@@ -170,7 +178,10 @@ export function startServer(opts: ServeOptions): Promise<RunningServer> {
       while (pending.size) {
         if ((await Promise.race([Promise.allSettled([...pending]), timer])) === 'timeout') break;
       }
-      await opts.db.close().catch(() => {});
+      // A wedged pool must not keep the process alive past the shutdown budget.
+      if ((await Promise.race([opts.db.close().catch(() => {}), timer])) === 'timeout') {
+        log('warn', 'database pool did not close before the shutdown timeout');
+      }
       log('info', 'stopped');
     })();
     return closing;

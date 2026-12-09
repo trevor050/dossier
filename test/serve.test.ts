@@ -35,10 +35,13 @@ describe('trust proxy', () => {
 
   it('reads the configured header and falls back to the socket', () => {
     expect(nodeClientIp(fake({ 'cf-connecting-ip': '203.0.113.9' }), 'cf-connecting-ip')).toBe('203.0.113.9');
-    expect(nodeClientIp(fake({ 'x-forwarded-for': '203.0.113.9, 10.0.0.1' }), 'x-forwarded-for')).toBe('203.0.113.9');
+    // X-Forwarded-For is read from the right: the nearest proxy appended the real client.
+    expect(nodeClientIp(fake({ 'x-forwarded-for': '6.6.6.6, 203.0.113.9' }), 'x-forwarded-for')).toBe('203.0.113.9');
+    expect(nodeClientIp(fake({ 'x-forwarded-for': '6.6.6.6, 203.0.113.9, 10.0.0.1' }), 'x-forwarded-for', 2)).toBe('203.0.113.9');
     expect(nodeClientIp(fake({}), 'cf-connecting-ip')).toBe('10.0.0.5');
     expect(nodeClientIp(fake({ 'cf-connecting-ip': '203.0.113.9' }), false)).toBe('10.0.0.5');
-    expect(nodeClientIp(fake({ 'x-forwarded-for': '203.0.113.9' }), true)).toBeUndefined(); // 0.3 behavior: headers read later
+    expect(nodeClientIp(fake({ 'x-real-ip': '203.0.113.8', 'x-forwarded-for': '6.6.6.6' }), true)).toBe('203.0.113.8');
+    expect(nodeClientIp(fake({ 'x-forwarded-for': '6.6.6.6, 203.0.113.9' }), true)).toBe('203.0.113.9');
   });
 });
 

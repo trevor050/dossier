@@ -8,7 +8,7 @@ import type { Db } from './db.js';
  * A "network" is the client's public address: the full IPv4 address, or the /64 of
  * an IPv6 address (devices rotate privacy addresses inside their /64). Its daily hash
  * is `nh_` + sha256(instance salt of the UTC day, network), the salt being the
- * `_network` row of `dossier_salts`. Salts older than yesterday are deleted, after
+ * `_network` row of `dossier_site_salts`. Salts older than yesterday are deleted, after
  * which a stored hash can no longer be tied to an address, and the same network gets
  * a different hash every day.
  *
@@ -78,6 +78,15 @@ export async function networkHashesBetween(db: Db, ip: string | null, from: Date
   return out;
 }
 
+/** The IP's network hash for the UTC day of `at`, or null when that day's salt no longer exists (or the IP does not parse). */
+export async function networkHashOn(db: Db, ip: string | null, at: Date): Promise<string | null> {
+  const network = ip ? networkOf(ip) : null;
+  if (!network) return null;
+  const day = utcDay(at);
+  const salt = day === utcDay() ? await dailySalt(db, new Date(), NETWORK_SALT_SCOPE) : await existingSalt(db, day, NETWORK_SALT_SCOPE);
+  return salt ? hashNetwork(salt, network) : null;
+}
+
 const marked = new Map<string, number>();
 
 /**
@@ -95,11 +104,13 @@ export async function markTeamNetwork(db: Db, netHash: string, source: string, n
   if (marked.size > 5000) marked.clear();
   marked.set(memo, now.getTime());
   if (!rows.length) return false;
-  // A daily hash only ever occurs on its own day, so this touches exactly that day's traffic.
-  await db.query(`UPDATE sessions SET staff = true WHERE net_hash = $1 AND staff = false`, [netHash]);
+  // A daily hash only ever occurs on its own day, so this touches exactly that day's traffic. Events
+  // carry the hash of the request that sent them, so a session that started yesterday only has
+  // today's events flagged; the session itself is flagged because it had team activity.
+  await db.query(`UPDATE events SET staff = true WHERE net_hash = $1 AND staff = false`, [netHash]);
   await db.query(
-    `UPDATE events SET staff = true
-      WHERE staff = false AND (net_hash = $1 OR sid IN (SELECT sid FROM sessions WHERE net_hash = $1))`,
+    `UPDATE sessions SET staff = true
+      WHERE staff = false AND (net_hash = $1 OR sid IN (SELECT sid FROM events WHERE net_hash = $1 AND sid IS NOT NULL))`,
     [netHash],
   );
   return true;

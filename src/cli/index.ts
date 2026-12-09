@@ -37,6 +37,8 @@ Options
   --host <addr>      serve: interface to listen on (default all)
   --sample           serve: also serve a sample site at / that sends events
   --migrate          serve: apply pending migrations before listening
+  --concurrently     migrate: build indexes with CREATE INDEX CONCURRENTLY and validate
+                     constraints outside the transaction (large tables that must keep writing)
   --trust-proxy [h]  serve: take the client IP from header h (e.g. cf-connecting-ip), or from
                      X-Real-IP / X-Forwarded-For without h. Only behind your own proxy.
                      Env: DOSSIER_TRUST_PROXY.
@@ -137,7 +139,7 @@ Next:
     case 'migrate': {
       const db = requireDb(migrationUrl());
       try {
-        const applied = await migrate(db, (m) => console.log(`  ${m}`));
+        const applied = await migrate(db, (m) => console.log(`  ${m}`), { concurrently: flag('concurrently') });
         console.log(applied.length ? `Applied ${applied.length} migration(s).` : 'Already up to date.');
       } finally {
         await db.close();
@@ -176,7 +178,7 @@ Next:
       if (flag('migrate')) {
         const mdb = requireDb(migrationUrl());
         try {
-          const applied = await migrate(mdb, (m) => log('info', `migration ${m}`));
+          const applied = await migrate(mdb, (m) => log('info', `migration ${m}`), { concurrently: flag('concurrently') });
           log('info', applied.length ? `applied ${applied.length} migration(s)` : 'schema up to date');
         } finally {
           await mdb.close();
@@ -191,6 +193,7 @@ Next:
           host: arg('host') ?? process.env.HOST ?? undefined,
           sampleHtml: flag('sample') ? sampleSite({ replay: Number(arg('replay') ?? 1) }) : null,
           trustProxy,
+          trustedHops: Math.max(1, Math.trunc(Number(process.env.DOSSIER_TRUST_PROXY_HOPS ?? 1)) || 1),
           retentionMinutes: Number.isFinite(retention) && retention >= 0 ? retention : 60,
           logRequests: ['1', 'true', 'on'].includes((process.env.DOSSIER_LOG_REQUESTS ?? '').toLowerCase()),
         },
