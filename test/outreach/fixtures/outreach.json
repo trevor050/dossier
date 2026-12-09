@@ -1,0 +1,60 @@
+{
+ "h7t2pq4c": {
+  "campaign": "dec-towns",
+  "email": "bsmith@hamiltonnj.gov",
+  "name": "Bob Smith",
+  "org": "Township of Hamilton",
+  "segment": "town",
+  "sent": "2026-12-04",
+  "title": "IT Director"
+ },
+ "k3m9x2ab": {
+  "campaign": "dec-k12",
+  "email": "jane.doe@montclair.k12.nj.us",
+  "name": "Jane Doe",
+  "org": "Montclair Public Schools",
+  "segment": "school",
+  "sent": "2026-12-08",
+  "title": "Business Administrator"
+ },
+ "r5w8n3vd": {
+  "campaign": "dec-biz",
+  "email": "carla@ruizlaw.example",
+  "name": "Carla Ruiz",
+  "org": "Ruiz Law LLC",
+  "segment": "business",
+  "sent": "2026-12-08"
+ },
+ "s1aaaaaa": {
+  "campaign": "dec-k12",
+  "email": "s1aaaaaa@gw.example",
+  "name": "Scanner s1aaaaaa",
+  "org": "Gateway District",
+  "segment": "school",
+  "sent": "2026-12-08"
+ },
+ "s2bbbbbb": {
+  "campaign": "dec-k12",
+  "email": "s2bbbbbb@gw.example",
+  "name": "Scanner s2bbbbbb",
+  "org": "Gateway District",
+  "segment": "school",
+  "sent": "2026-12-08"
+ },
+ "s3cccccc": {
+  "campaign": "dec-k12",
+  "email": "s3cccccc@gw.example",
+  "name": "Scanner s3cccccc",
+  "org": "Gateway District",
+  "segment": "school",
+  "sent": "2026-12-08"
+ },
+ "u9zzzzzz": {
+  "campaign": "dec-k12",
+  "email": "una@late.example",
+  "name": "Una Late",
+  "org": "Late Schools",
+  "segment": "school",
+  "sent": "2026-12-08"
+ }
+}

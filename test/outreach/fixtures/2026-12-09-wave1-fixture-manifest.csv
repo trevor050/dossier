@@ -1,0 +1,14 @@
+send_order,send_window_et,sender_mailbox,arm,source_ref,org_name,county,contact_name,contact_title,contact_email,cc_emails,sent_at,bounced,replied,reply_type,call_booked,notes,towns
+1,07:45,trosato@aeneastech.com,SNIPER-1A,Fixture #1,Fernbrook School District,Morris,Avery Quinn,Director of Technology,aquinn@fernbrook-sd.example,bsec@fernbrook-sd.example;it@fernbrookboe.example,2026-12-09T07:45:00-05:00,,,,,Unowned fernbrookpto.example from primary aeneastech.com brand,
+2,08:20,trevor@aeneastechnologies.com,NJSIG-A-Dollar,Fixture #2,Kestrel Township School District,Sussex,Rowan Pike,Business Administrator,rpike@kestrelschools.example,,2026-12-09 08:21,,,,,Pure NJSIG 10x dollar,
+3,08:50,trevor@aen.tech,NJSIG-B-LiveSignal,Fixture #3,Ashgrove-Lindell Regional School District,Warren,Sam Ortiz,Business Administrator,sortiz@alrsd.example,,2026-12-09 08:50,,,,,Spoof + dollar,
+4,09:22,trevor@aeneastechnologies.com,CYBERJIF-PILOT,Fixture #4,Harlow Twp,Morris,Jamie Reyes,Municipal Clerk,jreyes@harlowtwp.example,,2026-12-09T09:24:00-05:00,,,,,Res 29-26,
+5,09:26,trevor@aen.tech,CYBERJIF-PILOT,Fixture #5,Kestrel Borough,Sussex,Morgan Lee,Borough Administrator,mlee@kestrelboro.example,,2026-12-09 09:27,,,,,Res 29-26,
+6,09:35,trevor@aen.tech,SMB-A-DMARC,Fixture #6,Quill & Vale LLP,Bergen/Halden,Dana Quill,Managing Partner,dquill@quillvale.example,,2026-12-09 09:35,,,,,Wire spoof,
+7,10:00,trevor@aen.tech,NJSIG-A-Dollar,Fixture #7,Marrow Public Schools,Essex,Casey Holt,Business Administrator,choly@marrowps.example,,2026-12-09 10:00,yes,,,,Pure NJSIG,
+8,10:05,trevor@aeneastechnologies.com,NJSIG-B-LiveSignal,Fixture #8,Penmoor School District,Union,Riley Fenn,Business Administrator,rfenn@penmoorsd.example,,2026-12-09 10:05,,yes,door2,yes,Spoof + dollar,
+9,10:10,trevor@aen.tech,NJSIG-B-LiveSignal,Fixture #9,Penmoor Charter School,Union,,,,,,,,,,No contact email yet,
+10,10:15,trevor@aeneastechnologies.com,NJSIG-A-Dollar,Fixture #10,Tarrow Borough School District,Hunterdon,Lee Marsh,Business Administrator,lmarsh@tarrowsd.example,,,,,,,Planned but not confirmed sent,
+11,10:20,trevor@aen.tech,NJSIG-A-Dollar,Fixture #11,Wexley Public Schools,Sussex,Pat Dorn,Business Administrator,pdorn@wexleyps.example,,2026-12-09 10:20,,,,,Shares a town with #12,
+12,10:25,trevor@aeneastechnologies.com,NJSIG-B-LiveSignal,Fixture #12,Wexley Valley Regional High School District,Sussex,Jo Arden,Business Administrator,jarden@wvrhs.example,,2026-12-09 10:25,,,,,Regional district,Wexley;Brannock
+13,10:30,trevor@aen.tech,SNIPER-1A,Fixture #13,Ostry School District,Morris,Kim Vale,Superintendent,kvale@ostrysd.example,,2026-12-09 10:30,,,,,District named after the county seat area,Ostryville;Ostry Plains
