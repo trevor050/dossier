@@ -2506,6 +2506,9 @@ table.t td a:hover {
   }
   .ctl .pick {
     width: 0;
+  }
+}
+
 /* ---- inbox ---------------------------------------------------------------------- */
 .tabs .badge.faint {
   color: var(--faint);
