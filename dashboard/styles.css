@@ -338,9 +338,22 @@ a:focus-visible {
 }
 .who strong {
   font-size: 15px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-width: 0;
+}
+.who strong .name {
+  min-width: 0;
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.who .goals {
+  margin-left: 0;
+  vertical-align: baseline;
 }
 .who strong.pseudo {
   font-weight: 500;
