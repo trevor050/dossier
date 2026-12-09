@@ -2,6 +2,7 @@
 import { Storage } from 'happy-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { initDossier, isOptedOut, optIn, resolvePersist, type Dossier } from '../src/client/index.js';
+import { writesDuring } from './browser-helpers.js';
 
 // Node 25+ defines its own global localStorage/sessionStorage, which are unusable without
 // --localstorage-file and shadow the ones happy-dom would provide. Use happy-dom's explicitly
@@ -21,6 +22,7 @@ for (const name of ['localStorage', 'sessionStorage'] as const) {
 }
 
 type Sent = { url: string; body: Record<string, unknown> };
+const REGISTERED = new Set(['recruiter']);
 let sent: Sent[];
 let handle: Dossier | null = null;
 
@@ -40,7 +42,12 @@ beforeEach(() => {
   vi.stubGlobal(
     'fetch',
     vi.fn(async (url: string, init: RequestInit) => {
-      sent.push({ url, body: JSON.parse(String(init.body)) });
+      const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+      sent.push({ url, body });
+      // The collector answers a pending link tag with whether it names a registered link.
+      if (body.link_pending) {
+        return new Response(JSON.stringify({ link: REGISTERED.has(String(body.ref_tag)) }), { headers: { 'content-type': 'application/json' } });
+      }
       return new Response(null, { status: 204 });
     }),
   );
@@ -127,45 +134,6 @@ describe('initDossier', () => {
 });
 
 describe('persistence modes', () => {
-  /** Record every write to cookies, localStorage and sessionStorage during `fn`. */
-  async function writesDuring(fn: () => Promise<void> | void): Promise<string[]> {
-    const writes: string[] = [];
-    // happy-dom storages are proxies (assigning a method stores an item), so patch the prototypes.
-    // `window.localStorage` (read by privacy.ts) and the global can be different objects under Node 25+.
-    const sessions = new Set<object>([sessionStorage, window.sessionStorage]);
-    const protos = [...new Set([localStorage, sessionStorage, window.localStorage, window.sessionStorage].map((x) => Object.getPrototypeOf(x) as typeof localStorage))];
-    const originals = protos.map((p) => ({ p, set: p.setItem, remove: p.removeItem }));
-    for (const { p, set, remove } of originals) {
-      const name = (store: object) => (sessions.has(store) ? 'sessionStorage' : 'localStorage');
-      p.setItem = function (this: typeof localStorage, k: string, v: string) {
-        writes.push(`${name(this)}:${k}`);
-        return set.call(this, k, v);
-      };
-      p.removeItem = function (this: typeof localStorage, k: string) {
-        writes.push(`${name(this)}-:${k}`);
-        return remove.call(this, k);
-      };
-    }
-    let owner: object | null = document;
-    while (owner && !Object.getOwnPropertyDescriptor(owner, 'cookie')) owner = Object.getPrototypeOf(owner) as object | null;
-    const cookie = Object.getOwnPropertyDescriptor(owner!, 'cookie')!;
-    Object.defineProperty(document, 'cookie', {
-      configurable: true,
-      get: () => cookie.get!.call(document),
-      set: (v: string) => {
-        writes.push(`cookie:${v.split('=')[0]}`);
-        cookie.set!.call(document, v);
-      },
-    });
-    try {
-      await fn();
-    } finally {
-      for (const { p, set, remove } of originals) Object.assign(p, { setItem: set, removeItem: remove });
-      delete (document as unknown as Record<string, unknown>).cookie;
-    }
-    return writes;
-  }
-
   const clearCookies = () => {
     for (const c of document.cookie.split('; ').filter(Boolean)) document.cookie = `${c.split('=')[0]}=; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/`;
   };
@@ -227,14 +195,27 @@ describe('persistence modes', () => {
 
   it("persist: 'link' keeps the visitor of a named link, on this and later visits", async () => {
     setUrl('/?to=recruiter');
-    handle = initDossier({ persist: 'link', sections: false });
-    await handle.flush();
-    const first = sent[0]!.body;
+    let first: Record<string, unknown> = {};
+    // Nothing is written until the collector confirms the tag is a registered link.
+    const before = await writesDuring(() => {
+      handle = initDossier({ persist: 'link', sections: false });
+      first = sent[0]!.body;
+    });
+    expect(before).toEqual([]);
+    expect(first).toMatchObject({ ref_tag: 'recruiter', link_pending: true });
     expect(first.cookieless).toBeUndefined();
-    expect(first).toMatchObject({ ref_tag: 'recruiter' });
-    expect(typeof first.scid).toBe('string');
+    expect(first.scid).toBeUndefined();
+    await handle!.flush();
     expect(localStorage.getItem('dossier_to')).toBe('recruiter');
-    handle.stop();
+    expect(localStorage.getItem('dossier_vid')).toBe(first.vid);
+    expect(sessionStorage.getItem('dossier_sid')).toBe(first.sid);
+    handle!.track('after_answer');
+    await handle!.flush();
+    const confirmed = sent.at(-1)!.body;
+    expect(confirmed).toMatchObject({ vid: first.vid, sid: first.sid, ref_tag: 'recruiter' });
+    expect(confirmed.link_pending).toBeUndefined();
+    expect(typeof confirmed.scid).toBe('string');
+    handle!.stop();
 
     // Back later without the tag: still the same visitor, still attributed.
     sessionStorage.clear();
@@ -244,6 +225,25 @@ describe('persistence modes', () => {
     await handle.flush();
     expect(sent[0]!.body).toMatchObject({ vid: first.vid, ref_tag: 'recruiter' });
     expect(sent[0]!.body.cookieless).toBeUndefined();
+  });
+
+  it("persist: 'link' stays cookieless when the tag is not a registered link", async () => {
+    setUrl('/?to=made-up-tag');
+    const writes = await writesDuring(async () => {
+      handle = initDossier({ persist: 'link', sections: false });
+      await handle.flush(); // the collector answers { link: false }
+      handle.track('after_answer');
+      await handle.flush();
+      handle.stop();
+      handle = null;
+    });
+    expect(writes).toEqual([]);
+    expect(sent[0]!.body).toMatchObject({ link_pending: true, ref_tag: 'made-up-tag' });
+    const later = sent.at(-1)!.body;
+    expect(later).toMatchObject({ cookieless: true, ref_tag: 'made-up-tag' });
+    expect(later.link_pending).toBeUndefined();
+    expect(localStorage.length + sessionStorage.length).toBe(0);
+    expect(document.cookie).toBe('');
   });
 
   it('still lets a cookieless visitor opt out, which is the one write it asked for', async () => {

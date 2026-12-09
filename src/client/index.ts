@@ -1,8 +1,10 @@
 import type { CollectBody, WireEvent, WireSummary } from '../protocol.js';
 import { VERSION } from '../version.js';
 import { ActivityClock, DwellCounter } from './clock.js';
+import { watchForms } from './forms.js';
 import { createHeadingTracker, type HeadingTracker } from './headings.js';
-import { applyOptParam, isOptedOut, OPT_PARAM, optOut, privacySignal } from './privacy.js';
+import { applyOptParams, isOptedOut, optOut, privacySignal, readCookie, setOptOutCookie, writeCookie } from './privacy.js';
+import { watchVitals } from './vitals.js';
 
 export { optIn, optOut, isOptedOut } from './privacy.js';
 
@@ -27,9 +29,33 @@ export type DossierOptions = {
   /** Skip visitors whose browser sends Global Privacy Control or Do Not Track. Default true. */
   respectPrivacySignals?: boolean;
   /** Query parameter(s) that carry a named-link tag. Default `['to', 'ref']`. */
+  linkParams?: string | string[];
+  /** @deprecated Dossier 0.3 name of `linkParams`. Still accepted. */
   linkParam?: string | string[];
-  /** Remove the link tag (and `?dossier=`) from the address bar after reading it. Default true. */
+  /**
+   * More query parameters that opt this browser out, like `?dossier=off`. The bare parameter
+   * (`?isaentech`) opts out; `=0`, `=false`, `=off` or `=no` opts back in. Removed from the URL.
+   */
+  optOutParams?: string[];
+  /**
+   * Keep the opt-out in this first-party cookie (value `1`, one year) instead of localStorage,
+   * so the site's own server code can read it too (e.g. a staff cookie). This cookie is the one
+   * thing Dossier writes for a browser that opts out, in every persistence mode.
+   */
+  optOutCookie?: string;
+  /** Remove the link tag (and the opt-out parameters) from the address bar after reading it. Default true. */
   stripParams?: boolean;
+  /** Core Web Vitals (LCP, INP, CLS, FCP, TTFB), sent once per page load when it is first hidden. Default false. */
+  vitals?: boolean;
+  /** Uncaught errors and unhandled rejections: message and file:line, at most 5 distinct per page load. Default true. */
+  errors?: boolean;
+  /** Form funnel events (`form_start`, `form_submit`, `form_invalid`). Never field values. Default false. */
+  forms?: boolean;
+  /**
+   * Send chat message text and pre-chat form fields passed to `chat()` to the collector
+   * (`?kind=chat`), for the inbox. Without it `chat()` only counts events. Default false.
+   */
+  chatCapture?: boolean;
   /**
    * Elements whose on-screen time is measured. Default `[data-section], section[id]`.
    * `'headings'` splits the page at its h1/h2/h3 headings instead, which is also what
@@ -55,6 +81,26 @@ export type DossierOptions = {
 
 export type Persist = 'localStorage' | 'cookie' | 'none' | 'link';
 
+export type ChatEventName = 'click' | 'ready' | 'fail' | 'open' | 'close' | 'start' | 'message' | 'form';
+
+/** One chat widget event, e.g. `chat({ event: 'message', from: 'visitor', text })`. */
+export type ChatEvent = {
+  event: ChatEventName;
+  /** Who sent a `message`. */
+  from?: 'visitor' | 'operator' | 'bot';
+  /** Message text. Sent only with `chatCapture: true`. */
+  text?: string;
+  /** Pre-chat form fields. Sent only with `chatCapture: true`. */
+  fields?: Record<string, unknown>;
+  /** The widget's conversation id, when it has one. */
+  thread?: string;
+  /** Why the widget failed to load (`fail`), e.g. `timeout`. */
+  reason?: string;
+};
+
+const CHAT_EVENTS: readonly string[] = ['click', 'ready', 'fail', 'open', 'close', 'start', 'message', 'form'];
+const CHAT_FROM: readonly string[] = ['visitor', 'operator', 'bot'];
+
 export type Dossier = {
   /** Whether this page view is being tracked. */
   readonly enabled: boolean;
@@ -64,6 +110,10 @@ export type Dossier = {
   enter(key: string): void;
   /** Stop attributing time to `key` (or the most recent `enter`). */
   leave(key?: string): void;
+  /** Record that this page is a 404 (also detected from `<meta name="dossier:status" content="404">`). Once per path. */
+  notFound(opts?: { path?: string }): void;
+  /** Report a chat widget event. Counts always; text and fields only with `chatCapture: true`. */
+  chat(event: ChatEvent): void;
   /** Send queued events now. */
   flush(): Promise<void>;
   /** Stop tracking this browser on this site, permanently. */
@@ -97,6 +147,8 @@ const noop: Dossier = {
   track() {},
   enter() {},
   leave() {},
+  notFound() {},
+  chat() {},
   flush: () => Promise.resolve(),
   optOut,
   stop() {},
@@ -112,19 +164,6 @@ function safe<T>(fn: () => T, fallback: T): T {
 
 function randomId(): string {
   return safe(() => crypto.randomUUID(), `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 12)}`);
-}
-
-function readCookie(name: string): string | null {
-  for (const part of document.cookie ? document.cookie.split('; ') : []) {
-    if (part.startsWith(`${name}=`)) return decodeURIComponent(part.slice(name.length + 1));
-  }
-  return null;
-}
-
-function writeCookie(name: string, value: string, maxAgeSeconds?: number) {
-  const secure = location.protocol === 'https:' ? '; Secure' : '';
-  const age = maxAgeSeconds ? `; Max-Age=${maxAgeSeconds}` : '';
-  document.cookie = `${name}=${encodeURIComponent(value)}${age}; Path=/; SameSite=Lax${secure}`;
 }
 
 function withQuery(endpoint: string, params: Record<string, string>): string {
@@ -149,22 +188,57 @@ function trimLong(v: string | null | undefined, max: number): string | undefined
   return v.length > max ? v.slice(0, max) : v;
 }
 
+function list(v: string | string[] | undefined): string[] | null {
+  if (v == null) return null;
+  const out = (Array.isArray(v) ? v : [v]).map((p) => String(p).trim()).filter(Boolean);
+  return out.length ? out : null;
+}
+
+/** The referring site's host, `internal` for this site, or undefined for a direct visit. */
+function referrerHost(): string | undefined {
+  const ref = safe(() => (document.referrer ? new URL(document.referrer) : null), null);
+  if (!ref) return undefined;
+  return ref.host && ref.host !== location.host ? ref.host : 'internal';
+}
+
+/** `https://site.example/_next/app.js?v=3` -> `/_next/app.js`; other origins keep theirs. Never a query. */
+function scriptLocation(file: string | undefined): string {
+  if (!file) return '';
+  const u = safe(() => new URL(file, location.href), null);
+  if (!u) return file.split(/[?#]/)[0]!.slice(0, 200);
+  return (u.origin === location.origin ? u.pathname : u.origin + u.pathname).slice(0, 200);
+}
+
+function chatFields(v: unknown): Record<string, string | number | boolean> | undefined {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return undefined;
+  const out: Record<string, string | number | boolean> = {};
+  for (const [k, val] of Object.entries(v as Record<string, unknown>).slice(0, 20)) {
+    const key = k.slice(0, 60);
+    if (typeof val === 'string') out[key] = val.slice(0, 500);
+    else if (typeof val === 'number' && Number.isFinite(val)) out[key] = val;
+    else if (typeof val === 'boolean') out[key] = val;
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
 /**
- * Read the named-link tag and apply `?dossier=off|on`, then remove both from the
+ * Read the named-link tag and apply the opt-out parameters, then remove them from the
  * address bar. The tag is only persisted when tracking is actually enabled.
  */
-function readParams(params: string[], strip: boolean): { tag: string | null; clean: () => void } {
+function readParams(params: string[], optAliases: string[], strip: boolean): { tag: string | null; clean: () => void } {
   const url = new URL(location.href);
   let tag: string | null = null;
   for (const p of params) {
     const v = url.searchParams.get(p);
     if (v && !tag) tag = v.trim().slice(0, 120) || null;
   }
-  const optParam = applyOptParam(url);
+  const optParams = applyOptParams(url, optAliases);
   const clean = () => {
-    if (!strip || (!tag && !optParam)) return;
-    for (const p of [...params, OPT_PARAM]) url.searchParams.delete(p);
-    safe(() => history.replaceState(history.state, '', url.pathname + url.search + url.hash), undefined);
+    const present = params.filter((p) => url.searchParams.has(p));
+    if (!strip || (!present.length && !optParams.length)) return;
+    for (const p of [...present, ...optParams]) url.searchParams.delete(p);
+    // null state, not history.state: Next.js only syncs its router (useSearchParams) for a null state.
+    safe(() => history.replaceState(null, '', url.pathname + url.search + url.hash), undefined);
   };
   return { tag, clean };
 }
@@ -189,8 +263,9 @@ export function initDossier(options: DossierOptions = {}): Dossier {
 }
 
 function start(options: DossierOptions): Dossier {
-  const linkParams = Array.isArray(options.linkParam) ? options.linkParam : [options.linkParam ?? 'to', ...(options.linkParam ? [] : ['ref'])];
-  const params = readParams(linkParams, options.stripParams !== false);
+  setOptOutCookie(options.optOutCookie);
+  const linkParams = list(options.linkParams ?? options.linkParam) ?? ['to', 'ref'];
+  const params = readParams(linkParams, list(options.optOutParams) ?? [], options.stripParams !== false);
   params.clean();
 
   const ignore = options.ignore;
@@ -200,8 +275,11 @@ function start(options: DossierOptions): Dossier {
 
   // `link` keeps nothing until a named link arrives (now, or on an earlier visit in this browser).
   const storedTag = safe(() => localStorage.getItem(K.tag), null);
-  const persist = resolvePersist(options.persist, Boolean(params.tag || storedTag));
-  const stores = persist !== 'none';
+  // A new tag in `link` mode stays in memory until the collector confirms it names a registered
+  // link, so a made-up `?to=` value never makes a browser persistent.
+  let pendingLink = options.persist === 'link' && Boolean(params.tag) && !storedTag;
+  const persist = resolvePersist(options.persist, Boolean(storedTag) || (Boolean(params.tag) && !pendingLink));
+  let stores = persist !== 'none';
 
   if (params.tag && stores) safe(() => localStorage.setItem(K.tag, params.tag!), undefined);
   // A cookieless visit still reports a tag in the URL for this page load; the collector keeps it on the session.
@@ -209,6 +287,7 @@ function start(options: DossierOptions): Dossier {
 
   const endpoint = options.endpoint ?? '/api/collect';
   const replayEndpoint = withQuery(endpoint, { kind: 'replay' });
+  const chatEndpoint = withQuery(endpoint, { kind: 'chat' });
   const idleAfterMs = options.idleAfterMs ?? 30_000;
   const sectionSelector = options.sections === false ? null : (options.sections ?? '[data-section], section[id]');
   // Replay and fingerprinting both need storage to work, and are identifying: never without it.
@@ -250,14 +329,29 @@ function start(options: DossierOptions): Dossier {
   touchSession();
 
   let scid: string | null = null;
-  if (stores) {
+  const sessionCookie = () => {
     scid = readCookie(K.scid);
     if (!scid || !ID_RE.test(scid)) {
       scid = randomId();
       safe(() => writeCookie(K.scid, scid!), undefined);
     }
-  }
+  };
+  if (stores) sessionCookie();
   let fpid = fingerprint ? safe(() => localStorage.getItem(K.fp), null) : null;
+
+  /** The collector's answer to a pending link tag: keep this browser (registered link) or stay cookieless. */
+  function settleLink(registered: boolean) {
+    if (!pendingLink) return;
+    pendingLink = false;
+    if (!registered) return;
+    stores = true;
+    safe(() => localStorage.setItem(K.tag, tag!), undefined);
+    // The collector already stored this page load under the in-memory ids; keep them.
+    safe(() => localStorage.setItem(K.vid, vid), undefined);
+    safe(() => sessionStorage.setItem(K.sid, sid!), undefined);
+    touchSession();
+    sessionCookie();
+  }
 
   // ---- state --------------------------------------------------------------
   const clock = new ActivityClock(now(), idleAfterMs, document.visibilityState !== 'hidden');
@@ -310,7 +404,7 @@ function start(options: DossierOptions): Dossier {
       sid: sid!,
       ...(scid ? { scid } : {}),
       ...(fpid ? { fpid } : {}),
-      ...(stores ? {} : { cookieless: true }),
+      ...(stores ? {} : pendingLink ? { link_pending: true } : { cookieless: true }),
       ...(tag ? { ref_tag: tag } : {}),
       page: location.pathname + location.search,
       ...(document.referrer ? { referrer: trimLong(document.referrer, 1000) } : {}),
@@ -350,14 +444,20 @@ function start(options: DossierOptions): Dossier {
     if (stopped || isOptedOut()) return Promise.resolve();
     if (!queue.length && !opts.summary) return Promise.resolve();
     touchSession();
-    const done = post(endpoint, JSON.stringify(payload(Boolean(opts.summary))), Boolean(opts.beacon)).then(() => undefined);
+    const asked = pendingLink;
+    const done = post(endpoint, JSON.stringify(payload(Boolean(opts.summary))), Boolean(opts.beacon)).then(async (res) => {
+      if (!asked || !pendingLink || !res?.ok || !(res.headers.get('content-type') ?? '').includes('json')) return;
+      const answer = (await res.json().catch(() => null)) as { link?: unknown } | null;
+      if (typeof answer?.link === 'boolean') settleLink(answer.link);
+    });
     if (!firstFlush) firstFlush = done;
     return done;
   }
 
   // ---- sections -----------------------------------------------------------
-  // Explicit sections (the selector) win when the page has any; otherwise the page is
-  // split at its headings. The heading tracker is only created when it is needed.
+  // An explicit section (the selector) wins when it covers the middle of the viewport;
+  // everywhere else, and on pages without any, the page is split at its headings.
+  // The heading tracker is only created when it is needed.
   const headingsOnly = sectionSelector === 'headings';
   const explicitSelector = headingsOnly ? null : sectionSelector;
   let explicitCount = 0;
@@ -366,27 +466,53 @@ function start(options: DossierOptions): Dossier {
   const visible = new Map<Element, IntersectionObserverEntry>();
   const seenSections = new Set<string>();
   const sectionKey = (el: Element) => (el.getAttribute('data-section') || el.id || '').slice(0, 80) || null;
+  function headingFocus(): string | null {
+    headings ??= createHeadingTracker();
+    const h = headings.current();
+    if (!h) return null;
+    if (h.label !== h.key) sectionLabels.set(h.key, h.label);
+    return h.key;
+  }
   function domFocus(): string | null {
-    if (sectionSelector && (headingsOnly || explicitCount === 0)) {
-      headings ??= createHeadingTracker();
-      const h = headings.current();
-      if (!h) return null;
-      if (h.label !== h.key) sectionLabels.set(h.key, h.label);
-      return h.key;
-    }
+    if (!sectionSelector) return null;
+    if (headingsOnly || explicitCount === 0) return headingFocus();
     // The visible section covering the most of the viewport's middle band.
-    let best: { key: string; score: number } | null = null;
+    let best: { key: string; score: number; covers: boolean } | null = null;
     const mid = innerHeight / 2;
     for (const [el] of visible) {
       const key = sectionKey(el);
       if (!key) continue;
       const r = el.getBoundingClientRect();
       const overlap = Math.max(0, Math.min(r.bottom, innerHeight) - Math.max(r.top, 0));
-      const score = overlap + (r.top <= mid && r.bottom >= mid ? innerHeight : 0);
-      if (!best || score > best.score) best = { key, score };
+      const covers = r.top <= mid && r.bottom >= mid;
+      const score = overlap + (covers ? innerHeight : 0);
+      if (!best || score > best.score) best = { key, score, covers };
     }
-    return best?.key ?? null;
+    if (best?.covers) return best.key;
+    // Between or outside the explicit sections: the heading the visitor is reading, if any.
+    return headingFocus() ?? best?.key ?? null;
   }
+  // A selector that matches only a few small elements is usually a mistake (it once matched a
+  // footer link list and nothing else); say so once, since the rest of the page falls back to headings.
+  let selectorChecked = false;
+  const checkSelector = () => {
+    if (selectorChecked || !explicitSelector || explicitCount === 0) return;
+    selectorChecked = true;
+    if (explicitCount > 3) return;
+    const els = safe(() => [...document.querySelectorAll(explicitSelector)], [] as Element[]);
+    const covered = els.reduce((sum, el) => sum + safe(() => el.getBoundingClientRect().height, 0), 0);
+    const page = Math.max(document.documentElement?.scrollHeight ?? 0, document.body?.scrollHeight ?? 0, innerHeight);
+    if (covered < page * 0.25) {
+      safe(
+        () =>
+          console.warn(
+            `[dossier] sections: "${explicitSelector}" matches only ${explicitCount} small element(s) on this page. ` +
+              'Time elsewhere is attributed to heading sections. Set `sections` to a selector for your page sections, or to "headings".',
+          ),
+        undefined,
+      );
+    }
+  };
   if (sectionSelector) {
     const io =
       explicitSelector && typeof IntersectionObserver === 'function'
@@ -407,6 +533,8 @@ function start(options: DossierOptions): Dossier {
       if (io) els?.forEach((el) => io.observe(el));
     };
     observe();
+    const selectorTimer = setTimeout(checkSelector, 3000);
+    cleanups.push(() => clearTimeout(selectorTimer));
     // Headings added or moved later (client rendering, lazy content) are measured again, at most every 250 ms.
     let remeasure: ReturnType<typeof setTimeout> | null = null;
     const changed = () => {
@@ -472,16 +600,34 @@ function start(options: DossierOptions): Dossier {
     }
   });
 
+  // ---- web vitals (opt-in) -------------------------------------------------
+  const vitals = options.vitals === true ? safe(() => watchVitals(), null) : null;
+  const landingPath = trimLong(location.pathname, 300);
+  let vitalsSent = false;
+  /** Once per page load, when it is first hidden or closed (so LCP and CLS have settled). */
+  const flushVitals = () => {
+    if (!vitals || vitalsSent) return;
+    const values = vitals.read();
+    if (!values) return;
+    vitalsSent = true;
+    vitals.stop();
+    track('web_vitals', { ...values, path: landingPath });
+  };
+  if (vitals) cleanups.push(() => vitals.stop());
+
   on(document, 'visibilitychange', () => {
     const hidden = document.visibilityState === 'hidden';
     tick();
     clock.setVisible(!hidden, now());
     if (hidden) {
+      flushVitals();
       void send({ summary: true, beacon: true });
       void flushReplay(true);
     }
   });
+  // pagehide covers hard navigations and closes, including ones that never fire visibilitychange.
   on(window, 'pagehide', () => {
+    flushVitals();
     void send({ summary: true, beacon: true });
     void flushReplay(true);
   });
@@ -529,21 +675,68 @@ function start(options: DossierOptions): Dossier {
     }
   });
 
-  on(window, 'error', (e) => {
-    const err = e as ErrorEvent;
-    track('js_error', { message: trimLong(err.message, 300), source: trimLong(err.filename, 300), line: err.lineno ?? null });
-  });
-  on(window, 'unhandledrejection', (e) => {
-    const reason = (e as PromiseRejectionEvent).reason;
-    track('js_error', { message: trimLong(reason instanceof Error ? reason.message : String(reason), 300), unhandled: true });
-  });
+  // ---- script errors (on unless `errors: false`) ---------------------------
+  if (options.errors !== false) {
+    const seenErrors = new Set<string>();
+    const reportError = (message: string, data: Record<string, unknown>) => {
+      const key = `${message}|${String(data.source ?? '')}:${String(data.line ?? '')}`;
+      if (seenErrors.size >= 5 || seenErrors.has(key)) return;
+      seenErrors.add(key);
+      track('js_error', { message: trimLong(message, 300), ...data });
+    };
+    on(window, 'error', (e) => {
+      const err = e as ErrorEvent;
+      if (!err.message) return; // resource load errors carry no message
+      const source = scriptLocation(err.filename);
+      reportError(err.message, source ? { source, line: err.lineno ?? null, col: err.colno ?? null } : {});
+    });
+    on(window, 'unhandledrejection', (e) => {
+      const reason = (e as PromiseRejectionEvent).reason;
+      const message = reason instanceof Error ? `${reason.name}: ${reason.message}` : safe(() => String(reason), 'unknown');
+      reportError(message, { unhandled: true });
+    });
+  }
+
+  // ---- forms (opt-in) -------------------------------------------------------
+  if (options.forms === true) {
+    cleanups.push(watchForms(document, (type, data) => track(type, data), () => clock.activeMsAt(now())));
+  }
+
+  // ---- 404s ----------------------------------------------------------------------
+  const notFoundPaths = new Set<string>();
+  let navigated = false;
+  function notFound(opts: { path?: string } = {}) {
+    const path = trimLong(opts.path ?? location.pathname, 300) ?? '/';
+    if (stopped || notFoundPaths.has(path)) return;
+    notFoundPaths.add(path);
+    const referrer = navigated ? 'internal' : referrerHost();
+    track('not_found', referrer ? { path, referrer } : { path });
+  }
+  const checkStatusMeta = () => {
+    const meta = safe(() => document.querySelector('meta[name="dossier:status"]'), null);
+    if (meta?.getAttribute('content')?.trim() === '404') notFound();
+  };
+  const statusTimers = new Set<ReturnType<typeof setTimeout>>();
+  cleanups.push(() => statusTimers.forEach(clearTimeout));
+  /** Client-rendered 404 pages set their meta tag a moment after the URL changes. */
+  const checkStatusSoon = () => {
+    for (const ms of [100, 1000]) {
+      const t = setTimeout(() => {
+        statusTimers.delete(t);
+        checkStatusMeta();
+      }, ms);
+      statusTimers.add(t);
+    }
+  };
 
   // SPA navigation.
   const onNavigate = () => {
     const path = location.pathname + location.search;
     if (pages.has(path) && path === [...pages].pop()) return;
     pages.add(path);
+    navigated = true;
     track('pageview', { path });
+    checkStatusSoon();
   };
   for (const method of ['pushState', 'replaceState'] as const) {
     const original = history[method];
@@ -629,8 +822,46 @@ function start(options: DossierOptions): Dossier {
     }
   }
 
+  // ---- chat widgets ---------------------------------------------------------
+  let chatClickAt: number | null = null;
+  function chat(e: ChatEvent) {
+    if (stopped || !e || !CHAT_EVENTS.includes(e.event)) return;
+    const from = e.from && CHAT_FROM.includes(e.from) ? e.from : undefined;
+    const data: Record<string, unknown> = { event: e.event };
+    if (from) data.from = from;
+    if (e.event === 'click') {
+      chatClickAt = now();
+      data.engaged_ms = Math.round(clock.activeMsAt(now()));
+    } else if ((e.event === 'ready' || e.event === 'fail') && chatClickAt != null) {
+      data.ms = now() - chatClickAt;
+    }
+    if (e.reason) data.reason = trimLong(String(e.reason), 80);
+    track('chat', data);
+
+    // Text and form fields go to the inbox only when the site asked for it, as their own request.
+    const text = typeof e.text === 'string' ? e.text.slice(0, 2000) : undefined;
+    const fields = chatFields(e.fields);
+    if (options.chatCapture !== true || (!text && !fields) || isOptedOut()) return;
+    const body = {
+      vid,
+      sid: sid!,
+      ...(stores ? {} : pendingLink ? { link_pending: true } : { cookieless: true }),
+      pageview_id: pageviewId,
+      page: location.pathname + location.search,
+      ts: new Date().toISOString(),
+      event: e.event,
+      ...(from ? { from } : {}),
+      ...(typeof e.thread === 'string' && e.thread ? { thread: e.thread.slice(0, 128) } : {}),
+      ...(text ? { text } : {}),
+      ...(fields ? { fields } : {}),
+    };
+    void post(chatEndpoint, JSON.stringify(body), false);
+  }
+
   // ---- go -----------------------------------------------------------------
   track('visit', { title: trimLong(document.title, 200), path: trimLong(location.pathname + location.search, 300) });
+  checkStatusMeta();
+  if (document.readyState === 'loading') on(document, 'DOMContentLoaded', checkStatusMeta);
   void send();
   on(
     window,
@@ -656,6 +887,8 @@ function start(options: DossierOptions): Dossier {
       tick();
       dwell.leave(key?.slice(0, 80));
     },
+    notFound,
+    chat,
     flush: () => send({ summary: true }),
     optOut() {
       optOut();

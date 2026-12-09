@@ -5,6 +5,7 @@ import { parseGoals } from '../src/server/config.js';
 import { clearSaltCache, cookielessSid, cookielessVid, dailySalt } from '../src/server/cookieless.js';
 import { createPgliteDb, type Db } from '../src/server/db.js';
 import { storedIp, truncateIp } from '../src/server/ipstore.js';
+import { createLink } from '../src/server/links.js';
 import { migrate } from '../src/server/migrations.js';
 
 const HOST = 'site.example';
@@ -381,5 +382,71 @@ describe('goals', () => {
     // Custom events, goal or not, are on the visit timeline.
     expect(session.events.map((e: { type: string }) => e.type)).toEqual(['visit', 'contact_intent', 'contact_intent', 'download_resume']);
     delete process.env.DOSSIER_GOALS;
+  });
+});
+
+describe('link mode: tags the browser has not kept yet (link_pending)', () => {
+  const pending = (tag: string) => ({
+    vid: `pending-vid-${++n}`,
+    sid: `pending-sid-${n}`,
+    link_pending: true,
+    ref_tag: tag,
+    page: '/',
+    events: [{ type: 'visit', ts: new Date().toISOString(), seq: 0, data: { path: '/' } }],
+  });
+
+  it('stores a registered link visit under the browser ids and answers link: true', async () => {
+    const link = await createLink(db, { label: 'Recruiter' });
+    const body = pending(link.slug);
+    const res = await post(body);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ link: true });
+    const { rows } = await db.query<{ sid: string; cookieless: boolean; link_id: string }>(`SELECT sid, cookieless, link_id FROM sessions`);
+    expect(rows).toEqual([{ sid: body.sid, cookieless: false, link_id: link.id }]);
+  });
+
+  it('keeps an unknown tag cookieless and answers link: false', async () => {
+    const body = pending('made-up-tag');
+    const res = await post(body);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ link: false });
+    const { rows } = await db.query<{ sid: string; vid: string; cookieless: boolean; ref_tag: string; ip: string | null }>(
+      `SELECT sid, vid, cookieless, ref_tag, ip FROM sessions`,
+    );
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ cookieless: true, ref_tag: 'made-up-tag' });
+    expect(rows[0]!.sid).not.toBe(body.sid);
+    expect(rows[0]!.vid.startsWith('cl_')).toBe(true);
+    expect(rows[0]!.ip).toBe('203.0.113.0'); // truncated, like every cookieless visit
+  });
+
+  it('answers 204 with no body for ordinary requests', async () => {
+    const res = await post(pageLoad('/'));
+    expect(res.status).toBe(204);
+  });
+});
+
+describe('chat capture (?kind=chat)', () => {
+  const chat = (body: unknown) =>
+    collect(
+      new Request(`https://${HOST}/api/collect?kind=chat`, {
+        method: 'POST',
+        headers: { host: HOST, origin: `https://${HOST}`, 'user-agent': UA },
+        body: JSON.stringify(body),
+      }),
+      { ip: '203.0.113.90' },
+    );
+
+  it('accepts a valid chat line and stores nothing yet (the inbox lane wires storage)', async () => {
+    const res = await chat({ vid: 'mem-vid-chat', sid: 'mem-sid-chat', cookieless: true, event: 'message', from: 'visitor', text: 'Hello there' });
+    expect(res.status).toBe(204);
+    expect((await db.query(`SELECT 1 FROM sessions`)).rows).toEqual([]);
+    expect((await db.query(`SELECT 1 FROM events`)).rows).toEqual([]);
+  });
+
+  it('rejects malformed chat bodies', async () => {
+    expect((await chat({ vid: 'mem-vid-chat', sid: 'mem-sid-chat', event: 'message' })).status).toBe(400); // nothing to capture
+    expect((await chat({ vid: 'mem-vid-chat', sid: 'mem-sid-chat', event: 'shout', text: 'x' })).status).toBe(400);
+    expect((await chat({ sid: 'mem-sid-chat', event: 'message', text: 'x' })).status).toBe(400);
   });
 });

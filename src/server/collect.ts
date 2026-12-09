@@ -8,6 +8,7 @@ import {
   empty,
   hostFromUrl,
   HttpError,
+  json,
   logError,
   readJson,
   text,
@@ -25,7 +26,8 @@ import { getSettings, pruneExpired } from './retention.js';
 import { RateLimiter } from './security.js';
 import { LEGACY_PAGEVIEW, rollupPageViews, type PageViewRow, type PageViewSummary } from './rollup.js';
 import { parseUserAgent } from './ua.js';
-import { LIMITS, parseCollect, parseReplay, type CollectInput } from './validate.js';
+import type { CollectResponse } from '../protocol.js';
+import { LIMITS, parseChat, parseCollect, parseReplay, type CollectInput } from './validate.js';
 
 export type CollectOptions = {
   /** Use this database instead of DATABASE_URL. */
@@ -114,6 +116,7 @@ const limiter = new RateLimiter(120, 60_000);
  *   GET               -> the tracker script (`?asset=recorder|fingerprint` for lazy chunks)
  *   POST              -> analytics events and session summaries
  *   POST ?kind=replay -> session replay chunks
+ *   POST ?kind=chat   -> chat lines from widgets (`chatCapture: true`), validated; stored by the inbox
  */
 export function createCollectHandler(options: CollectOptions = {}): Handler {
   return async (req: Request, ctx?: RequestContext) => {
@@ -142,10 +145,18 @@ export function createCollectHandler(options: CollectOptions = {}): Handler {
 
     try {
       await assertSchemaReady(db);
-      const isReplay = url.searchParams.get('kind') === 'replay';
+      const kind = url.searchParams.get('kind');
+      if (kind === 'chat') {
+        const parsed = parseChat(await readJson(req, LIMITS.chatBodyBytes));
+        if (!parsed.ok) return text(parsed.error, 400, cors);
+        // TODO(inbox): store parsed.value as a `messages` row (kind 'chat') once the inbox lane lands.
+        // Until then the text is validated and dropped; the counts arrive as normal `chat` events.
+        return empty(204, cors);
+      }
+      const isReplay = kind === 'replay';
       const body = await readJson(req, isReplay ? LIMITS.replayBodyBytes : LIMITS.collectBodyBytes);
-      const status = isReplay ? await ingestReplay(db, body, config) : await ingestEvents(db, req, body, ip, config, ctx);
-      return empty(status, cors);
+      const result = isReplay ? await ingestReplay(db, body, config) : await ingestEvents(db, req, body, ip, config, ctx);
+      return typeof result === 'number' ? empty(result, cors) : json(result, { headers: cors });
     } catch (err) {
       if (err instanceof HttpError) return text(err.message, err.status, cors);
       if (err instanceof SchemaNotReadyError) {
@@ -166,11 +177,19 @@ async function ingestEvents(
   ip: string | null,
   config: DossierConfig,
   ctx?: RequestContext,
-): Promise<number> {
+): Promise<number | CollectResponse> {
   const parsed = parseCollect(body);
   if (!parsed.ok) throw new HttpError(400, parsed.error);
   const input = { ...parsed.value };
   if (input.internal) return 204;
+
+  // `persist: 'link'` with a tag the browser has not kept yet: only a registered link makes
+  // this a stored (non-cookieless) visit, and the answer tells the tracker whether to keep its ids.
+  let linkAnswer: boolean | null = null;
+  if (input.linkPending) {
+    linkAnswer = (await resolveLinkId(db, input.refTag)) != null;
+    input.cookieless = !linkAnswer;
+  }
 
   const userAgent = (req.headers.get('user-agent') ?? '').slice(0, 500);
   const acceptLanguage = (req.headers.get('accept-language') ?? '').slice(0, 200);
@@ -340,7 +359,7 @@ async function ingestEvents(
         .catch((err) => logError('retention', err));
     }
   }
-  return 204;
+  return linkAnswer == null ? 204 : { link: linkAnswer };
 }
 
 /**

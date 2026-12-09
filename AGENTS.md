@@ -5,6 +5,8 @@ Self-hosted person-level analytics. Package `@trevor050/dossier` (not yet on npm
 ## Layout
 - `src/client/headings.ts`: heading sections (pure `splitSections`/`sectionAt`/`headingKey`, tested; `createHeadingTracker` caches offsets, measures only when dirty). Used for `sections: 'headings'` and whenever the explicit selector matches 0 elements (`explicitCount`, updated by the MutationObserver). `Dwell` has optional `label` (validate keeps it only when != key; `mergeDwell` keeps the latest).
 - `src/client/` tracker (`initDossier`), `clock.ts` (ActivityClock, DwellCounter: pure, tested), `privacy.ts`. `persist`: localStorage|cookie|none|link (`resolvePersist`); `stores=false` gates every write.
+- Client 0.4: `vitals.ts` (PerformanceObserver, read once on first hide/pagehide), `forms.ts`, chat/notFound/errors inline in index. `privacy.ts` owns cookie helpers + module-level `optOutCookie` (replaces the localStorage opt-out flag when set). `link` mode + new tag = `pendingLink`: memory-only, sends `link_pending`, collector answers `200 {"link":bool}` (only for pending requests; else 204), `settleLink` persists the in-memory ids on true. Tests that stub fetch must answer JSON for `link_pending` bodies.
+- `?kind=chat` is validated (`parseChat`) then dropped: TODO(inbox) in collect.ts.
 - `src/server/cookieless.ts` (daily salt in `dossier_salts`, `cl_` vids, `cs_` sids), `ipstore.ts` (truncate /24 /48, `storedIp`), `notify.ts` (claim in `link_notices`, formats, `inBackground` with Vercel waitUntil via `Symbol.for('@vercel/request-context')`).
 - `src/chunks/` esbuild-only entries (tracker IIFE, rrweb recorder, fingerprint). Excluded from tsc build.
 - `src/server/` Web `Request→Response` handlers: `collect.ts` (GET = tracker script/`?asset=`, POST events, POST `?kind=replay`), `admin/handler.ts` (HTML + `?api=` JSON + `?asset=`). `node.ts` adapts to node:http. `vercel/*.ts` = `export default { fetch }`.
@@ -34,5 +36,7 @@ Self-hosted person-level analytics. Package `@trevor050/dossier` (not yet on npm
 - Ids must match `[A-Za-z0-9_-]{6,128}`: test sids shorter than 6 chars get a silent 400.
 - Session timing source of truth = `session_pages` (one row per page load, highest `seq` wins, rolled up on read by `rollup.ts`). `sessions.active_seconds/sections/pages` are only a cache refreshed on write. Never add to running totals. No pageview id ⇒ `_legacy` key (last write wins, ordered by session_seconds).
 - Clicks: count via `admin/actions.ts` (`collapseActions`), never `COUNT(*)` over events; one action can be click_target+open_overlay or click_target+click_link.
+- Playwright `page.on('request')` misses some unload beacons (pagehide during navigation); verify unload-sent events (web_vitals) through the admin API, not captured requests.
+- `writesDuring` (no-write spy) lives in `test/browser-helpers.ts`; use it for every privacy-mode guarantee.
 - E2E waits for real collector summaries before leaving each section. `E2E_OBSERVER_DELAY_MS=5000` stresses delayed browser visibility callbacks; fixed sleeps missed Projects in that case.
 - Linux E2E clears DISPLAY/WAYLAND_DISPLAY only for the launched headless browsers. With inherited WSLg values, a blank page reproduced 0 RAF/IntersectionObserver callbacks; clearing them restored ~60fps. GPU flags alone did not fix it.
