@@ -441,7 +441,7 @@ export async function loadVisits(db: Db, q: VisitQuery): Promise<{ visits: Visit
         type: str(device.type) ?? 'unknown',
         browser: str(device.browser) ?? 'Other',
         os: str(device.os) ?? 'Other',
-        width: screenWidth(device.screen),
+        width: screenWidth(device.screen) ?? num(device.viewport),
       },
       geo: { country: str(geo.country), region: str(geo.region), city: str(geo.city) },
       org: str(s.net_org) ?? str(ipinfo.org),

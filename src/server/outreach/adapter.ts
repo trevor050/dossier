@@ -99,7 +99,8 @@ export async function loadSessions(db: Db, siteId: string, since: Date): Promise
     page: string | null; referrer: string | null;
   }>(
     `SELECT s.sid, s.vid, s.cookieless, s.started_at, s.net_hash, s.link_id,
-            COALESCE(s.ipinfo->>'org', s.geo->>'org') AS org, COALESCE(s.ipinfo->>'asn', s.geo->>'asn') AS asn,
+            COALESCE(s.net_org, s.ipinfo->>'org', s.geo->>'org') AS org,
+            COALESCE(s.net_asn::text, s.ipinfo->>'asn', s.geo->>'asn') AS asn,
             s.geo->>'city' AS city, s.geo->>'region' AS region, s.geo->>'country' AS country,
             s.active_seconds, s.device->>'type' AS device, s.page, s.referrer
        FROM sessions s
