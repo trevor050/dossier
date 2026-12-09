@@ -282,20 +282,42 @@ export async function buildOutreachModel({ db, site, now = Date.now() }: BuildIn
 
 // ---- cache ---------------------------------------------------------------------
 
-type Entry = { at: number; key: string; model: Promise<OutreachModel> };
+/** After the TTL a request still gets the previous model (up to MODEL_MAX_STALE_MS old) while a new one builds. */
+export const MODEL_MAX_STALE_MS = 10 * 60_000;
+
+type Entry = { key: string; ready: { at: number; model: OutreachModel } | null; building: Promise<OutreachModel> | null };
 const cache = new WeakMap<Db, Map<string, Entry>>();
 
-/** The site's model, rebuilt at most once per MODEL_TTL_MS (concurrent requests share one build). */
+/** The site's model, rebuilt at most once per MODEL_TTL_MS; concurrent requests share one build. */
 export async function outreachModel(db: Db, site: Site, now = Date.now()): Promise<OutreachModel> {
   let perDb = cache.get(db);
   if (!perDb) cache.set(db, (perDb = new Map()));
   const key = JSON.stringify(site.settings);
-  const hit = perDb.get(site.id);
-  if (hit && hit.key === key && now - hit.at < MODEL_TTL_MS) return hit.model;
-  const model = buildOutreachModel({ db, site, now });
-  perDb.set(site.id, { at: now, key, model });
-  model.catch(() => perDb!.delete(site.id));
-  return model;
+  let entry = perDb.get(site.id);
+  if (!entry || entry.key !== key) {
+    entry = { key, ready: null, building: null };
+    perDb.set(site.id, entry);
+  }
+  const ready = entry.ready;
+  if (ready && now - ready.at < MODEL_TTL_MS) return ready.model;
+  if (!entry.building) {
+    const e = entry;
+    e.building = buildOutreachModel({ db, site, now }).then(
+      (model) => {
+        e.ready = { at: now, model };
+        e.building = null;
+        return model;
+      },
+      (err: unknown) => {
+        e.building = null;
+        throw err;
+      },
+    );
+    // A background rebuild that fails is retried on the next request; the stale model stays.
+    e.building.catch(() => {});
+  }
+  if (ready && now - ready.at < MODEL_MAX_STALE_MS) return ready.model;
+  return entry.building!;
 }
 
 /** Drop cached models (after an import or a send update). */
