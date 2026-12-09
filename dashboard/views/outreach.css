@@ -11,18 +11,18 @@
   font-size: 12px;
 }
 .ox-note {
-  border-left: 3px solid var(--warn, #e7b04f);
-  background: color-mix(in srgb, var(--warn, #e7b04f) 9%, transparent);
+  border: 1px solid color-mix(in srgb, var(--warn, #e7b04f) 35%, transparent);
+  background: color-mix(in srgb, var(--warn, #e7b04f) 8%, transparent);
   padding: 8px 12px;
   margin: 0 0 14px;
   font-size: 13px;
   line-height: 1.5;
   max-width: 90ch;
-  border-radius: 0 6px 6px 0;
+  border-radius: 6px;
 }
 .ox-note.danger {
-  border-left-color: var(--danger);
-  background: color-mix(in srgb, var(--danger) 9%, transparent);
+  border-color: color-mix(in srgb, var(--danger) 35%, transparent);
+  background: color-mix(in srgb, var(--danger) 8%, transparent);
 }
 
 /* Inline stats: label then value, wrapping on small screens. */
