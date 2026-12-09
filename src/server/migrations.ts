@@ -477,7 +477,8 @@ export const MIGRATIONS: Migration[] = [
           FROM sends WHERE external_id IS NOT NULL AND superseded_by IS NULL
       ), merged AS (
         SELECT r.keep, bool_or(s.bounced) AS bounced, bool_or(s.replied) AS replied, bool_or(s.door1) AS door1, bool_or(s.door2) AS door2,
-               bool_or(s.call_booked) AS call_booked, bool_or(s.opted_out) AS opted_out, min(s.sent_at) AS sent_at, min(s.planned_at) AS planned_at,
+               bool_or(s.call_booked) AS call_booked, bool_or(s.opted_out) AS opted_out, bool_or(s.excluded) AS excluded,
+               min(s.sent_at) AS sent_at, min(s.planned_at) AS planned_at,
                max(NULLIF(s.notes, '')) AS notes, max(NULLIF(s.reply_type, '')) AS reply_type, max(NULLIF(s.stage, '')) AS stage,
                max(NULLIF(s.hook, '')) AS hook
           FROM ranked r JOIN sends s ON s.id = r.id
@@ -486,7 +487,7 @@ export const MIGRATIONS: Migration[] = [
       )
       UPDATE sends k SET
         bounced = k.bounced OR m.bounced, replied = k.replied OR m.replied, door1 = k.door1 OR m.door1, door2 = k.door2 OR m.door2,
-        call_booked = k.call_booked OR m.call_booked, opted_out = k.opted_out OR m.opted_out,
+        call_booked = k.call_booked OR m.call_booked, opted_out = k.opted_out OR m.opted_out, excluded = k.excluded OR m.excluded,
         sent_at = COALESCE(k.sent_at, m.sent_at), planned_at = COALESCE(k.planned_at, m.planned_at),
         notes = CASE WHEN k.notes = '' THEN COALESCE(m.notes, '') ELSE k.notes END,
         reply_type = CASE WHEN k.reply_type = '' THEN COALESCE(m.reply_type, '') ELSE k.reply_type END,
