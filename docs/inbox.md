@@ -121,7 +121,7 @@ The response lists, per message, its id, the session it joined and how:
 
 ## The visit behind each message
 
-Each message is attached to at most one session of the same site, with the same rules as [server events](setup.md#server-events): its `sid`; else, for a chat, the session an earlier line of the same thread joined; else a session that sent `form_submit` (the tracker's `forms: true`) within 120 seconds before, on the same page; else a session on the same page within 30 minutes. With `ip`, only sessions from the same network that day qualify. Without it, only an unambiguous match counts.
+Each message is attached to at most one session of the same site, with the same rules as [server events](setup.md#server-events): its `sid`; else, for a chat, the session an earlier line of the same thread joined; else a session that sent `form_submit` (the tracker's `forms: true`) within 120 seconds before, on the same page; else a session on the same page within 30 minutes. With `ip`, only sessions from the same network that day qualify; when that day's network salt has already been deleted (messages older than about a day), the message stays unattached rather than being matched on page and time alone. Without `ip`, only an unambiguous match counts. A `sid` whose session started after the message is ignored.
 
 The dashboard shows the visit up to the moment the message was sent: when they arrived and from where (link, campaign, search, social, referral, direct), the landing page, the pages in order, engaged time and device, with links to the person and the session. When retention later deletes that session, the message stays and says the visit is no longer kept.
 
@@ -142,7 +142,14 @@ initDossier({ endpoint: '/a/collect', chatCapture: true });
 // then dossier.chat({ event: 'message', from: 'visitor', text }) etc., see setup.md#chat-widgets
 ```
 
-Lines are stored only when both are on; otherwise the collector discards the text (the counts still arrive as `chat` events). Each site and network (IPv4 address or IPv6 /64) can store at most 30 lines a minute. The conversation is the widget's `thread` when you pass one, else the visitor's session. For anonymous (cookieless) visitors the collector derives the session itself and never trusts ids from the browser.
+Lines are stored only when both are on; otherwise the collector discards the text (the counts still arrive as `chat_*` events). Each site and network (IPv4 address or IPv6 /64) can store at most 30 lines a minute. The conversation is the widget's `thread` when you pass one, else the visitor's session. For anonymous (cookieless) visitors the collector derives the session itself and never trusts ids from the browser.
+
+Anyone can post to a browser endpoint, so captured lines are treated as unverified:
+
+- They are stored with `source: "browser"`. Operator and bot lines keep their role but show as **"Team · via browser"**, distinct from lines your backend posts with the server key, which are verified.
+- A browser may only start or continue its own conversations: a thread that already belongs to another session or visitor, a thread your backend started for someone else, or a widget thread id equal to another session's id is refused with `409`. Lines sent before the visitor's session was stored can be continued from the same network.
+
+If your chat provider can call your backend (a webhook), post replies from there instead: they are verified and need no `chat_capture`.
 
 ## Dashboard
 
@@ -153,12 +160,12 @@ The Inbox tab lists forms and chat conversations, newest first, all time:
 - a row opens the full message or the chat transcript with the pre-chat form, the fields, page, place and network, the visit before sending, other messages from the same visitor or email address, and a delete button;
 - a tab badge with the number of new messages in the last 24 hours (team tests never count).
 
-Deep links: `#t=inbox&id=<message id>` and `#t=inbox&cid=<thread id>` (add `site=<id>&` for another site). A deep-linked message always shows, even when filters would hide it.
+Deep links: `#t=inbox&id=<message id>` and `#t=inbox&cid=<thread id>` (add `site=<id>&` for another site). A deep-linked message always shows (first), even when filters or paging would hide it. The list is paged in the database (`?api=inbox&cursor=<next>`), so search and deep links reach every message however large the inbox is.
 
 ## Command line
 
 ```bash
-npx dossier inbox list [--site shop] [--all] [--staff] [--kind form|chat] [--failed] [--topic quote] [--q text]
+npx dossier inbox list [--site shop] [--all] [--after <cursor>] [--staff] [--kind form|chat] [--failed] [--topic quote] [--q text]
 npx dossier inbox show <message id | t:<thread>>
 npx dossier inbox rm <message id | t:<thread>>
 npx dossier inbox rm --visitor <visitor id>
@@ -169,7 +176,7 @@ It uses `DATABASE_URL` when set, otherwise the admin API (`DOSSIER_PUBLIC_URL` +
 
 ## Deleting
 
-Messages are kept until deleted: one at a time (a chat is deleted as a whole conversation) from the dashboard or `dossier inbox rm`, everything from an email address (`rm --email`, for a deletion request), or everything joined to a visitor (`rm --visitor`). "Delete all data" on a person in the dashboard also deletes the messages joined to them.
+Messages are kept until deleted: one at a time (a chat is deleted as a whole conversation) from the dashboard or `dossier inbox rm`, everything from an email address (`rm --email`, for a deletion request), or everything joined to a visitor (`rm --visitor`). "Delete all data" on a person in the dashboard also deletes the messages joined to them. Deleting by email or visitor always takes whole conversations: a chat whose pre-chat form or any line names the address (in `email` or any field equal to it) or is joined to the visitor is deleted with every line in it, including the team's replies, in one statement. The response counts forms, conversations and messages.
 
 ## Reacting to new messages in code
 
@@ -178,11 +185,11 @@ Every stored message is announced in-process, which is where alert rules hook in
 ```ts
 import { onInboxMessage } from '@trevor050/dossier/server';
 
-const off = onInboxMessage(async ({ site, message, newThread }) => {
+const off = onInboxMessage(async ({ site, message, newThread, verified }) => {
   if (message.staff) return;
   const failed = message.delivery === 'send_failed' || message.delivery === 'not_sent';
   // post to a webhook, page someone when `failed`, batch chat lines per `message.thread`...
 });
 ```
 
-Listeners run after the message is stored, in the background (the platform's `waitUntil` when there is one), and their errors are logged without affecting the request. Duplicates (`id` already stored) are not announced again.
+Listeners run after the message is stored, in the background (the platform's `waitUntil` when there is one), and their errors are logged without affecting the request. Duplicates (`id` already stored) are not announced again. `verified` is false for lines captured in a browser: do not present a browser "operator" line as your team's.

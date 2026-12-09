@@ -86,6 +86,9 @@ export function DeliveryBadge({ item }: { item: Pick<InboxItem, 'kind' | 'delive
   }
 }
 
+/** A team line captured in the visitor's browser (anyone could have posted it), as opposed to one your server sent. */
+const isUnverifiedReply = (m: InboxMessage) => m.source === 'browser' && (m.from === 'operator' || m.from === 'bot');
+
 const FROM: Record<string, string> = { visitor: 'Visitor', operator: 'Team', bot: 'Bot', form: 'Pre-chat form' };
 
 function chatSubject(i: InboxItem): string {
@@ -190,7 +193,17 @@ export function InboxDetailPanel({
                 {transcript.map((m) => (
                   <li class={`from-${m.from ?? 'visitor'}`}>
                     <span class="ib-chat-who">
-                      {FROM[m.from ?? 'visitor'] ?? m.from} · <time dateTime={m.created_at}>{times.time(m.created_at)}</time>
+                      {FROM[m.from ?? 'visitor'] ?? m.from}
+                      {isUnverifiedReply(m) && (
+                        <span
+                          class="ib-via"
+                          title="Captured in the visitor's browser by chat capture, not sent by your server: it cannot be verified as your team's"
+                        >
+                          {' '}
+                          · via browser
+                        </span>
+                      )}{' '}
+                      · <time dateTime={m.created_at}>{times.time(m.created_at)}</time>
                     </span>
                     <span class="ib-chat-text">{m.body}</span>
                   </li>
@@ -351,7 +364,8 @@ function SearchBox({ value }: { value: string }) {
 function InboxView({ ctx }: { ctx: ViewContext }) {
   const h = ctx.hash;
   const f: Filters = { q: h.iq ?? '', kind: h.ik ?? '', delivery: h.idl ?? '', topic: h.it ?? '', team: h.tt === '1' || ctx.staff };
-  const [all, setAll] = useState(false);
+  // Pages grow by 60 (keyset paging in SQL; the server caps a page at 1000).
+  const [limit, setLimit] = useState(60);
   const focus = openKey(h);
   const { data, error, loading, reload } = useApi<InboxList>('inbox', {
     q: f.q || undefined,
@@ -360,7 +374,7 @@ function InboxView({ ctx }: { ctx: ViewContext }) {
     topic: h.it,
     staff: f.team,
     focus: focus ?? undefined,
-    all,
+    limit,
     refresh: ctx.query.refresh,
   });
   const times = useTimes(ctx.site.timezone);
@@ -453,9 +467,9 @@ function InboxView({ ctx }: { ctx: ViewContext }) {
           ))}
         </div>
       )}
-      {data.matching > data.items.length && (
-        <button type="button" class="more" onClick={() => setAll(true)}>
-          Show all {data.matching.toLocaleString()}
+      {data.next && limit < 1000 && (
+        <button type="button" class="more" onClick={() => setLimit((l) => Math.min(l + 60, 1000))}>
+          Show more ({(data.matching - limit).toLocaleString()} older)
         </button>
       )}
     </section>

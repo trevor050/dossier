@@ -1,20 +1,22 @@
-import { deleteMessages, inboxItem, inboxList, type DeleteTarget, type InboxDetail, type InboxFilter, type InboxList } from '../server/admin/inbox.js';
+import { deleteMessages, inboxItem, inboxList, type DeleteResult, type DeleteTarget, type InboxDetail, type InboxFilter, type InboxList } from '../server/admin/inbox.js';
 import { getConfig } from '../server/config.js';
 import { createPgDb, databaseUrl, type Db } from '../server/db.js';
 import { assertSchemaReady } from '../server/migrations.js';
 import { dashboardBase } from '../server/notify.js';
+import { isUnverifiedReply } from '../server/messages.js';
 import { getSite } from '../server/sites.js';
 
 export const INBOX_HELP = `Usage: dossier inbox <command> [--site <id>]
 
-  list [--all] [--staff] [--kind form|chat] [--failed] [--topic t] [--q text]
+  list [--all] [--after <cursor>] [--staff] [--kind form|chat] [--failed] [--topic t] [--q text]
                          Newest first: forms and chat conversations. Team tests are hidden
-                         unless --staff. 60 at a time unless --all.
+                         unless --staff. 60 at a time (--all: up to 1000); --after continues.
   show <key>             One form (m:<id> or the bare message id) or chat (t:<thread>): full text,
                          fields, and the visit before it was sent
   rm <key>               Delete one form, or a whole chat conversation
-  rm --visitor <vid>     Delete every message joined to a visitor id
-  rm --email <address>   Delete every message from an email address (subject requests)
+  rm --visitor <vid>     Delete every message joined to a visitor id, with whole conversations
+  rm --email <address>   Delete every form and whole conversation from an email address
+                         (the email column or any field equal to it; subject requests)
 
 Uses DATABASE_URL when set, otherwise the admin API (DOSSIER_PUBLIC_URL + DOSSIER_ADMIN_TOKEN).
 Messages are kept until deleted; event retention never removes them.
@@ -24,7 +26,7 @@ Messages are kept until deleted; event retention never removes them.
 export type InboxBackend = {
   list(filter: InboxFilter): Promise<InboxList>;
   show(key: string): Promise<InboxDetail | null>;
-  rm(target: DeleteTarget): Promise<number>;
+  rm(target: DeleteTarget): Promise<DeleteResult>;
   close(): Promise<void>;
 };
 
@@ -59,6 +61,7 @@ function httpInboxBackend(publicUrl: string, token: string, siteId: string): Inb
       const params: Record<string, string> = {};
       if (f.includeStaff) params.staff = '1';
       if (f.all) params.all = '1';
+      if (f.cursor) params.cursor = f.cursor;
       if (f.kind) params.kind = f.kind;
       if (f.delivery) params.delivery = f.delivery;
       if (f.topic) params.topic = f.topic;
@@ -67,8 +70,8 @@ function httpInboxBackend(publicUrl: string, token: string, siteId: string): Inb
     },
     show: (key) => call<InboxDetail>('GET', 'inbox_item', { key }),
     async rm(t) {
-      const r = await call<{ deleted: number }>('POST', 'inbox_delete', {}, t);
-      return r?.deleted ?? 0;
+      const r = await call<DeleteResult>('POST', 'inbox_delete', {}, t);
+      return { messages: r?.messages ?? 0, forms: r?.forms ?? 0, chats: r?.chats ?? 0 };
     },
     close: async () => {},
   };
@@ -111,6 +114,7 @@ export async function runInbox(backend: InboxBackend, argv: string[], print: (li
       }
       const data = await backend.list({
         all: opts.has('all'),
+        cursor: str('after'),
         includeStaff: opts.has('staff'),
         kind: (kind as 'form' | 'chat' | null) ?? null,
         delivery: opts.has('failed') ? 'failed' : null,
@@ -135,7 +139,7 @@ export async function runInbox(backend: InboxBackend, argv: string[], print: (li
         print(`  ${who}  [${flags.join(', ')}]`);
         if (what || i.preview) print(`  ${[what, i.preview].filter(Boolean).join(' · ')}`);
       }
-      if (data.matching > data.items.length) print(`… ${data.matching - data.items.length} more (--all)`);
+      if (data.next) print(`… more: --after ${data.next}${opts.has('all') ? '' : ' (or --all for up to 1000)'}`);
       return 0;
     }
     case 'show': {
@@ -170,7 +174,7 @@ export async function runInbox(backend: InboxBackend, argv: string[], print: (li
       }
       if (i.kind === 'chat') {
         print('\nTranscript');
-        for (const m of d.messages) if (m.body) print(`  ${when(m.created_at)} ${m.from ?? '?'}: ${m.body}`);
+        for (const m of d.messages) if (m.body) print(`  ${when(m.created_at)} ${m.from ?? '?'}${isUnverifiedReply(m) ? ' (via browser, unverified)' : ''}: ${m.body}`);
       } else {
         print(`\n${d.messages[0]?.body ?? '(no message)'}`);
       }
@@ -193,9 +197,10 @@ export async function runInbox(backend: InboxBackend, argv: string[], print: (li
         print('Usage: dossier inbox rm <key> | --visitor <vid> | --email <address>');
         return 1;
       }
-      const n = await backend.rm(target);
-      print(n ? `Deleted ${n} message${n === 1 ? '' : 's'}.` : 'Nothing to delete.');
-      return n ? 0 : 1;
+      const r = await backend.rm(target);
+      const parts = [r.forms && `${r.forms} form${r.forms === 1 ? '' : 's'}`, r.chats && `${r.chats} conversation${r.chats === 1 ? '' : 's'}`].filter(Boolean);
+      print(r.messages ? `Deleted ${parts.join(' and ')} (${r.messages} message${r.messages === 1 ? '' : 's'}).` : 'Nothing to delete.');
+      return r.messages ? 0 : 1;
     }
     default:
       print(cmd && cmd !== 'help' && cmd !== '--help' ? `Unknown inbox command "${cmd}".\n\n${INBOX_HELP}` : INBOX_HELP);
