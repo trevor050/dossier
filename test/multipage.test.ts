@@ -197,7 +197,7 @@ describe('migration 3 (per-page summaries)', () => {
                 '[{"key":"projects","seconds":30}]', '[{"key":"resume","seconds":9}]', '["/"]', 70),
                ('session-nosummary', 'visitor-old', NOW() - INTERVAL '2 days', '/', NULL, NULL, NULL, NULL, NULL, NULL, NULL);
       `);
-      expect(await migrate(old)).toEqual(['3_per-page-summaries']);
+      expect(await migrate(old)).toEqual(['3_per-page-summaries', '4_cookieless-and-notifications']);
 
       const { rows } = await old.query<{ sid: string; pvid: string }>(`SELECT sid, pvid FROM session_pages`);
       expect(rows).toEqual([{ sid: 'session-old', pvid: '_legacy' }]);

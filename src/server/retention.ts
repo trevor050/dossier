@@ -128,6 +128,9 @@ export async function pruneExpired(db: Db, settings: Settings, batch = 1000): Pr
     );
   }
 
+  // Cookieless salts are normally removed when the next day's is made; this covers quiet sites.
+  await db.query(`DELETE FROM dossier_salts WHERE day < CURRENT_DATE - 1`);
+
   return { sessions, replay_chunks, visitors, identity_edges, cache_rows };
 }
 
