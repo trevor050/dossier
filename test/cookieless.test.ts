@@ -396,7 +396,7 @@ describe('link mode: tags the browser has not kept yet (link_pending)', () => {
   });
 
   it('stores a registered link visit under the browser ids and answers link: true', async () => {
-    const link = await createLink(db, { label: 'Recruiter' });
+    const link = await createLink(db, 'default', { label: 'Recruiter' });
     const body = pending(link.slug);
     const res = await post(body);
     expect(res.status).toBe(200);
