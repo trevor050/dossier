@@ -27,6 +27,14 @@ export function databaseUrl(env: NodeJS.ProcessEnv = process.env): string | unde
   );
 }
 
+/**
+ * Connection string for schema changes. Prefers a direct (unpooled) connection when the
+ * platform provides one, as Neon and Vercel Postgres do; the runtime keeps using the pooled URL.
+ */
+export function migrationUrl(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  return env.DOSSIER_MIGRATE_URL || env.DATABASE_URL_UNPOOLED || env.POSTGRES_URL_NON_POOLING || databaseUrl(env);
+}
+
 export function createPgDb(connectionString: string, env: NodeJS.ProcessEnv = process.env): Db {
   const sslMode = (env.DOSSIER_DB_SSL ?? '').toLowerCase();
   const pool = new pg.Pool({
