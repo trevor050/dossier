@@ -50,6 +50,11 @@ Self-hosted person-level analytics. Package `@trevor050/dossier` (not yet on npm
 - Bench: `OUTREACH_BENCH=1 [OUTREACH_BENCH_PG=postgres://...] npx vitest run test/outreach/bench.test.ts` (300k events: ~1.5 s build on local PG, ~4 s PGlite). `test/outreach/store-helpers.ts` stores matcher events as rows (inverse adapter) for parity tests.
 - Demo: `src/demo/outreach-seed.ts` adds site `northwind` (all invented; private ASNs). City matches mostly tie (2 prospects per town) by design.
 
+## AenTech import / side-by-side (src/import/aentech.ts, cli/import-command.ts)
+- `dossier import aentech <visits.jsonl> --inbox <inbox.jsonl> --site aentech --state <f>`. Every run parses the whole file; lines past the saved offset (or on a newly seen team network) mark their sessions touched; touched sessions are REBUILT (upsert session, delete+insert session_pages and all events of the sid). Line id = sha256(text). `--full` = rebuild all + delete `aen_%` sessions no longer produced. State head = hash of first min(1 KB, offset) bytes (replaced file -> full).
+- Ids: sid `aen_<s>`, vid `cl_aen_<n>` (n = AenTech daily network hash), net hash `nh_aen_<n>`. Server lines (lookup/contact) and inbox forms joined with the reference rule (planSessions.join), not joinSession (AenTech lines have no page). Team = network that opened demosite.aen.tech that UTC day. QA (`qa-test`) and view-less tabs skipped (portal rules).
+- Orange: `~/dossier` compose project `dossier-sidebyside` (port 127.0.0.1:8790, `.env` 0600, app source rsynced to `~/dossier/app`, image `dossier:sidebyside` built there), cron `*/5` flock'd `docker compose run --rm -T import`. Bot retention set to 90 d there. Parity: `scripts/aentech-parity.mjs` (command in docs/design/aentech-parity.md).
+
 ## Commands
 - `npm run build` (assets → tsc → postbuild version check). `npm test` (vitest, PGlite integration). `npm run typecheck`.
 - `npm run demo` → localhost:8787 (`/api/admin`, sample site at `/`). Demo sets `DOSSIER_GOALS` (seed has goal events and one cookieless visitor).
