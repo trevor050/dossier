@@ -379,6 +379,7 @@ export function TrendChart({
   fullLabelOf,
   partialLast = false,
   height = 200,
+  labelUnit = 'day',
 }: {
   points: Array<Record<string, number | string>>;
   series: Series[];
@@ -386,6 +387,8 @@ export function TrendChart({
   fullLabelOf?: (p: Record<string, number | string>) => string;
   partialLast?: boolean;
   height?: number;
+  /** "day" or "hour": names the bar strip's unit. */
+  labelUnit?: string;
 }) {
   const [ref, width] = useWidth<HTMLDivElement>();
   const [hover, setHover] = useState<number | null>(null);
@@ -395,7 +398,7 @@ export function TrendChart({
   const padR = 8;
   const padT = 8;
   const lineH = height;
-  const barH = barS ? 48 : 0;
+  const barH = barS ? 64 : 0;
   const W = Math.max(0, width);
   const n = points.length;
   const x = (i: number) => padL + (n <= 1 ? (W - padL - padR) / 2 : (i * (W - padL - padR)) / (n - 1));
@@ -458,11 +461,19 @@ export function TrendChart({
               </text>
             ) : null,
           )}
+          {barS && (
+            <g>
+              <text x={padL} y={lineH + 18} class="axis">
+                {barS.label} per {labelUnit}, up to {N(bmax)}
+              </text>
+              <line x1={padL} x2={W - padR} y1={lineH + barH} y2={lineH + barH} class="grid" />
+            </g>
+          )}
           {barS &&
             points.map((p, i) => {
               const v = Number(p[barS.key]) || 0;
               if (!v) return null;
-              const h = Math.max(3, ((barH - 8) * v) / bmax);
+              const h = Math.max(3, ((barH - 26) * v) / bmax);
               const bw = Math.max(3, Math.min(18, ((W - padL - padR) / Math.max(1, n)) * 0.6));
               return <rect x={x(i) - bw / 2} y={lineH + barH - h} width={bw} height={h} rx="2" fill={barS.color} />;
             })}
