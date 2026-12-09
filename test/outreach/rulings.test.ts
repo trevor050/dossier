@@ -208,3 +208,111 @@ describe('P2-8 local midnight across DST', () => {
     expect(new Date(startOfDay(Date.parse('2026-12-09T15:00:00Z'))).toISOString()).toBe('2026-12-09T00:00:00.000Z');
   });
 });
+
+describe('re-check of the rulings', () => {
+  async function siteWithRegion(id: string) {
+    invalidateSites(db);
+    if (!(await getSite(db, id))) {
+      await createSite(db, { id, hosts: [`${id}.example`], settings: { home_region: 'US:NJ|New Jersey', campaign_pages: '/offer' } });
+    }
+    invalidateSites(db);
+    return (await getSite(db, id))!;
+  }
+
+  test('A: migration 8 drops duplicate CRM ids (keeps the newest) before building its unique index', async () => {
+    const fresh = await createPgliteDb();
+    try {
+      await migrate(fresh);
+      await fresh.exec(`DROP INDEX idx_sends_external`);
+      await fresh.exec(`INSERT INTO campaigns (site_id, name) VALUES ('default', 'c')`);
+      for (const [key, at] of [['a', '2026-12-01'], ['b', '2026-12-03'], ['c', '2026-12-02']]) {
+        await fresh.query(
+          `INSERT INTO sends (site_id, manifest, send_key, email, external_id, updated_at) VALUES ('default', 'attio:w', $1, $1 || '@x.example', 'dup-1', $2)`,
+          [key, at],
+        );
+      }
+      await fresh.exec(`DELETE FROM dossier_migrations WHERE id = 8`);
+      expect(await migrate(fresh)).toEqual(['8_outreach-campaigns-sends']);
+      const { rows } = await fresh.query<{ send_key: string; external_id: string | null }>(`SELECT send_key, external_id FROM sends ORDER BY send_key`);
+      expect(rows).toEqual([
+        { send_key: 'a', external_id: null },
+        { send_key: 'b', external_id: 'dup-1' },
+        { send_key: 'c', external_id: null },
+      ]);
+    } finally {
+      await fresh.close();
+    }
+  });
+
+  test("B: a link opened before its own send is not evidence and never borrows the prospect's earlier send", async () => {
+    await importSends(db, 'r', {
+      filename: 'w.csv',
+      csv: csv(['ann@x.example,Ann,Xylo LLC,wave,A,2026-12-01T10:00:00Z,,linkaaaa,', 'ann@x.example,Ann,Xylo LLC,wave,B,2026-12-10T10:00:00Z,,linkbbbb,']),
+    });
+    await storeEvents(db, 'r', [ev('09T10:00:00Z', { s: 'early-b', n: 'nh_b', q: 'o=linkbbbb' })], { links: new Set(['linkaaaa', 'linkbbbb']) });
+    const m = await model();
+    const r = m.records.find((x) => x.sid === 'early-b');
+    expect(r?.status).not.toBe('matched');
+    expect(sendAnalytics(m).every((s) => s.visits === 0)).toBe(true);
+  });
+
+  test("C: the selected send's own sent_at is the boundary; a conversion before it is context", async () => {
+    await importSends(db, 'r', {
+      filename: 'w.csv',
+      csv: csv(['bo@ostry.example,Bo,Ostry Township,wave,A,2026-12-01T10:00:00Z,,,', 'bo@ostry.example,Bo,Ostry Township,wave,B,2026-12-09T15:00:00Z,,,']),
+    });
+    await storeEvents(db, 'r', [
+      ev('09T13:59:00Z', { s: 'span-b', n: 'nh_c', p: '/contact', org: 'AS64501 Township of Ostry' }),
+      ev('09T14:00:00Z', { k: 'form', e: 'submit', s: 'span-b', n: 'nh_c', p: '/contact', org: 'AS64501 Township of Ostry' }),
+      ev('09T15:30:00Z', { s: 'span-b', n: 'nh_c', p: '/about', org: 'AS64501 Township of Ostry' }),
+    ]);
+    const m = await model();
+    const r = m.records.find((x) => x.sid === 'span-b')!;
+    expect(m.sendIndex.get(r.sendKey!)!.send.arm).toBe('B');
+    expect(r).toMatchObject({ status: 'matched', converted: false, conv: [], pages: ['/about'] });
+    expect(r.timeline!.map(([, text]) => text)).toContain('Submitted a form on /contact (before outreach)');
+  });
+
+  test('D: within the winning tier only its own signals rank; weaker evidence does not break the tie', async () => {
+    const site = await siteWithRegion('r2');
+    await importSends(db, 'r2', {
+      filename: 'w.csv',
+      csv: ['email,name,org,campaign,sent_at,towns', 'a@hp.example,A,Harbor Point Dental,wave,2026-12-09T10:00:00Z,Halden', 'b@hp2.example,B,Harbor Point Medical,wave,2026-12-09T10:00:00Z,'].join('\n'),
+    });
+    await storeEvents(db, 'r2', [ev('09T12:00:00Z', { s: 'tie', n: 'nh_d', p: '/offer', city: 'Halden', rg: 'NJ', org: 'AS64600 Harbor Point Health' })]);
+    const m = await buildOutreachModel({ db, site, now: NOW });
+    const r = m.records.find((x) => x.sid === 'tie')!;
+    expect(r).toMatchObject({ status: 'ambiguous', tier: 'org' });
+    expect(r.candidates.map((c) => c.confidence)).toEqual([0.6, 0.6]);
+  });
+
+  test('E: a recognized browser inherits the inferred send its link credited', async () => {
+    await importSends(db, 'r', { filename: 'w.csv', csv: csv(['eve@x.example,Eve,Xylo LLC,wave,A,,2026-12-09T10:00:00Z,linkeeee,']) });
+    const insert = async (sid: string, at: string, link: string | null) => {
+      await db.query(`INSERT INTO visitors (vid, site_id) VALUES ('vid-eve', 'r') ON CONFLICT DO NOTHING`);
+      await db.query(`INSERT INTO sessions (sid, vid, started_at, site_id, net_hash, link_id, page) VALUES ($1, 'vid-eve', $2, 'r', $3, $4, '/')`, [sid, at, `nh_${sid}`, link]);
+      await db.query(`INSERT INTO events (sid, vid, ts, type, data, site_id, page) VALUES ($1, 'vid-eve', $2, 'visit', '{"path":"/"}', 'r', '/')`, [sid, at]);
+    };
+    await insert('eve-link', t('09T12:00:00Z'), 'linkeeee');
+    await insert('eve-back', t('11T12:00:00Z'), null);
+    const m = await model();
+    const link = m.records.find((x) => x.sid === 'eve-link')!;
+    const back = m.records.find((x) => x.sid === 'eve-back')!;
+    expect(link).toMatchObject({ status: 'matched', tier: 'token', inferredSent: true });
+    expect(back).toMatchObject({ status: 'matched', tier: 'recognized', inferredSent: true, sendKey: link.sendKey });
+    expect(campaigns(m, ALL).rollups.campaign[0]).toMatchObject({ sent: 0, planned_unconfirmed: 1, inferred_sent: 1, inferred_visits: 0 });
+  });
+
+  test('F: a town-only visit that spans the send still finds the prospect, counting what came after', async () => {
+    const site = await siteWithRegion('r3');
+    await importSends(db, 'r3', { filename: 'w.csv', csv: ['email,name,org,campaign,sent_at,towns', 'fay@f.example,Fay,Fallow Dental,wave,2026-12-09T15:00:00Z,Fallow'].join('\n') });
+    await storeEvents(db, 'r3', [
+      ev('09T14:50:00Z', { s: 'span-town', n: 'nh_f', p: '/', city: 'Fallow', rg: 'NJ' }),
+      ev('09T15:10:00Z', { s: 'span-town', n: 'nh_f', p: '/offer', city: 'Fallow', rg: 'NJ' }),
+    ]);
+    const m = await buildOutreachModel({ db, site, now: NOW });
+    const r = m.records.find((x) => x.sid === 'span-town')!;
+    expect(r).toMatchObject({ status: 'matched', tier: 'town', pages: ['/offer'] });
+    expect(r.confidence).toBeGreaterThanOrEqual(0.6);
+  });
+});

@@ -396,7 +396,9 @@ export const MIGRATIONS: Migration[] = [
     ],
   },
   {
-    id: 6,
+    // Id 8: 6 and 7 belong to the site-analytics and inbox lanes, which merge first. This
+    // migration only touches its own tables (and links/sites, which exist since migration 5).
+    id: 8,
     name: 'outreach-campaigns-sends',
     sql: `
       -- Outreach campaigns of a site. Arm, sender and segment are defaults for the campaign's sends.
@@ -453,10 +455,24 @@ export const MIGRATIONS: Migration[] = [
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         UNIQUE (site_id, manifest, send_key)
       );
+      -- Columns added during 0.4 development, for databases that created an earlier draft of the table.
+      ALTER TABLE sends ADD COLUMN IF NOT EXISTS door1 BOOLEAN NOT NULL DEFAULT false;
+      ALTER TABLE sends ADD COLUMN IF NOT EXISTS door2 BOOLEAN NOT NULL DEFAULT false;
+      ALTER TABLE sends ADD COLUMN IF NOT EXISTS opted_out BOOLEAN NOT NULL DEFAULT false;
+      ALTER TABLE sends ADD COLUMN IF NOT EXISTS excluded BOOLEAN NOT NULL DEFAULT false;
+      ALTER TABLE sends ADD COLUMN IF NOT EXISTS stage TEXT NOT NULL DEFAULT '';
+      ALTER TABLE sends ADD COLUMN IF NOT EXISTS hook TEXT NOT NULL DEFAULT '';
+      ALTER TABLE sends ADD COLUMN IF NOT EXISTS external_id TEXT;
       CREATE INDEX IF NOT EXISTS idx_sends_site_campaign ON sends(site_id, campaign_id);
       CREATE INDEX IF NOT EXISTS idx_sends_link ON sends(link_id) WHERE link_id IS NOT NULL;
       CREATE INDEX IF NOT EXISTS idx_sends_site_email ON sends(site_id, lower(email));
-      -- A CRM record is one send of its source, whatever its email becomes.
+      -- A CRM record is one send of its source, whatever its email becomes. Rows that already share a
+      -- record id keep it only on the most recently updated one (ties: highest id), so the index builds.
+      UPDATE sends s SET external_id = NULL
+       WHERE s.external_id IS NOT NULL
+         AND EXISTS (SELECT 1 FROM sends o
+                      WHERE o.site_id = s.site_id AND o.manifest = s.manifest AND o.external_id = s.external_id
+                        AND (o.updated_at > s.updated_at OR (o.updated_at = s.updated_at AND o.id > s.id)));
       CREATE UNIQUE INDEX IF NOT EXISTS idx_sends_external ON sends(site_id, manifest, external_id) WHERE external_id IS NOT NULL;
     `,
   },

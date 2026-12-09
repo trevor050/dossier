@@ -4,19 +4,24 @@ import type { Book, OutreachEvent, Prospect, Send, Signal } from '../../outreach
 /**
  * Dossier's attribution policy
  * ----------------------------
- * The matcher port (`src/outreach`) finds the evidence; this module decides what it credits.
- * It differs from the reference resolver on purpose (rulings in docs/design/v0.4.md §9):
+ * The matcher port (`src/outreach`) finds the evidence; this module decides what it credits
+ * (rulings in docs/design/v0.4.md §9). For one visit:
  *
- * 1. Nothing before the send credits. For each candidate, only events at or after its
- *    earliest confirmed send are matched; earlier events are "before outreach" context.
- * 2. A tracked link proves delivery. A token used at or after its send's planned time credits
- *    that send even without sent_at, as an *inferred* send (kept out of every denominator
- *    until confirmed). Every other tier needs a confirmed sent_at.
- * 3. Strict tier precedence: token > recognized browser > own-domain scan > network
- *    organization > town. The strongest tier with a candidate decides; ambiguity is judged
- *    only among that tier's candidates.
- * 4. A visit credits exactly one stored send: the token's own send, else the latest send
- *    confirmed at or before the visit.
+ * 1. Discover candidates without regard to timing: the matcher runs on the whole visit and on
+ *    every suffix that starts at a send time inside it, so evidence after a send is found even
+ *    when the visit began before it.
+ * 2. Build each candidate's options, each tied to ONE stored send that defines the boundary:
+ *    - token: the link's own send, confirmed at or before the click, or (no sent_at) planned
+ *      before it: an inferred send whose boundary is the click. A token that fails its own
+ *      send is not evidence and never borrows another send.
+ *    - recognized: a browser that opened exactly one prospect's link inherits the send that
+ *      link credited (inferred included). Identity evidence, like the token.
+ *    - scan / org / town (weak tiers): the latest confirmed send with such evidence at or after
+ *      its sent_at. Weak tiers never credit a send without sent_at.
+ * 3. Strict tier precedence (token > recognized > scan > org > town). The strongest tier with
+ *    a candidate decides; ranking and ambiguity use only that tier's signals. Weaker evidence
+ *    is kept as explanation.
+ * 4. Only events at or after the selected send's boundary count; earlier ones are context.
  */
 
 export type Tier = 'token' | 'recognized' | 'scan' | 'org' | 'town';
@@ -42,7 +47,7 @@ export type Credit = {
   tier: Tier | null;
   /** The one stored send this visit counts for. */
   send: Send | null;
-  /** Credited through its tracked link while the send has no sent_at. */
+  /** Credited through its tracked link (or that link's browser) while the send has no sent_at. */
   inferredSent: boolean;
   /** Events before this time are context only (before outreach). */
   cutoff: number | null;
@@ -66,109 +71,145 @@ function earliestConfirmed(p: Prospect): number | null {
   return t;
 }
 
-/** The send a token use credits: its own send confirmed at or before the use, else its planned send (inferred). */
-function tokenSend(p: Prospect, token: string, time: number): { send: Send; inferred: boolean } | null {
+type Boundary = { send: Send; inferred: boolean; boundary: number };
+
+/**
+ * The send a link use credits, judged against the link's OWN sends only: one confirmed at or
+ * before the use, else one without sent_at planned at or before it (inferred; boundary = the use).
+ */
+export function tokenSend(p: Prospect, token: string, time: number): Boundary | null {
   const own = p.sends.filter((s) => s.token === token);
-  let best: Send | null = null;
-  for (const s of own) if (s.sent && s.sent.getTime() <= time && (!best || s.sent > best.sent!)) best = s;
-  if (best) return { send: best, inferred: false };
+  let confirmed: Send | null = null;
+  for (const s of own) if (s.sent && s.sent.getTime() <= time && (!confirmed || s.sent > confirmed.sent!)) confirmed = s;
+  if (confirmed) return { send: confirmed, inferred: false, boundary: confirmed.sent!.getTime() };
   let planned: Send | null = null;
   for (const s of own) if (!s.sent && s.planned && s.planned.getTime() <= time && (!planned || s.planned > planned.planned!)) planned = s;
-  return planned ? { send: planned, inferred: true } : null;
+  return planned ? { send: planned, inferred: true, boundary: time } : null;
 }
 
-/** The latest send of the prospect confirmed at or before `time`. */
-function latestConfirmed(p: Prospect, time: number): Send | null {
-  let best: Send | null = null;
-  for (const s of p.sends) if (s.sent && s.sent.getTime() <= time && (!best || s.sent > best.sent!)) best = s;
-  return best;
-}
-
-type Eligible = {
-  prospect: Prospect;
-  signals: Array<{ tier: Tier; confidence: number; reason: string; token?: string; time?: number }>;
-  cutoff: number;
-  /** Set when the only path to credit is a token on a send without sent_at. */
-  inferred: { send: Send; time: number } | null;
-};
+type TierEntry = { confidence: number; reason: string };
+type Option = Boundary & { tier: Tier; entries: TierEntry[] };
 
 export class Resolver {
+  /** Every send time (sent and planned), sorted: where a visit's suffixes may start. */
+  private readonly boundaries: number[];
+
   constructor(
     private readonly book: Book,
     private readonly recognition: Recognition = new Map(),
-  ) {}
+  ) {
+    const times = new Set<number>();
+    for (const p of book.prospects) {
+      for (const s of p.sends) {
+        if (s.sent) times.add(s.sent.getTime());
+        if (s.planned) times.add(s.planned.getTime());
+      }
+    }
+    this.boundaries = [...times].sort((a, b) => a - b);
+  }
 
   resolve(events: readonly TimedEvent[], visitor?: { vid: string; cookieless: boolean } | null): Credit {
-    if (!events.length) return none();
-    const base = this.book.matchSignals(events);
-    const byPid = new Map<string, { prospect: Prospect; signals: Signal[] }>();
-    for (const s of base) {
-      const x = byPid.get(s.prospect.pid) ?? { prospect: s.prospect, signals: [] };
-      x.signals.push(s);
-      byPid.set(s.prospect.pid, x);
+    const n = events.length;
+    if (!n) return none();
+    const first = events[0]!._t;
+    const last = events[n - 1]!._t;
+    const indexAt = (t: number) => {
+      let lo = 0;
+      let hi = n;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (events[mid]!._t < t) lo = mid + 1;
+        else hi = mid;
+      }
+      return lo;
+    };
+    const memo = new Map<number, Signal[]>();
+    const suffix = (i: number): Signal[] => {
+      let s = memo.get(i);
+      if (!s) memo.set(i, (s = i >= n ? [] : this.book.matchSignals(i === 0 ? events : events.slice(i))));
+      return s;
+    };
+
+    // 1. Discovery: the whole visit and every suffix starting at a send time inside it.
+    const starts = new Set([0]);
+    for (let k = this.lowerBound(first); k < this.boundaries.length && this.boundaries[k]! <= last; k++) {
+      if (this.boundaries[k]! > first) starts.add(indexAt(this.boundaries[k]!));
     }
-    // A remembered browser that opened exactly one prospect's link (several: abstain).
+    const found = new Map<string, { prospect: Prospect; raw: Map<string, number> }>();
+    for (const i of starts) {
+      for (const s of suffix(i)) {
+        const f = found.get(s.prospect.pid) ?? { prospect: s.prospect, raw: new Map<string, number>() };
+        if (s.tier !== 'token') f.raw.set(s.reason, Math.max(f.raw.get(s.reason) ?? 0, s.confidence));
+        found.set(s.prospect.pid, f);
+      }
+    }
     const known = visitor && !visitor.cookieless ? this.recognition.get(visitor.vid) : undefined;
     const recognized = known && known.size === 1 ? [...known.values()][0]! : null;
-    if (recognized && !byPid.has(recognized.prospect.pid)) byPid.set(recognized.prospect.pid, { prospect: recognized.prospect, signals: [] });
+    if (recognized && !found.has(recognized.prospect.pid)) found.set(recognized.prospect.pid, { prospect: recognized.prospect, raw: new Map() });
 
-    const eligible: Eligible[] = [];
+    // 2. Options per candidate, each tied to one send.
+    const options = new Map<string, { prospect: Prospect; opts: Option[] }>();
     const unconfirmed: Candidate[] = [];
     const beforeSend: Candidate[] = [];
-    for (const { prospect: p, signals } of byPid.values()) {
-      const cut = earliestConfirmed(p);
-      const out: Eligible = { prospect: p, signals: [], cutoff: cut ?? Infinity, inferred: null };
-      if (cut !== null) {
-        const slice = events[0]!._t >= cut ? events : events.filter((e) => e._t >= cut);
-        const sliceSignals = slice === events ? signals : slice.length ? this.book.matchSignals(slice).filter((s) => s.prospect === p) : [];
-        out.signals.push(...sliceSignals.map((s) => ({ tier: s.tier, confidence: s.confidence, reason: s.reason, token: s.token, time: s.time })));
+    for (const { prospect: p, raw } of found.values()) {
+      const opts: Option[] = [];
+      for (const s of suffix(0)) {
+        if (s.prospect !== p || s.tier !== 'token' || !s.token || s.time === undefined) continue;
+        const b = tokenSend(p, s.token, s.time);
+        if (b) opts.push({ ...b, tier: 'token', entries: [{ confidence: s.confidence, reason: s.reason }] });
       }
-      // A token on a send without sent_at, used after its planned time: inferred send.
-      for (const s of signals) {
-        if (s.tier !== 'token' || !s.token || s.time === undefined) continue;
-        const ts = tokenSend(p, s.token, s.time);
-        if (!ts) continue;
-        if (ts.inferred && !out.signals.some((x) => x.token === s.token)) {
-          out.signals.push({ tier: 'token', confidence: s.confidence, reason: s.reason, token: s.token, time: s.time });
-          out.inferred ??= { send: ts.send, time: s.time };
-          out.cutoff = Math.min(out.cutoff, ts.send.planned!.getTime());
-        }
-      }
-      if (recognized && recognized.prospect === p) {
-        const after = events.find((e) => e._t > recognized.at);
-        const ts = after ? tokenSend(p, recognized.token, recognized.at) : null;
-        if (after && ts) {
-          out.signals.push({
-            tier: 'recognized', confidence: RECOGNIZED_CONFIDENCE,
-            reason: `same browser that opened their link (token ${recognized.token}) on ${new Date(recognized.at).toISOString().slice(0, 10)}; the site remembers browsers that arrive through a link`,
-            token: recognized.token, time: recognized.at,
+      if (recognized?.prospect === p && last > recognized.at) {
+        const b = tokenSend(p, recognized.token, recognized.at);
+        if (b) {
+          opts.push({
+            ...b, boundary: Math.max(b.boundary, recognized.at), tier: 'recognized',
+            entries: [{
+              confidence: RECOGNIZED_CONFIDENCE,
+              reason: `same browser that opened their link (token ${recognized.token}) on ${new Date(recognized.at).toISOString().slice(0, 10)}; the site remembers browsers that arrive through a link`,
+            }],
           });
-          out.cutoff = Math.min(out.cutoff, recognized.at);
-          if (ts.inferred) out.inferred ??= { send: ts.send, time: recognized.at };
         }
       }
-      if (out.signals.length) {
-        eligible.push(out);
+      const confirmed = p.sends.filter((s) => s.sent && s.sent.getTime() <= last).sort((a, b) => b.sent!.getTime() - a.sent!.getTime());
+      for (const send of confirmed) {
+        const weak = suffix(indexAt(send.sent!.getTime())).filter((s) => s.prospect === p && s.tier !== 'token');
+        if (!weak.length) continue;
+        for (const tier of ['scan', 'org', 'town'] as const) {
+          const entries = weak.filter((s) => s.tier === tier).map((s) => ({ confidence: s.confidence, reason: s.reason }));
+          if (entries.length) opts.push({ send, inferred: false, boundary: send.sent!.getTime(), tier, entries });
+        }
+        break;
+      }
+      if (opts.length) {
+        options.set(p.pid, { prospect: p, opts });
         continue;
       }
-      if (!signals.length) continue;
-      const raw = combine(signals.map((s) => s.confidence));
-      const reasons = signals.map((s) => s.reason);
-      if (cut === null) unconfirmed.push({ prospect: p, confidence: Math.min(raw, UNCONFIRMED_CAP), reasons });
-      else beforeSend.push({ prospect: p, confidence: raw, reasons });
+      if (!raw.size) continue;
+      const cand = { prospect: p, confidence: combine([...raw.values()]), reasons: [...raw.keys()] };
+      if (earliestConfirmed(p) === null) unconfirmed.push({ ...cand, confidence: Math.min(cand.confidence, UNCONFIRMED_CAP) });
+      else beforeSend.push(cand);
     }
 
+    // 3. Strict tiers: rank and judge ambiguity on the winning tier's signals only.
     for (const tier of TIER_ORDER) {
-      const inTier = eligible.filter((c) => c.signals.some((s) => s.tier === tier));
-      if (!inTier.length) continue;
-      const ranked = inTier
-        .map((c) => ({ c, confidence: combine(c.signals.map((s) => s.confidence)) }))
-        .sort((a, b) => b.confidence - a.confidence || a.c.prospect.pid.localeCompare(b.c.prospect.pid));
+      const ranked: Array<{ prospect: Prospect; option: Option; confidence: number }> = [];
+      for (const { prospect, opts } of options.values()) {
+        const inTier = opts.filter((o) => o.tier === tier);
+        if (!inTier.length) continue;
+        // Several links of one prospect in one visit: the strongest, then the latest send.
+        const strength = (o: Option) => combine(o.entries.map((e) => e.confidence));
+        const best = inTier.sort((a, b) => strength(b) - strength(a) || b.boundary - a.boundary)[0]!;
+        ranked.push({ prospect, option: best, confidence: strength(best) });
+      }
+      if (!ranked.length) continue;
+      ranked.sort((a, b) => b.confidence - a.confidence || a.prospect.pid.localeCompare(b.prospect.pid));
       const top = ranked[0]!;
       const rivals = ranked.slice(1).filter((r) => r.confidence >= Math.max(top.confidence - AMBIGUOUS_MARGIN, AMBIGUOUS_MIN));
-      const candidates = [top, ...rivals].map((r) => ({ prospect: r.c.prospect, confidence: r.confidence, reasons: r.c.signals.map((s) => s.reason) }));
-      if (top.confidence >= ATTRIBUTE_MIN && !rivals.length) return this.credit(top.c, top.confidence, tier, events);
-      if (top.confidence >= AMBIGUOUS_MIN && rivals.length) return { ...none(), status: 'ambiguous', confidence: top.confidence, tier, candidates };
+      if (top.confidence >= ATTRIBUTE_MIN && !rivals.length) return this.credit(top.prospect, top.option, options.get(top.prospect.pid)!.opts, top.confidence);
+      if (top.confidence >= AMBIGUOUS_MIN && rivals.length) {
+        const candidates = [top, ...rivals].map((r) => ({ prospect: r.prospect, confidence: r.confidence, reasons: r.option.entries.map((e) => e.reason) }));
+        return { ...none(), status: 'ambiguous', confidence: top.confidence, tier, candidates };
+      }
       break;
     }
     const pending = unconfirmed.filter((c) => c.confidence >= UNCONFIRMED_LISTING_MIN).sort((a, b) => b.confidence - a.confidence)[0];
@@ -180,22 +221,24 @@ export class Resolver {
     return none();
   }
 
-  private credit(c: Eligible, confidence: number, tier: Tier, events: readonly TimedEvent[]): Credit {
-    const p = c.prospect;
-    const token = c.signals.find((s) => (s.tier === 'token' || s.tier === 'recognized') && s.token);
-    let send: Send | null = null;
-    let inferred = false;
-    if (token?.token && token.time !== undefined) {
-      const ts = tokenSend(p, token.token, token.time);
-      if (ts) [send, inferred] = [ts.send, ts.inferred];
+  private lowerBound(t: number): number {
+    let lo = 0;
+    let hi = this.boundaries.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (this.boundaries[mid]! < t) lo = mid + 1;
+      else hi = mid;
     }
-    if (!send) {
-      const first = events.find((e) => e._t >= c.cutoff)?._t ?? events[0]!._t;
-      send = latestConfirmed(p, first);
-    }
+    return lo;
+  }
+
+  private credit(p: Prospect, option: Option, all: Option[], confidence: number): Credit {
+    // Weaker evidence for the same prospect is kept as explanation, after the deciding tier's.
+    const reasons = [...option.entries.map((e) => e.reason)];
+    for (const o of all) for (const e of o.entries) if (!reasons.includes(e.reason)) reasons.push(e.reason);
     return {
-      status: 'matched', prospect: p, confidence, reasons: c.signals.map((s) => s.reason), tier, send, inferredSent: inferred,
-      cutoff: Number.isFinite(c.cutoff) ? c.cutoff : null, linkOpened: c.signals.some((s) => s.tier === 'token'), candidates: [],
+      status: 'matched', prospect: p, confidence, reasons, tier: option.tier, send: option.send, inferredSent: option.inferred,
+      cutoff: option.boundary, linkOpened: all.some((o) => o.tier === 'token'), candidates: [],
     };
   }
 }

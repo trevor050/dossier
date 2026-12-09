@@ -2,7 +2,7 @@
 
 ## 0.4.0 (unreleased)
 
-Run `npx dossier migrate` after upgrading (adds migrations 5 and 6). A 0.3 install keeps working with no configuration change: its data becomes the `default` site, `DOSSIER_ALLOWED_HOSTS` stays that site's host list, and token sign-in stays the default.
+Run `npx dossier migrate` after upgrading (adds migrations 5 through 8). A 0.3 install keeps working with no configuration change: its data becomes the `default` site, `DOSSIER_ALLOWED_HOSTS` stays that site's host list, and token sign-in stays the default.
 
 ### Sites
 
@@ -26,7 +26,7 @@ Run `npx dossier migrate` after upgrading (adds migrations 5 and 6). A 0.3 insta
 
 ### Outreach attribution
 
-- **Campaigns and sends** (migration 6): `campaigns` (name, arm, sender, segment) and `sends` (person, campaign, arm, sender mailbox, planned and actual send time, bounced, replied, Door 1, Door 2, call booked, opted out, excluded, stage, notes, towns, domains), per site. Each person's tracked link is a Dossier link whose code is the outreach token.
+- **Campaigns and sends** (migration 8): `campaigns` (name, arm, sender, segment) and `sends` (person, campaign, arm, sender mailbox, planned and actual send time, bounced, replied, Door 1, Door 2, call booked, opted out, excluded, stage, notes, towns, domains), per site. Each person's tracked link is a Dossier link whose code is the outreach token.
 - `dossier outreach import <csv...> --site <id> [--campaign] [--page] [--assume-sent] [--out links.csv]` and `dossier outreach list`. Imports are idempotent (keyed by file, email, campaign and arm) and read flexible column names, `towns`, domains, stages and outcome columns. A row without a send time is planned, never counted.
 - The prospect matcher (`src/outreach`) now runs on stored data: an adapter turns sessions, browser events and server events (including scanner lookups) into its events, with bots and team networks left out. Attribution on stored events matches the matcher run directly on the same events (tested). Campaign pages, own domains and the home region are site settings (`campaign_pages`, `own_domains`, `home_region`) instead of built-in values.
 - Attribution rules on top of the matcher: nothing before a send credits (shown as "before outreach" context); a tracked link used after the planned time is an inferred send, kept out of denominators until `sent_at` is filled in; strict tier precedence (link > recognized browser > own-domain scan > network > town); each visit credits exactly one stored send; one token per contact.
