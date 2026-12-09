@@ -403,6 +403,25 @@ describe('click labels', () => {
     expect(label('j')).toBeUndefined();
   });
 
+  it('never reads editable text: editable descendants, plaintext-only, inherited editing (review P1 #1)', async () => {
+    const { clickLabel } = await import('../src/client/labels.js');
+    document.body.innerHTML = `
+      <div role="button" id="a"><span contenteditable="true">private typed text</span><span id="a-icon">Save</span></div>
+      <div role="button" contenteditable="plaintext-only" id="b">second private typed text</div>
+      <div contenteditable="true"><button id="c">typed inside an editor</button></div>
+      <div role="button" aria-label="Save draft" id="d"><span contenteditable="">typed</span></div>
+      <div role="button" id="e"><span contenteditable="inherit">typed</span></div>
+      <div role="button" id="f"><span contenteditable="false">Fine</span></div>`;
+    const label = (id: string) => clickLabel(document.getElementById(id)!);
+    expect(label('a-icon')).toBeUndefined();
+    expect(label('a')).toBeUndefined();
+    expect(label('b')).toBeUndefined();
+    expect(label('c')).toBeUndefined();
+    expect(label('d')).toBeUndefined();
+    expect(label('e')).toBeUndefined();
+    expect(label('f')).toBe('Fine');
+  });
+
   it('sends the label with link and button clicks', async () => {
     handle = initDossier({ sections: false });
     document.body.innerHTML = '<a href="https://partner.example/grants">Grant guide</a><button>Book an assessment</button>';
