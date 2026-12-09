@@ -146,8 +146,8 @@ Lines are stored only when both are on; otherwise the collector discards the tex
 
 Anyone can post to a browser endpoint, so captured lines are treated as unverified:
 
-- They are stored with `source: "browser"`. Operator and bot lines keep their role but show as **"Team · via browser"**, distinct from lines your backend posts with the server key, which are verified.
-- A browser may only start or continue its own conversations: a thread that already belongs to another session or visitor, a thread your backend started for someone else, or a widget thread id equal to another session's id is refused with `409`. Lines sent before the visitor's session was stored can be continued from the same network.
+- They are stored with `source: "browser"`. Operator and bot lines keep their role but show as **"Team · via browser, unverified"**, distinct from lines your backend posts with the server key, which are verified.
+- A browser may only start or continue its own conversations. The first line claims the conversation for its session, atomically (two browsers racing for a new thread id cannot both get it); once that session is stored, the claim also covers the visitor's later sessions. A thread that belongs to another session or visitor, a thread your backend started that is not joined to this visitor, or a widget thread id equal to another session's id is refused with `409`.
 
 If your chat provider can call your backend (a webhook), post replies from there instead: they are verified and need no `chat_capture`.
 

@@ -44,7 +44,7 @@ afterAll(async () => {
 
 beforeEach(async () => {
   await db.exec(`TRUNCATE visitors, links, identity_edges, session_ips, dossier_salts, team_networks CASCADE`);
-  await db.exec(`DELETE FROM events; DELETE FROM sessions; DELETE FROM messages`);
+  await db.exec(`DELETE FROM events; DELETE FROM sessions; DELETE FROM messages; DELETE FROM message_threads`);
   clearSaltCache();
   clearTeamMemo();
 });
@@ -309,6 +309,14 @@ describe('server ingest (?kind=message)', () => {
     expect((await posted(form({ page: '/pricing', ts }))).messages[0]).toMatchObject({ session_id: 'old-net-1', joined_by: 'page' });
   });
 
+  it('never attaches a backfilled chat line to its thread\'s session when that session started after the line', async () => {
+    await visit('thread-later-1', ['/'], freshIp(), { startedSecondsAgo: 60 });
+    await posted({ kind: 'chat', thread: 'conv-late', body: 'joined', sid: 'thread-later-1', ts: ago(30) });
+    // A line from before the session existed (a backend backfilling history) does not inherit it.
+    expect((await posted({ kind: 'chat', thread: 'conv-late', body: 'earlier', ts: ago(600) })).messages[0]).toMatchObject({ session_id: null, joined_by: null });
+    expect((await posted({ kind: 'chat', thread: 'conv-late', body: 'later', ts: ago(10) })).messages[0]).toMatchObject({ session_id: 'thread-later-1', joined_by: 'thread' });
+  });
+
   it('never attaches to a named session that started after the message', async () => {
     await visit('later-session-1', ['/'], freshIp(), { startedSecondsAgo: 60 });
     expect((await posted(form({ sid: 'later-session-1', ts: ago(600) }))).messages[0]).toMatchObject({ session_id: null });
@@ -438,12 +446,41 @@ describe('chat capture (?kind=chat)', () => {
     expect((await chat({ vid: 'v-owner-a', sid: 'owner-a', thread: 'server-thread-1', text: 'hijack' }, ipA)).status).toBe(409);
   });
 
-  it('lets lines sent before the session was stored continue from the same network only', async () => {
+  it('binds a conversation started before the session was stored to that session, not to its network', async () => {
     const [ip, other] = [freshIp(), freshIp()];
+    // The first lines arrive before the visitor's session exists.
     expect((await chat({ vid: 'v-early-1', sid: 'early-session-1', thread: 'early-conv', text: 'first' }, ip)).status).toBe(204);
-    expect((await chat({ vid: 'v-early-1', sid: 'early-session-1', thread: 'early-conv', text: 'second' }, ip)).status).toBe(204);
-    expect((await chat({ vid: 'v-early-2', sid: 'early-session-2', thread: 'early-conv', text: 'other network' }, other)).status).toBe(409);
-    expect((await db.query(`SELECT 1 FROM messages`)).rows).toHaveLength(2);
+    expect((await db.query(`SELECT owner_sid, owner_vid, source FROM message_threads`)).rows).toEqual([
+      { owner_sid: 'early-session-1', owner_vid: null, source: 'browser' },
+    ]);
+    // Someone else on the same network cannot continue it; the claimed session can, from any network.
+    expect((await chat({ vid: 'v-early-2', sid: 'early-session-2', thread: 'early-conv', text: 'same network, other visitor' }, ip)).status).toBe(409);
+    await visit('early-session-1', ['/'], ip);
+    expect((await chat({ vid: 'v-early-1', sid: 'early-session-1', thread: 'early-conv', text: 'from my phone' }, other)).status).toBe(204);
+    // Once the session exists the claim carries the visitor, so the visitor's next session continues too.
+    expect((await db.query(`SELECT owner_sid, owner_vid FROM message_threads`)).rows).toEqual([{ owner_sid: 'early-session-1', owner_vid: 'v-early-session-1' }]);
+    await browser('https://shop.example', { vid: 'v-early-session-1', sid: 'early-session-1b', page: '/', events: [{ type: 'visit', ts: ago(5), seq: 0 }] }, other);
+    expect((await chat({ vid: 'v-early-session-1', sid: 'early-session-1b', thread: 'early-conv', text: 'next day' }, other)).status).toBe(204);
+    expect((await db.query(`SELECT body FROM messages ORDER BY seq`)).rows.map((r) => (r as { body: string }).body)).toEqual(['first', 'from my phone', 'next day']);
+  });
+
+  it('lets exactly one of two concurrent first writers claim a conversation', async () => {
+    for (let round = 0; round < 5; round++) {
+      const [ipA, ipB] = [freshIp(), freshIp()];
+      await visit(`racer-a-${round}`, ['/'], ipA);
+      await visit(`racer-b-${round}`, ['/'], ipB);
+      const thread = `race-thread-${round}`;
+      const statuses = await Promise.all([
+        chat({ vid: `v-racer-a-${round}`, sid: `racer-a-${round}`, thread, text: 'a' }, ipA),
+        chat({ vid: `v-racer-b-${round}`, sid: `racer-b-${round}`, thread, from: 'operator', text: 'b' }, ipB),
+      ]).then((r) => r.map((x) => x.status).sort());
+      expect(statuses).toEqual([204, 409]);
+      const { rows } = await db.query<{ n: number; sessions: number }>(
+        `SELECT COUNT(*)::int AS n, COUNT(DISTINCT session_id)::int AS sessions FROM messages WHERE thread = $1`,
+        [thread],
+      );
+      expect(rows[0]).toEqual({ n: 1, sessions: 1 });
+    }
   });
 
   it('uses the widget conversation id as the thread when given', async () => {
@@ -634,6 +671,24 @@ describe('inbox list', () => {
     expect(data.items[0]!.key).toBe(`m:${last}`);
   });
 
+  it('pages items with the same timestamp exactly, across a seq digit boundary', async () => {
+    // seq values 95..106: text ordering would put 100..106 before 95..99.
+    await db.exec(`ALTER TABLE messages ALTER COLUMN seq RESTART WITH 95`);
+    const ts = ago(60);
+    await posted({ messages: Array.from({ length: 12 }, (_, i) => form({ subject: `Same ${i}`, ts })) });
+    const seen: string[] = [];
+    let cursor: string | null = null;
+    let pages = 0;
+    do {
+      const page: InboxList = await api<InboxList>('inbox', { limit: '3', ...(cursor ? { cursor } : {}) });
+      seen.push(...page.items.map((i) => i.subject!));
+      cursor = page.next;
+      pages++;
+    } while (cursor && pages < 10);
+    expect(pages).toBe(4);
+    expect(seen).toEqual(Array.from({ length: 12 }, (_, i) => `Same ${11 - i}`));
+  });
+
   it('pages, searches and deep-links across more than 10,000 messages (no scan cap)', async () => {
     await db.exec(`
       INSERT INTO messages (id, site_id, kind, subject, body, created_at)
@@ -780,6 +835,8 @@ describe('retention and deletion', () => {
       { subject: 'keep', thread: null },
       { subject: null, thread: 'conv-other' },
     ]);
+    // The deleted conversation's owner record went with it.
+    expect((await db.query(`SELECT thread FROM message_threads ORDER BY thread`)).rows).toEqual([{ thread: 'conv-other' }]);
   });
 
   it('deleting a visitor removes their whole conversations, including lines not joined to them', async () => {

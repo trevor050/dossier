@@ -445,8 +445,9 @@ export async function storeMessage(db: Db, site: Site, m: MessageInput, opts: St
     );
     if (rows.length) newThread = false;
     if (!session && rows[0]?.session_id) {
-      session = await sessionInfo(db, site.id, rows[0].session_id);
-      if (session) joined = 'thread';
+      const earlier = await sessionInfo(db, site.id, rows[0].session_id);
+      // Same rule as a named sid: never a session that started after this line.
+      if (earlier && m.ts.getTime() >= new Date(earlier.started_at).getTime() - SID_SKEW_MS) [session, joined] = [earlier, 'thread'];
     }
   }
   if (!session && !networkUnknown) {
@@ -457,6 +458,13 @@ export async function storeMessage(db: Db, site: Site, m: MessageInput, opts: St
       session = await sessionInfo(db, site.id, match.sid);
       joined = match.rule;
     }
+  }
+
+  // A chat thread's owner record: a backend line claims it (browser lines claimed it before calling
+  // here), and a join fills in a claim that had no session or visitor yet.
+  if (m.kind === 'chat' && m.thread) {
+    if ((opts.source ?? 'server') === 'server') await claimThread(db, site.id, m.thread, { sid: session?.sid ?? null, vid: session?.vid ?? null, source: 'server' });
+    if (session) await upgradeThreadOwner(db, site.id, m.thread, session.sid, session.vid);
   }
 
   // Without an IP, the joined session's network stands in for the message's.
@@ -542,14 +550,42 @@ export function headerPlace(req: Request): { city: string | null; region: string
   };
 }
 
-/** Who a chat thread belongs to: the sessions and visitors its lines joined, and their networks. */
-async function threadOwner(db: Db, siteId: string, thread: string) {
-  const { rows } = await db.query<{ session_id: string | null; visitor_id: string | null; net_hash: string | null; source: string }>(
-    `SELECT session_id, visitor_id, net_hash, source FROM messages WHERE site_id = $1 AND kind = 'chat' AND thread = $2`,
+type ThreadOwner = { owner_sid: string | null; owner_vid: string | null; source: 'server' | 'browser' };
+
+/**
+ * Claim `thread` for an owner, atomically: the first writer's row wins (concurrent first lines
+ * cannot both claim it). Returns the owner row and whether this call created it. An existing claim
+ * without a visitor is upgraded once its session is known.
+ */
+export async function claimThread(
+  db: Db,
+  siteId: string,
+  thread: string,
+  claim: { sid: string | null; vid: string | null; source: 'server' | 'browser' },
+): Promise<{ owner: ThreadOwner; created: boolean }> {
+  const { rows } = await db.query<ThreadOwner>(
+    `INSERT INTO message_threads (site_id, thread, owner_sid, owner_vid, source) VALUES ($1, $2, $3, $4, $5)
+     ON CONFLICT (site_id, thread) DO NOTHING
+     RETURNING owner_sid, owner_vid, source`,
+    [siteId, thread, claim.sid, claim.vid, claim.source],
+  );
+  if (rows[0]) return { owner: rows[0], created: true };
+  const { rows: existing } = await db.query<ThreadOwner>(
+    `SELECT owner_sid, owner_vid, source FROM message_threads WHERE site_id = $1 AND thread = $2`,
     [siteId, thread],
   );
-  const set = (k: 'session_id' | 'visitor_id' | 'net_hash') => new Set(rows.map((r) => r[k]).filter((v): v is string => !!v));
-  return { exists: rows.length > 0, sids: set('session_id'), vids: set('visitor_id'), nets: set('net_hash'), browserOnly: rows.every((r) => r.source === 'browser') };
+  return { owner: existing[0] ?? { owner_sid: null, owner_vid: null, source: claim.source }, created: false };
+}
+
+/** Fill in an owner's missing session or visitor (the session appeared, or a backend line joined one). */
+async function upgradeThreadOwner(db: Db, siteId: string, thread: string, sid: string | null, vid: string | null): Promise<void> {
+  if (!sid && !vid) return;
+  await db.query(
+    `UPDATE message_threads SET owner_sid = COALESCE(owner_sid, $3), owner_vid = COALESCE(owner_vid, $4)
+      WHERE site_id = $1 AND thread = $2 AND (owner_sid IS NULL OR owner_vid IS NULL)
+        AND (owner_sid IS NULL OR owner_sid = $3)`,
+    [siteId, thread, sid, vid],
+  );
 }
 
 /**
@@ -558,8 +594,9 @@ async function threadOwner(db: Db, siteId: string, thread: string) {
  *
  * Lines from a browser are unverified: anyone can post them, so they are stored with
  * `source: 'browser'` (operator and bot lines are shown as captured in the browser), and a browser
- * may only start or add to its own conversations. A thread that already belongs to another session
- * or visitor, or a widget thread id equal to another session's id, is refused (returns null).
+ * may only start or add to its own conversations, checked against the thread's owner record
+ * (`message_threads`): its claimed session, or its visitor once that session exists. A thread owned
+ * by someone else, or a widget thread id equal to another session's id, is refused (returns null).
  */
 export async function storeChatCapture(
   db: Db,
@@ -576,16 +613,13 @@ export async function storeChatCapture(
     const { rows } = await db.query(`SELECT 1 FROM sessions WHERE site_id = $1 AND sid = $2`, [site.id, thread]);
     if (rows.length) return null;
   }
-  const owner = await threadOwner(db, site.id, thread);
-  if (owner.exists) {
-    const own = await sessionInfo(db, site.id, sid);
-    const hash = await networkHashOn(db, ip, chat.ts);
-    const mine =
-      thread === sid ||
-      (own != null && (owner.sids.has(own.sid) || owner.vids.has(own.vid))) ||
-      // Lines sent before the session was stored carry no session yet: the same network may continue them.
-      (!owner.sids.size && !owner.vids.size && owner.browserOnly && hash != null && owner.nets.has(hash));
+  const own = await sessionInfo(db, site.id, sid);
+  const { owner, created } = await claimThread(db, site.id, thread, { sid, vid: own?.vid ?? null, source: 'browser' });
+  if (!created) {
+    const mine = thread === sid || owner.owner_sid === sid || (own != null && owner.owner_vid != null && owner.owner_vid === own.vid);
     if (!mine) return null;
+    // The claim was made before the session was stored: bind it to the visitor now.
+    if (owner.owner_sid === sid && !owner.owner_vid && own) await upgradeThreadOwner(db, site.id, thread, sid, own.vid);
   }
   const fields = chat.fields ? messageFields(chat.fields) : null;
   const contact = contactFromFields(fields);

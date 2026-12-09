@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { InboxDetail, InboxItem, InboxList } from '../../src/server/admin/inbox.js';
 import type { InboxMessage } from '../../src/server/messages.js';
-import { ApiError, duration, plural, post, useApi } from '../lib.js';
+import { ApiError, api, duration, plural, post, useApi } from '../lib.js';
 import { registerView, type ViewContext } from '../registry.js';
 import { go, link } from '../state.js';
 
@@ -200,7 +200,7 @@ export function InboxDetailPanel({
                           title="Captured in the visitor's browser by chat capture, not sent by your server: it cannot be verified as your team's"
                         >
                           {' '}
-                          · via browser
+                          · via browser, unverified
                         </span>
                       )}{' '}
                       · <time dateTime={m.created_at}>{times.time(m.created_at)}</time>
@@ -361,22 +361,35 @@ function SearchBox({ value }: { value: string }) {
   );
 }
 
-function InboxView({ ctx }: { ctx: ViewContext }) {
+/**
+ * The first page followed by every older page loaded so far. Pages are kept as a union (by key,
+ * newest first), so when the first page refreshes and shifts, nothing between it and the older
+ * pages goes missing.
+ */
+export function mergePages(first: InboxItem[], older: InboxItem[]): InboxItem[] {
+  const shown = new Set(first.map((i) => i.key));
+  const rest = older.filter((i) => !shown.has(i.key)).sort((a, b) => b.at.localeCompare(a.at));
+  return [...first, ...rest];
+}
+
+export function InboxView({ ctx }: { ctx: ViewContext }) {
   const h = ctx.hash;
   const f: Filters = { q: h.iq ?? '', kind: h.ik ?? '', delivery: h.idl ?? '', topic: h.it ?? '', team: h.tt === '1' || ctx.staff };
-  // Pages grow by 60 (keyset paging in SQL; the server caps a page at 1000).
-  const [limit, setLimit] = useState(60);
   const focus = openKey(h);
-  const { data, error, loading, reload } = useApi<InboxList>('inbox', {
+  const params = {
     q: f.q || undefined,
     kind: f.kind || undefined,
     delivery: f.delivery || undefined,
     topic: h.it,
     staff: f.team,
     focus: focus ?? undefined,
-    limit,
-    refresh: ctx.query.refresh,
-  });
+  };
+  const { data, error, loading, reload } = useApi<InboxList>('inbox', { ...params, refresh: ctx.query.refresh });
+  // Older pages, fetched with the `next` cursor. Dropped when the filters change.
+  const filterKey = JSON.stringify([f.q, f.kind, f.delivery, h.it ?? null, f.team]);
+  const [older, setOlder] = useState<{ key: string; items: InboxItem[]; next: string | null } | null>(null);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const extra = older?.key === filterKey ? older : null;
   const times = useTimes(ctx.site.timezone);
   const scrolled = useRef<string | null>(null);
   // A deep link scrolls its entry into view once it is on the page.
@@ -394,6 +407,21 @@ function InboxView({ ctx }: { ctx: ViewContext }) {
   if (!data) return loading ? <p class="muted">Loading…</p> : null;
   const open = data.focus ?? focus;
   const s = data.stats;
+  const items = extra ? mergePages(data.items, extra.items) : data.items;
+  const next = extra ? extra.next : data.next;
+  const loadMore = async () => {
+    if (!next) return;
+    setLoadingMore(true);
+    try {
+      const page = await api<InboxList>('inbox', { ...params, cursor: next });
+      // Keep what is on screen now, so a later refresh of the first page cannot open a gap.
+      const kept = new Map<string, InboxItem>();
+      for (const i of [...(extra?.items ?? []), ...data.items, ...page.items]) kept.set(i.key, i);
+      setOlder({ key: filterKey, items: [...kept.values()], next: page.next });
+    } finally {
+      setLoadingMore(false);
+    }
+  };
   const set = (patch: Record<string, string | null>) => link({ ...patch, id: null, cid: null }, true);
 
   return (
@@ -453,23 +481,27 @@ function InboxView({ ctx }: { ctx: ViewContext }) {
           No messages yet. Post form submissions from your site's backend with its server key (<code>?kind=message</code>), and turn on{' '}
           <code>chat_capture</code> to keep chat transcripts. See docs/inbox.md.
         </p>
-      ) : !data.items.length ? (
+      ) : !items.length ? (
         <p class="empty">No messages match these filters.</p>
       ) : (
         <div class="ib-list">
-          {data.items.map((item) => (
+          {items.map((item) => (
             <InboxRow
               item={item}
               open={item.key === open}
               times={times}
-              detail={item.key === open ? <OpenDetail itemKey={item.key} times={times} onDeleted={() => (go({ id: null, cid: null }, { keep: true }), reload())} /> : null}
+              detail={
+                item.key === open ? (
+                  <OpenDetail itemKey={item.key} times={times} onDeleted={() => (setOlder(null), go({ id: null, cid: null }, { keep: true }), reload())} />
+                ) : null
+              }
             />
           ))}
         </div>
       )}
-      {data.next && limit < 1000 && (
-        <button type="button" class="more" onClick={() => setLimit((l) => Math.min(l + 60, 1000))}>
-          Show more ({(data.matching - limit).toLocaleString()} older)
+      {next && (
+        <button type="button" class="more" onClick={loadMore} disabled={loadingMore}>
+          {loadingMore ? 'Loading…' : `Show more (${Math.max(0, data.matching - items.length).toLocaleString()} older)`}
         </button>
       )}
     </section>
