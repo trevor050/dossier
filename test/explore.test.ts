@@ -256,3 +256,62 @@ describe('actions use one eligible set (review P1 #2)', () => {
     expect(all.types.find((t) => t.type === 'scan_lookup')).toMatchObject({ count: 5, unattached: 0 });
   });
 });
+
+describe('actions: review re-check', () => {
+  const siteFor = async (id: string) => {
+    await createSite(db, { id, hosts: [`${id}.example`] });
+    const s = (await getSite(db, id))!;
+    return { ...opts(), siteId: id, site: s, config: siteConfig(getConfig(), s) };
+  };
+
+  it('counts every no-session action exactly; only the list is a preview (P2 re-check #2)', async () => {
+    const o = await siteFor('many');
+    await writeVisit(db, 'many', { sid: 'many-visit', vid: 'many-v', start: ago(30), pages: [{ path: '/', at: 0, active: 20 }] });
+    await db.query(
+      `INSERT INTO events (sid, vid, ts, type, data, site_id, source, net_org)
+       SELECT NULL, NULL, $1::timestamptz + (g || ' milliseconds')::interval, 'scan_lookup', '{"grade":"B"}'::jsonb, 'many', 'server', 'Example Broadband'
+         FROM generate_series(1, 20001) g`,
+      [ago(20).toISOString()],
+    );
+    const r = await explore.actions(db, o);
+    expect(r.types.find((t) => t.type === 'scan_lookup')).toMatchObject({ count: 20001, unattached: 20001 });
+    expect(r.detail).toMatchObject({ count: 20001, unattached: 20001, sampled: true });
+    expect(r.detail!.by_org).toEqual([expect.objectContaining({ org: 'Example Broadband', count: 20001 })]);
+    const b = await explore.brief(db, o);
+    expect(b.lines.find((l) => l.id === 'action:scan_lookup')!.html).toContain('20001 scan lookups');
+    expect(b.lines.find((l) => l.id === 'action:scan_lookup')!.html).toContain('(20001 not tied to a visit)');
+  }, 60_000);
+
+  it('includes actions inside the range from a visit that started before it (P2 re-check #3)', async () => {
+    const o = await siteFor('overnight');
+    await writeVisit(db, 'overnight', {
+      sid: 'overnight-visit',
+      vid: 'overnight-v',
+      start: ago(5),
+      pages: [{ path: '/', at: 0, active: 30 }],
+      events: [{ at: 240, type: 'scan_lookup', data: { grade: 'C' } }],
+    });
+    // The visit starts at 23:59 yesterday (UTC, the site's zone) and scans at 00:01 today.
+    await db.query(`UPDATE sessions SET started_at = date_trunc('day', NOW() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' - interval '1 minute' WHERE sid = 'overnight-visit'`);
+    await db.query(`UPDATE events SET ts = date_trunc('day', NOW() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' + interval '1 minute' WHERE sid = 'overnight-visit' AND type = 'scan_lookup'`);
+    const today = await explore.actions(db, { ...o, range: 'today', now: new Date() });
+    expect(today.types.find((t) => t.type === 'scan_lookup')).toMatchObject({ count: 1, visits: 1, unattached: 0 });
+    expect(today.detail).toMatchObject({ type: 'scan_lookup', count: 1, attached: 1 });
+  });
+
+  it('ranks action types after eligibility: team-only types do not crowd out a visitor action (P2 re-check #5)', async () => {
+    const o = await siteFor('crowd');
+    await writeVisit(db, 'crowd', { sid: 'crowd-human', vid: 'crowd-v', start: ago(30), pages: [{ path: '/', at: 0, active: 20 }], events: [{ at: 5, type: 'valid_action' }] });
+    await writeVisit(db, 'crowd', { sid: 'crowd-team', vid: 'crowd-t', start: ago(31), staff: true, pages: [{ path: '/', at: 0, active: 20 }] });
+    await db.query(
+      `INSERT INTO events (sid, vid, ts, type, data, site_id, staff, source)
+       SELECT 'crowd-team', 'crowd-t', $1::timestamptz, 'team_type_' || t, '{}'::jsonb, 'crowd', true, 'browser'
+         FROM generate_series(1, 200) t, generate_series(1, 2) n`,
+      [ago(29).toISOString()],
+    );
+    const r = await explore.actions(db, o);
+    expect(r.types.map((t) => t.type)).toEqual(['valid_action']);
+    const b = await explore.brief(db, o);
+    expect(b.lines.some((l) => l.id === 'action:valid_action')).toBe(true);
+  });
+});
