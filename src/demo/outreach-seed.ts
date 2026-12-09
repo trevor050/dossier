@@ -157,6 +157,9 @@ export async function seedDemoOutreach(db: Db, now = Date.now()): Promise<void> 
       sessions.push({ hoursAgo: Math.max(0.1, recent - 20 - rand() * 30), city: s.town, region: 'NJ', org: 'AS7922 Comcast Cable Communications, LLC', link: linkOf.get(s.key)!, pages: [page, '/contacted'], active: 40 });
     }
   }
+  // A planned send (no sent time yet) whose link was used: credited as an inferred send.
+  const inferred = sends.find((s) => !s.sent && s.campaign === 'dec-k12')!;
+  sessions.push({ hoursAgo: 4, link: linkOf.get(inferred.key)!, city: inferred.town, region: 'NJ', org: 'AS7922 Comcast Cable Communications, LLC', pages: [inferred.page ?? '/', '/pricing'], active: 150 });
   // Token-less visits matched by organization network: a town's own network on the offer page.
   for (const key of ['dec-towns:2', 'dec-towns:8', 'dec-k12:4', 'dec-k12:14', 'dec-towns:16']) {
     const s = send(key);

@@ -62,6 +62,7 @@ npx dossier outreach list --site acme
 
 - Each person gets a tracked link: a Dossier link whose code is their outreach token, for example `https://acme.example/?o=k3m9x2a`. `--out` writes one link per row (email, name, org, campaign, token, link). The file contains personal data: keep it private.
 - **Re-running is safe.** A send is keyed by (file name, email, campaign, arm). Changed cells update the send, empty cells keep what is stored, and outcome columns follow the file, so a corrected "bounced" clears. The same person in the same campaign keeps the same link across files.
+- One link per contact per campaign and arm; a token already owned by another contact is refused.
 - `--campaign` sets one campaign for every row; `--page` sets the landing path for new links.
 - Without `DATABASE_URL`, the command uses the admin API (`DOSSIER_PUBLIC_URL` and `DOSSIER_ADMIN_TOKEN`).
 
@@ -78,25 +79,28 @@ Two kinds of server events (`POST <collector>?kind=server`, see the self-hosting
 
 ## 5. How a visit is matched
 
-Every visit (a browser session plus the server events joined to it, or a group of server events from one network on one day) is scored against every prospect. Signals combine as `1 - prod(1 - c)`:
+Every visit (a browser session plus the server events joined to it, or a group of server events from one network on one day) is checked against every prospect. The evidence comes in tiers, strongest first. Signals for one prospect combine as `1 - prod(1 - c)`:
 
-| Signal | Confidence |
-| --- | --- |
-| Their tracked link was opened | 0.99 (a forward looks the same) |
-| A scan of their email, cc, website or noted domain (or a subdomain) after the send | 0.95 (0.6 before the send) |
-| The visitor's network organization is their organization | 0.85 |
-| The network belongs to a school or town body named for their town | 0.7 |
-| The network organization shares most of its name with theirs | 0.6 |
-| The visitor's city is their town within 14 days after the send: 0.35, +0.15 in the home region, +0.15 on campaign pages, +0.05 within 72 h, at most 0.7, divided by the square root of the number of prospects in that town | up to 0.7 |
-| A later visit from the browser that opened their link (sites that remember browsers, not cookieless ones) | 0.95 |
+| Tier | Signal | Confidence |
+| --- | --- | --- |
+| 1. Link | Their tracked link was opened | 0.99 (a forward looks the same) |
+| 2. Recognized browser | A later visit from the one browser that opened their link (sites that remember browsers, not cookieless ones; a browser that opened several prospects' links is recognized as nobody) | 0.95 |
+| 3. Own domain | A scan of their email, cc, website or noted domain (or a subdomain) | 0.95 |
+| 4. Network | The visitor's network organization is their organization | 0.85 |
+| 4. Network | The network belongs to a school or town body named for their town | 0.7 |
+| 4. Network | The network organization shares most of its name with theirs | 0.6 |
+| 5. Town | The visitor's city is their town within 14 days after the send: 0.35, +0.15 in the home region, +0.15 on campaign pages, +0.05 within 72 h, at most 0.7, divided by the square root of the number of prospects in that town | up to 0.7 |
 
-A visit counts for a prospect only when:
+Rules:
 
-- the best candidate reaches **0.6**,
-- their send is **confirmed** (a sent time, or their link used after the planned time; unconfirmed candidates are capped at 0.5), and
-- no other confirmed candidate is within 0.2 of it. A tracked link always wins over inferred signals.
+- **Nothing before the send counts.** Only events at or after a prospect's confirmed send are evidence for them. Earlier events (a scan of their domain the day before, the start of a visit that spans the send) are shown on their timeline as "before outreach" and add to no count, conversion or score.
+- **The strongest tier decides.** The highest tier with a candidate picks the prospect; ambiguity is judged only among that tier's candidates. A scan of prospect A's domain from prospect B's network credits A.
+- A visit counts when the winner reaches **0.6** and no other candidate in its tier is within 0.2 of it. When two or more reach 0.4 within 0.2 of each other, the visit is **ambiguous** and counts for nobody.
+- **A tracked link proves delivery.** A link used after its send's planned time credits that send even without `sent_at`, as an *inferred* send: marked "send inferred, not confirmed", counted under "Link used, not sent", and kept out of every denominator and rate until `sent_at` is filled in. Every other tier needs a confirmed `sent_at`; such visits are listed as "send not confirmed".
+- **One visit, one send.** A visit counts for the link's own send, else for the prospect's latest send confirmed at or before the visit. A person in two arms of one campaign gets one link per arm.
+- **One token, one contact.** An import that gives an existing token to a different contact is refused, naming the owner; a token that still ends up shared credits nobody.
 
-When two or more prospects reach 0.4 within 0.2 of each other, the visit is **ambiguous** and counts for nobody. Ambiguous visits and visits that point at an unconfirmed send are listed under "Visits not counted" with their candidates and evidence.
+Ambiguous visits and visits that point at an unconfirmed send are listed under "Visits not counted" with their candidates and evidence.
 
 Bots and team networks never reach the matcher. A tracked link opened from more than one network on one day, from two or more cities, or from outside the home region is flagged "maybe forwarded".
 
@@ -123,7 +127,7 @@ interface CrmSync {
 }
 ```
 
-`syncFromCrm` upserts what `pull` returns (keyed by source, email, campaign and arm, with the CRM's record id kept as `external_id`). Stages map to ground truth:
+`syncFromCrm` upserts what `pull` returns. A record is matched first on its CRM id (`external_id`, unique per source), so an email change updates the same send; records without an id are keyed by source, email, campaign and arm. Stages map to ground truth:
 
 | Stage | Sets |
 | --- | --- |
@@ -138,7 +142,7 @@ interface CrmSync {
 
 Outcomes from a CRM are **sticky**: a contact that moves from Door 2 to Call booked keeps Door 2. A record counts as sent only with its actual send time; a "Sent" stage without one is stored as planned and reported as a warning.
 
-`pushToCrm` sends inferred activity back per send, never into the CRM's ground-truth fields: visits, last visit, engaged seconds, lead score, hot (active in 24 hours), checked our email (opened the sender check page), scanned own domain, link opened, and the best match confidence. `GET ?api=send_analytics` returns the same rows.
+`pushToCrm` sends inferred activity back per send, never into the CRM's ground-truth fields: send status (`sent`, `inferred_sent` with `sent_at_inferred`, or `planned`), visits, last visit, engaged seconds, lead score, hot (active in 24 hours), checked our email (opened the sender check page), scanned own domain, link opened, and the best match confidence. `GET ?api=send_analytics` returns the same rows.
 
 ## 8. Performance
 

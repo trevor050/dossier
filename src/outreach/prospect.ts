@@ -2,6 +2,8 @@ import { createHash } from "node:crypto";
 import { domainOf, iso, orgCore, orgPlaces } from "./manifest.js";
 
 export interface Send {
+  /** Stored send id (Dossier). The reference loader leaves it unset. */
+  id?: number;
   manifest: string;
   order: string;
   arm: string;
