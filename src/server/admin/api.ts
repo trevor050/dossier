@@ -195,7 +195,7 @@ export async function bots(db: Db, days: number) {
 /** What gets attention across all human visitors. */
 export async function content(db: Db, days: number) {
   const sessions = await loadSessions(db, { days, includeBots: false });
-  const sections = new Map<string, { seconds: number; vids: Set<string> }>();
+  const sections = new Map<string, { seconds: number; vids: Set<string>; label?: string }>();
   const pages = new Map<string, Set<string>>();
   const referrers = new Map<string, number>();
   for (const s of sessions) {
@@ -203,6 +203,7 @@ export async function content(db: Db, days: number) {
       const e = sections.get(d.key) ?? { seconds: 0, vids: new Set<string>() };
       e.seconds += d.seconds;
       e.vids.add(s.vid);
+      if (d.label) e.label = d.label;
       sections.set(d.key, e);
     }
     for (const p of new Set([s.page, ...s.pages].filter((x): x is string => !!x))) {
@@ -217,7 +218,7 @@ export async function content(db: Db, days: number) {
     days,
     sessions: sessions.length,
     sections: [...sections.entries()]
-      .map(([key, v]) => ({ key, seconds: v.seconds, visitors: v.vids.size }))
+      .map(([key, v]) => ({ key, ...(v.label ? { label: v.label } : {}), seconds: v.seconds, visitors: v.vids.size }))
       .sort((a, b) => b.seconds - a.seconds),
     pages: [...pages.entries()].map(([path, v]) => ({ path, visitors: v.size })).sort((a, b) => b.visitors - a.visitors),
     referrers: [...referrers.entries()].map(([host, visits]) => ({ host, visits })).sort((a, b) => b.visits - a.visits),

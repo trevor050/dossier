@@ -30,14 +30,14 @@ type PersonData = {
   evidence: Array<{ from: string; vid: string; confidence: number; sharedCookie: boolean; sharedFingerprint: boolean; sharedNetwork: boolean }>;
 };
 
-function Bars({ items, unit = 'time' }: { items: Array<{ key: string; value: number }>; unit?: 'time' | 'count' }) {
+function Bars({ items, unit = 'time' }: { items: Array<{ key: string; label?: string; value: number }>; unit?: 'time' | 'count' }) {
   const max = Math.max(1, ...items.map((i) => i.value));
   return (
     <ul class="bars">
       {items.map((i) => (
         <li>
           <span class="label" title={i.key}>
-            {i.key}
+            {i.label ?? i.key}
           </span>
           <span class="bar">
             <i style={{ width: `${Math.max(2, (i.value / max) * 100)}%` }} />
@@ -301,9 +301,9 @@ export function PersonView({ id, embedded = false }: { id: string; embedded?: bo
         <section class="block">
           <h2>What they looked at</h2>
           {data.attention.length ? (
-            <Bars items={data.attention.slice(0, 12).map((d) => ({ key: d.key, value: d.seconds }))} />
+            <Bars items={data.attention.slice(0, 12).map((d) => ({ key: d.key, label: d.label, value: d.seconds }))} />
           ) : (
-            <p class="empty">No section timing. Mark sections with data-section, or call dossier.enter(key) from your app.</p>
+            <p class="empty">No section timing yet. Dossier times the page's headings, sections marked with data-section, or keys from dossier.enter(key).</p>
           )}
           {data.clicks.length > 0 && (
             <>
@@ -409,7 +409,7 @@ function VisitRow({ s, linkLabel, viaLink }: { s: Session; linkLabel: string | n
         <span class="when">{dateTime(s.started_at)}</span>
         <span class="dur">{duration(s.active_seconds)}</span>
         <span class="detail">
-          {s.sections.slice(0, 3).map((d) => `${d.key} ${duration(d.seconds)}`).join(' · ') || s.page || '/'}
+          {s.sections.slice(0, 3).map((d) => `${d.label ?? d.key} ${duration(d.seconds)}`).join(' · ') || s.page || '/'}
           <span class="sub">
             {[via, device(s.device), place(s.location), s.max_scroll_pct != null && `scrolled ${s.max_scroll_pct}%`]
               .filter(Boolean)
@@ -455,7 +455,7 @@ function describe(e: SessionData['events'][number], goals: SessionData['goals'] 
     case 'visit':
       return `Arrived${s('path') ? ` on ${s('path')}` : s('title') ? ` on “${s('title')}”` : ''}`;
     case 'section_view':
-      return `Viewed ${s('section')}`;
+      return `Viewed ${s('label') || s('section')}`;
     case 'section_enter':
       return `Opened ${s('section')}`;
     case 'scroll_depth':

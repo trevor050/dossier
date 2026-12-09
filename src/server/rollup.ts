@@ -49,9 +49,16 @@ const n = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
 
 export function mergeDwell(lists: Dwell[][], limit = Infinity): Dwell[] {
   const total = new Map<string, number>();
-  for (const list of lists) for (const d of list) total.set(d.key, (total.get(d.key) ?? 0) + d.seconds);
+  const labels = new Map<string, string>();
+  for (const list of lists) {
+    for (const d of list) {
+      total.set(d.key, (total.get(d.key) ?? 0) + d.seconds);
+      // The most recent label wins, so a renamed heading shows its current text.
+      if (d.label) labels.set(d.key, d.label);
+    }
+  }
   return [...total.entries()]
-    .map(([key, seconds]) => ({ key, seconds }))
+    .map(([key, seconds]): Dwell => (labels.has(key) ? { key, seconds, label: labels.get(key)! } : { key, seconds }))
     .filter((d) => d.seconds > 0)
     .sort((a, b) => b.seconds - a.seconds || a.key.localeCompare(b.key))
     .slice(0, limit);
