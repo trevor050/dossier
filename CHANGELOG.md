@@ -2,6 +2,50 @@
 
 ## 0.4.0 (unreleased)
 
+Run `npx dossier migrate` after upgrading (adds migration 5). A 0.3 install keeps working with no configuration change: its data becomes the `default` site, `DOSSIER_ALLOWED_HOSTS` stays that site's host list, and token sign-in stays the default.
+
+### Sites
+
+- **Multi-site.** One instance collects for several sites (`dossier site add|list|set|key`). Every data table gains `site_id` (existing rows: `default`), with indexes that lead with it. The collector picks the site from the page's `Origin` (or `Referer`) against each site's hosts (exact or `*.domain`), and falls back to the 0.3 rules for the `default` site. Visitor and session ids, identity edges, link slugs and cookieless salts are per site, so people never merge across sites, and an id that belongs to one site is never reused by another.
+- **Per-site settings** (`ip_storage`, `goals`, notification URL and format, thresholds, `team`, plus reference values for the tracker) override the environment for that site.
+- **Dashboard**: a site switcher when there is more than one site; every admin API route takes `?site=`. Notification links carry the site.
+
+### Server events
+
+- `POST <collector>?kind=server` with a per-site bearer server key (stored hashed; `dossier site key <site> [--rotate]`) accepts `{events: [{name, ts?, sid?, vid?, page?, props?, ip?, staff?}]}` from a site's backend. An event without a known `sid` joins at most one session of the same site: one that submitted a form within 120 s before it, else one on the same page within 30 minutes, on the same network when an IP is given, never one that started after the event, and only an unambiguous match without a network. Otherwise it is stored without a session. The IP is only hashed, never stored. `joinSession` is exported for reuse.
+
+### Team exclusion
+
+- A site marked `team` (a staff or demo host) and a dashboard sign-in through Cloudflare Access mark the client's network as a team network for that UTC day, compared as a salted daily hash (full IPv4, IPv6 /64). Its visits and events on every site, including earlier that day, are flagged and left out of views by default (dashboard "Team" toggle, `?staff=1`). Server events can also carry `staff: true`.
+
+### Self-hosting and auth
+
+- **`dossier serve` is production grade**: graceful shutdown (finishes in-flight requests and notifications; a second signal exits), `/api/health` on any prefix, JSON logs off a TTY, `--trust-proxy <header>` / `DOSSIER_TRUST_PROXY` (e.g. `cf-connecting-ip`), a retention job every `DOSSIER_RETENTION_INTERVAL_MIN` minutes, `--migrate` and `--host`. Routes work under any path prefix, so a site can proxy `/a/*` to Dossier and keep `script-src 'self'`.
+- **Docker**: a non-root image that runs with a read-only root filesystem, and a `docker-compose.yml` with Postgres 17. See `docs/self-host.md`.
+- **Cloudflare Access**: `DOSSIER_AUTH=cloudflare-access` (or `token,cloudflare-access`) verifies `Cf-Access-Jwt-Assertion` (RS256 against the team's JWKS, issuer, audience, expiry; keys cached and refreshed on rotation), with an optional `DOSSIER_ADMIN_EMAILS` allowlist.
+
+### Links
+
+- `dossier links add|list|rm` (`--site`), using the database or the admin API (`DOSSIER_PUBLIC_URL` + `DOSSIER_ADMIN_TOKEN`). Links can be marked `test` (badged; notifications say `[test link]`), and `rm --purge` (or "Delete with visits") also deletes the visits that came through a link.
+- Notifications for visits from team networks start with `[team]`.
+
+### Upgrade safety and hardening
+
+- Migration 5 keeps every key a 0.3 collector upserts on (identity edges stay keyed on `(a, b, kind)`, with non-default sites' signal nodes namespaced instead; the `default` site keeps `dossier_salts`, other sites use `dossier_site_salts`), so "migrate, then deploy" is safe; a test replays every 0.3 collector write against a migrated database. The instance-wide session date indexes that retention uses are kept.
+- `dossier migrate --concurrently` (also `serve --migrate --concurrently`) builds indexes with `CREATE INDEX CONCURRENTLY` and validates foreign keys outside the migration's transaction. Indexes an interrupted run left invalid are rebuilt, and the migration is only recorded once all are valid.
+- A database that applied a pre-release migration 5 (0.4 development builds only) is refused with a message to recreate it.
+- Composite foreign keys (`sessions (site_id, vid)`, `events (site_id, sid)`) make cross-site sessions and events impossible even when two sites race to create the same id.
+- Hosts are normalized identically on both sides (punycode, default ports, trailing dot); the most specific pattern wins (exact over wildcard, longer wildcard over shorter), and the same host can belong to one site only.
+- `X-Forwarded-For` is read from the right (`DOSSIER_TRUST_PROXY_HOPS`, default 1); the Compose file publishes on 127.0.0.1 only.
+- Cloudflare Access keys: failed refreshes back off (up to 5 minutes), cached keys work for at most 6 hours past their TTL, then sign-in fails closed. A plain-http loopback issuer needs `DOSSIER_ALLOW_INSECURE_ACCESS_ISSUER=1` (local testing only).
+- Server events: an explicit `sid` is not attached when the event predates the session by more than 30 s; a form join needs the submit on the event's page; an IP whose day's salt is gone leaves the event unattached instead of joining on page alone; network evidence only counts if it was seen at or before the event.
+- Team status is decided per request (each event stores its own network hash), and staff events never count toward goals unless team traffic is included.
+- Site settings never echo `notify_url` (hosts only); retention is labeled instance-wide. Health reports a database outage as `database_unreachable`, and shutdown stays within its timeout even if the pool hangs.
+
+### Docs
+
+- Installing from a GitHub release tarball without npm, migrating a Vercel + Neon production database with `vercel env pull`, sites, server events, team exclusion, dashboard sign-in, and a self-hosting guide. `privacy.md` explains what multi-site and team exclusion store.
+
 ### Tracker
 
 - **Web vitals.** `vitals: true` (`data-vitals`) measures LCP, INP, CLS, FCP and TTFB with `PerformanceObserver` (no library) and sends one `web_vitals` event per page load, when the page is first hidden or closed. CLS is reported as `0` when the browser supports it and nothing shifted.
@@ -17,7 +61,7 @@
 ### Collector
 
 - `POST ?kind=chat` accepts chat lines (validated, then dropped until the inbox lands).
-- Requests with `link_pending` get `200 {"link": true|false}`; unregistered tags are stored as cookieless visits.
+- Requests with `link_pending` get `200 {"link": true|false}` (checked against the request's site's links); unregistered tags are stored as cookieless visits.
 
 ### Docs
 

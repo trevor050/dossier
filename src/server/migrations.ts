@@ -1,6 +1,16 @@
 import type { Db } from './db.js';
 
-export type Migration = { id: number; name: string; sql: string };
+export type Migration = {
+  id: number;
+  name: string;
+  sql: string;
+  /**
+   * Statements run after `sql`: index builds (`{{CONCURRENTLY}}` placeholder) and constraint
+   * validation. Inside the migration's transaction by default; with `concurrently`, after it,
+   * one at a time, so large tables are never locked for the length of an index build.
+   */
+  post?: string[];
+};
 
 /**
  * Ordered, append-only migrations. Never edit a migration that has shipped;
@@ -277,6 +287,114 @@ export const MIGRATIONS: Migration[] = [
       CREATE INDEX IF NOT EXISTS idx_sessions_link_updated ON sessions(link_id, updated_at DESC);
     `,
   },
+  {
+    id: 5,
+    name: 'sites-team-server-events',
+    // Compatible with a 0.3 collector still running against it (migrate, then deploy): every
+    // ON CONFLICT target 0.3 uses (visitors.vid, sessions.sid, identity_edges (a, b, kind),
+    // dossier_salts.day, session_pages, session_ips, link_notices) keeps its unique key, and new
+    // columns have defaults. Index builds and constraint validation are in `post`, so
+    // `dossier migrate --concurrently` can run them without long table locks.
+    sql: `
+      -- Sites: one instance, many sites. Data never crosses sites. 0.3 data becomes the 'default' site.
+      CREATE TABLE IF NOT EXISTS sites (
+        id TEXT PRIMARY KEY CHECK (id ~ '^[a-z0-9][a-z0-9-]{0,39}$'),
+        name TEXT NOT NULL,
+        hosts TEXT[] NOT NULL DEFAULT '{}',
+        settings JSONB NOT NULL DEFAULT '{}'::jsonb,
+        server_key_hash TEXT UNIQUE,
+        server_key_created_at TIMESTAMPTZ,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+      INSERT INTO sites (id, name) VALUES ('default', 'Default') ON CONFLICT (id) DO NOTHING;
+
+      -- Constant defaults: metadata-only on Postgres 11+, no table rewrite.
+      ALTER TABLE visitors ADD COLUMN IF NOT EXISTS site_id TEXT NOT NULL DEFAULT 'default';
+      ALTER TABLE sessions ADD COLUMN IF NOT EXISTS site_id TEXT NOT NULL DEFAULT 'default';
+      ALTER TABLE events ADD COLUMN IF NOT EXISTS site_id TEXT NOT NULL DEFAULT 'default';
+      ALTER TABLE session_pages ADD COLUMN IF NOT EXISTS site_id TEXT NOT NULL DEFAULT 'default';
+      ALTER TABLE session_ips ADD COLUMN IF NOT EXISTS site_id TEXT NOT NULL DEFAULT 'default';
+      ALTER TABLE replay_events ADD COLUMN IF NOT EXISTS site_id TEXT NOT NULL DEFAULT 'default';
+      ALTER TABLE identity_edges ADD COLUMN IF NOT EXISTS site_id TEXT NOT NULL DEFAULT 'default';
+      ALTER TABLE links ADD COLUMN IF NOT EXISTS site_id TEXT NOT NULL DEFAULT 'default';
+      ALTER TABLE link_notices ADD COLUMN IF NOT EXISTS site_id TEXT NOT NULL DEFAULT 'default';
+
+      -- Link slugs become unique per site (index in post). 0.3 never relied on this constraint in ON CONFLICT.
+      ALTER TABLE links DROP CONSTRAINT IF EXISTS links_slug_key;
+      -- Links used to verify a setup: badged in the dashboard and in notifications.
+      ALTER TABLE links ADD COLUMN IF NOT EXISTS test BOOLEAN NOT NULL DEFAULT false;
+
+      -- Salts for every site but 'default' (which keeps dossier_salts, as in 0.3) and for network hashes.
+      CREATE TABLE IF NOT EXISTS dossier_site_salts (
+        site_id TEXT NOT NULL,
+        day DATE NOT NULL,
+        salt TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (site_id, day)
+      );
+
+      -- Daily network hash (salted, unlinkable once the salt is deleted) and team flag.
+      ALTER TABLE sessions ADD COLUMN IF NOT EXISTS net_hash TEXT;
+      ALTER TABLE sessions ADD COLUMN IF NOT EXISTS staff BOOLEAN NOT NULL DEFAULT false;
+
+      -- Server events: sent by a site's backend with its server key. Attached to a session when one matches,
+      -- else stored with no session. Browser events also get the page and the request's network hash.
+      ALTER TABLE events ALTER COLUMN sid DROP NOT NULL;
+      ALTER TABLE events ALTER COLUMN vid DROP NOT NULL;
+      ALTER TABLE events ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT 'browser';
+      ALTER TABLE events ADD COLUMN IF NOT EXISTS staff BOOLEAN NOT NULL DEFAULT false;
+      ALTER TABLE events ADD COLUMN IF NOT EXISTS page TEXT;
+      ALTER TABLE events ADD COLUMN IF NOT EXISTS net_hash TEXT;
+      ALTER TABLE events ADD COLUMN IF NOT EXISTS joined_by TEXT;
+
+      -- Networks seen on a team site or on an authenticated dashboard request, per UTC day.
+      CREATE TABLE IF NOT EXISTS team_networks (
+        day DATE NOT NULL,
+        net_hash TEXT NOT NULL,
+        source TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (day, net_hash)
+      );
+    `,
+    post: [
+      // Unique keys first: the composite foreign keys below reference them.
+      `CREATE UNIQUE INDEX {{CONCURRENTLY}} IF NOT EXISTS idx_links_site_slug ON links(site_id, slug)`,
+      `CREATE UNIQUE INDEX {{CONCURRENTLY}} IF NOT EXISTS idx_visitors_site_vid ON visitors(site_id, vid)`,
+      `CREATE UNIQUE INDEX {{CONCURRENTLY}} IF NOT EXISTS idx_sessions_site_sid ON sessions(site_id, sid)`,
+      // Site-leading indexes for the dashboard. The instance-wide session date indexes stay: retention uses them.
+      `CREATE INDEX {{CONCURRENTLY}} IF NOT EXISTS idx_sessions_site_started ON sessions(site_id, started_at DESC)`,
+      `CREATE INDEX {{CONCURRENTLY}} IF NOT EXISTS idx_sessions_site_net ON sessions(site_id, net_hash, started_at DESC)`,
+      `CREATE INDEX {{CONCURRENTLY}} IF NOT EXISTS idx_sessions_net ON sessions(net_hash) WHERE net_hash IS NOT NULL`,
+      `CREATE INDEX {{CONCURRENTLY}} IF NOT EXISTS idx_visitors_site_seen ON visitors(site_id, last_seen_at DESC)`,
+      `CREATE INDEX {{CONCURRENTLY}} IF NOT EXISTS idx_events_site_type_ts ON events(site_id, type, ts)`,
+      `CREATE INDEX {{CONCURRENTLY}} IF NOT EXISTS idx_events_site_ts ON events(site_id, ts)`,
+      `CREATE INDEX {{CONCURRENTLY}} IF NOT EXISTS idx_events_net ON events(net_hash) WHERE net_hash IS NOT NULL`,
+      `CREATE INDEX {{CONCURRENTLY}} IF NOT EXISTS idx_events_unattached_ts ON events(ts) WHERE sid IS NULL`,
+      `CREATE INDEX {{CONCURRENTLY}} IF NOT EXISTS idx_links_site_created ON links(site_id, created_at DESC)`,
+      `CREATE INDEX {{CONCURRENTLY}} IF NOT EXISTS idx_replay_events_site_ts ON replay_events(site_id, ts)`,
+      `CREATE INDEX {{CONCURRENTLY}} IF NOT EXISTS idx_session_pages_site_page ON session_pages(site_id, page, started_at)`,
+      `CREATE INDEX {{CONCURRENTLY}} IF NOT EXISTS idx_identity_edges_site_a ON identity_edges(site_id, a)`,
+      `CREATE INDEX {{CONCURRENTLY}} IF NOT EXISTS idx_identity_edges_site_b ON identity_edges(site_id, b)`,
+      // Foreign keys are added NOT VALID (no scan, brief lock) and validated separately (no write lock).
+      ...[
+        ['visitors', 'visitors_site_fkey', 'FOREIGN KEY (site_id) REFERENCES sites(id)'],
+        ['sessions', 'sessions_site_fkey', 'FOREIGN KEY (site_id) REFERENCES sites(id)'],
+        ['events', 'events_site_fkey', 'FOREIGN KEY (site_id) REFERENCES sites(id)'],
+        ['links', 'links_site_fkey', 'FOREIGN KEY (site_id) REFERENCES sites(id)'],
+        // A session belongs to a visitor of its own site; an event to a session of its own site.
+        ['sessions', 'sessions_site_vid_fkey', 'FOREIGN KEY (site_id, vid) REFERENCES visitors(site_id, vid) ON DELETE CASCADE'],
+        ['events', 'events_site_sid_fkey', 'FOREIGN KEY (site_id, sid) REFERENCES sessions(site_id, sid) ON DELETE CASCADE'],
+      ].flatMap(([table, name, def]) => [
+        `DO $$ BEGIN
+           IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = '${name}') THEN
+             ALTER TABLE ${table} ADD CONSTRAINT ${name} ${def} NOT VALID;
+           END IF;
+         END $$`,
+        `ALTER TABLE ${table} VALIDATE CONSTRAINT ${name}`,
+      ]),
+    ],
+  },
 ];
 
 export const LATEST_MIGRATION = MIGRATIONS[MIGRATIONS.length - 1]!.id;
@@ -289,26 +407,82 @@ const BOOKKEEPING = `
   );
 `;
 
+/** Applied migration ids. Empty when the bookkeeping table does not exist yet; any other error (an outage) is thrown. */
 export async function appliedMigrations(db: Db): Promise<number[]> {
   try {
     const { rows } = await db.query<{ id: number }>(`SELECT id FROM dossier_migrations ORDER BY id`);
     return rows.map((r) => Number(r.id));
-  } catch {
-    return [];
+  } catch (err) {
+    const e = err as { code?: unknown; message?: unknown };
+    if (e?.code === '42P01' || /dossier_migrations" does not exist/.test(String(e?.message ?? ''))) return [];
+    throw err;
   }
 }
 
+export type MigrateOptions = {
+  /**
+   * Build indexes with CREATE INDEX CONCURRENTLY and validate constraints after each migration's
+   * transaction, instead of inside it. Use on large tables that must keep taking writes.
+   */
+  concurrently?: boolean;
+};
+
+/** Index names a migration's `post` statements create. */
+function postIndexes(m: Migration): string[] {
+  return (m.post ?? []).flatMap((p) => {
+    const match = /INDEX \{\{CONCURRENTLY\}\} IF NOT EXISTS (\w+)/.exec(p);
+    return match ? [match[1]!] : [];
+  });
+}
+
+/** Indexes among `names` that exist but are invalid (left by an interrupted CREATE INDEX CONCURRENTLY). */
+async function invalidIndexes(db: Db, names: string[]): Promise<string[]> {
+  if (!names.length) return [];
+  const { rows } = await db.query<{ name: string }>(
+    `SELECT c.relname AS name FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+      WHERE c.relname = ANY($1::text[]) AND NOT i.indisvalid`,
+    [names],
+  );
+  return rows.map((r) => r.name);
+}
+
+const postSql = (stmt: string, concurrently: boolean) => stmt.replaceAll('{{CONCURRENTLY}}', concurrently ? 'CONCURRENTLY' : '');
+
 /** Apply all pending migrations, each in its own transaction. Safe to run repeatedly. */
-export async function migrate(db: Db, log: (msg: string) => void = () => {}): Promise<string[]> {
+export async function migrate(db: Db, log: (msg: string) => void = () => {}, opts: MigrateOptions = {}): Promise<string[]> {
   await db.exec(BOOKKEEPING);
   const done = new Set(await appliedMigrations(db));
+  await assertNoPrereleaseSchema(db, done);
   const applied: string[] = [];
   for (const m of MIGRATIONS) {
     if (done.has(m.id)) continue;
-    log(`applying ${String(m.id).padStart(3, '0')}_${m.name}`);
-    await db.exec(
-      `BEGIN;\n${m.sql}\nINSERT INTO dossier_migrations (id, name) VALUES (${m.id}, '${m.name}') ON CONFLICT (id) DO NOTHING;\nCOMMIT;`,
-    );
+    log(`applying ${String(m.id).padStart(3, '0')}_${m.name}${opts.concurrently && m.post?.length ? ' (concurrently)' : ''}`);
+    const record = `INSERT INTO dossier_migrations (id, name) VALUES (${m.id}, '${m.name}') ON CONFLICT (id) DO NOTHING;`;
+    // `IF NOT EXISTS` would skip an index an interrupted concurrent build left invalid: rebuild those
+    // in place (REINDEX keeps anything that depends on the index, unlike drop + create).
+    const names = postIndexes(m);
+    const broken = await invalidIndexes(db, names);
+    for (const name of broken) log(`  rebuilding invalid index ${name}`);
+    if (!opts.concurrently || !m.post?.length) {
+      const rebuilds = broken.map((n) => `REINDEX INDEX ${n};`).join('\n');
+      const post = (m.post ?? []).map((p) => `${postSql(p, false)};`).join('\n');
+      await db.exec(`BEGIN;\n${m.sql}\n${rebuilds}\n${post}\n${record}\nCOMMIT;`);
+    } else {
+      // Every statement is idempotent, so an interrupted run is finished by running migrate again.
+      await db.exec(`BEGIN;\n${m.sql}\nCOMMIT;`);
+      for (const name of broken) await db.exec(`REINDEX INDEX CONCURRENTLY ${name}`);
+      for (const p of m.post) {
+        const stmt = postSql(p, true);
+        log(`  ${stmt.replace(/\s+/g, ' ').slice(0, 100)}`);
+        await db.exec(stmt);
+      }
+      // Only record the migration once every index it builds is usable.
+      const stillBroken = await invalidIndexes(db, names);
+      if (stillBroken.length) {
+        throw new Error(`migration ${m.id}: index ${stillBroken.join(', ')} is invalid after a concurrent build; run dossier migrate again`);
+      }
+      await db.exec(record);
+    }
     applied.push(`${m.id}_${m.name}`);
   }
   return applied;
@@ -324,13 +498,36 @@ export class SchemaNotReadyError extends Error {
   }
 }
 
+/**
+ * A development build of 0.4 shipped an earlier migration 5 to local databases. Those record
+ * migration 5 as applied but lack what the released one creates, and cannot be upgraded in
+ * place. Released installs never hit this.
+ */
+export class PrereleaseSchemaError extends SchemaNotReadyError {
+  constructor() {
+    super(5);
+    this.message =
+      'This database has a pre-release version of Dossier migration 5 (from a 0.4 development build): it records migration 5 as applied but lacks dossier_site_salts and the site foreign keys. It cannot be upgraded in place. Recreate the database (drop it, create it, run `npx dossier migrate`).';
+  }
+}
+
+async function assertNoPrereleaseSchema(db: Db, applied: Set<number>): Promise<void> {
+  if (!applied.has(5)) return;
+  const { rows } = await db.query<{ salts: string | null; fk: boolean }>(
+    `SELECT to_regclass('dossier_site_salts')::text AS salts,
+            EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'sessions_site_vid_fkey') AS fk`,
+  );
+  if (!rows[0]?.salts || !rows[0]?.fk) throw new PrereleaseSchemaError();
+}
+
 const readyDbs = new WeakSet<Db>();
 
-/** Throws SchemaNotReadyError when migrations are pending. Cached per process once ready. */
+/** Throws SchemaNotReadyError when migrations are pending (or the schema is a pre-release one). Cached per process once ready. */
 export async function assertSchemaReady(db: Db): Promise<void> {
   if (readyDbs.has(db)) return;
   const ids = await appliedMigrations(db);
   const current = ids.length ? Math.max(...ids) : 0;
   if (current < LATEST_MIGRATION) throw new SchemaNotReadyError(current);
+  await assertNoPrereleaseSchema(db, new Set(ids));
   readyDbs.add(db);
 }

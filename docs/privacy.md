@@ -36,7 +36,7 @@ Error messages can occasionally contain personal data your code put into them (a
 
 ### The daily salt
 
-For anonymous visitors the collector computes `SHA-256(salt, site host, IP, user agent)` and keeps 24 characters of it as the visitor id. The salt is 32 random bytes, created on the first visit of each UTC day, kept in the `dossier_salts` table and in memory, and deleted once it is more than a day old. After that, nobody, including you, can recompute which IP and browser produced a stored id or link it to the next day's. The stored id is still a pseudonymous identifier for the duration of your retention settings, and the events stored with it describe what that visitor did.
+For anonymous visitors the collector computes `SHA-256(salt, site, IP, user agent)` and keeps 24 characters of it as the visitor id. "Site" is the page's host on the `default` site (as in 0.3) and the site's id on any other [site](setup.md#sites), and each site has its own salt, so the same browser gets unrelated ids on two sites of one instance. A salt is 32 random bytes, created on the first visit of each UTC day, kept in the `dossier_salts` table (other sites: `dossier_site_salts`) and in memory, and deleted once it is more than a day old. After that, nobody, including you, can recompute which IP and browser produced a stored id or link it to the next day's. The stored id is still a pseudonymous identifier for the duration of your retention settings, and the events stored with it describe what that visitor did.
 
 ## Stored in your database
 
@@ -59,6 +59,9 @@ For anonymous visitors the collector computes `SHA-256(salt, site host, IP, user
 | Notification log | The collector, when notifications are on | Making sure each link visit is announced once |
 | Web vitals, script errors, 404s, form and chat events (as enabled) | The tracker | Site quality and funnels |
 | Chat text and pre-chat form fields (only with `chatCapture: true`) | Your chat widget, through `dossier.chat()` | The inbox: keeping every conversation with you |
+| Site id | Which of your sites the visit belongs to, from the page's origin | Keeping each site's data separate |
+| Daily network hash | The collector: `SHA-256(network salt of the day, network)`, where the network is the full IPv4 address or the IPv6 /64 | Recognizing team traffic and attaching server events to visits, for one UTC day ([below](#multi-site-and-team-exclusion)) |
+| Server events (only if a site's backend sends them) | Your backend, with the site's server key | Events a browser cannot report (a delivered form, a payment) |
 
 Dossier does not read form contents (beyond what a replay would show, and replay masks all inputs by default; `forms: true` reports only form and field names), does not use third-party cookies, and does not follow people across other websites.
 
@@ -90,9 +93,20 @@ This depends on where you and your visitors are, so take it as orientation, not 
 - **Opt-out**: `?dossier=off` on any page stops tracking that browser permanently; `?dossier=on` reverses it. A site can add its own parameters for the same thing (`optOutParams`, e.g. `?isaentech` for staff). `optOut()` / `optIn()` from the client package let you build a toggle. This is the one value written to the device in every mode, because the visitor asked for it: a localStorage flag, or, with `optOutCookie`, a first-party cookie (`<name>=1`, one year) that the site's own server can also read and set, for example to keep staff out of analytics.
 - **Replay masking**: every input value is masked; `data-dossier-mask` masks text, `data-dossier-block` excludes an element entirely. Replay is off unless you set a sample rate, and never runs for anonymous visitors.
 - **Fingerprinting**: off unless you set `fingerprint: true`, and never for anonymous visitors.
-- **Retention**: configurable in Settings (defaults: 365 days for human visits, 30 for bots, 30 for replays). Expired rows are deleted during normal traffic, from Settings → "Run cleanup now", or with `npx dossier prune`. Cached IP lookups expire after 30 days, daily salts after one day.
+- **Retention**: configurable in Settings (defaults: 365 days for human visits, 30 for bots, 30 for replays), for every site of the instance at once. Expired rows are deleted during normal traffic, from Settings → "Run cleanup now", or with `npx dossier prune`. Cached IP lookups expire after 30 days, daily salts after one day.
 - **Deletion**: "Delete all data" on a person removes their visitor records, sessions, events, replays, IP history, identity links, notification log and cached lookups for IPs nobody else used.
 - **Bots** are kept for 30 days by default so you can review the filter, and are never added to the identity graph or announced in notifications.
+
+## Multi-site and team exclusion
+
+One Dossier instance can hold several [sites](setup.md#sites). Every stored row carries its site's id, and nothing crosses sites: visitor and session ids, the identity graph, link tags and cookieless salts are all per site, so two sites of one instance never learn that they saw the same person.
+
+**Daily network hash.** Every session and every event stores `nh_` + 22 characters of `SHA-256(salt, network)`, where the network is the full IPv4 address or the /64 of an IPv6 address and the salt is a separate instance-wide random value per UTC day (the `_network` rows of `dossier_site_salts`, deleted after a day like the others). It is stored for anonymous visitors too: it is a salted hash, not the address, and it becomes impossible to link to an address, or to the next day's hash, once the salt is gone. It is instance-wide on purpose, because its two uses span sites:
+
+- **Team exclusion.** A network that loads a site marked `team` (a staff or demo host), or signs in to the dashboard through Cloudflare Access, is recorded in `team_networks` (day, hash, and which of the two it was) and its traffic on every site is flagged as team for the rest of that UTC day, including visits earlier that day. Views leave team traffic out unless you include it. Rows in `team_networks` are deleted after seven days; they cannot be tied to an address once the day's salt is gone. A dashboard user's email from Cloudflare Access is checked against `DOSSIER_ADMIN_EMAILS` and never stored.
+- **Server events.** A site's backend may send the visitor's IP with an event (a contact form it delivered, for example). The IP is used in memory to compute the day's network hash, which can attach the event to that visitor's session; the IP itself is not stored, and neither is a user agent sent with it. Only the event name, time, page, the properties your backend chose to send and the network hash are kept.
+
+The network hash is never used to merge visitors into people; that still happens only through the identity graph, within one site.
 
 ## Named links and identity
 

@@ -16,6 +16,9 @@ import {
   type RequestContext,
 } from './http.js';
 import { cookielessSid, cookielessVid, dailySalt } from './cookieless.js';
+import { isTeamNetwork, markTeamNetwork, networkHash } from './network.js';
+import { ingestServerEvents } from './server-events.js';
+import { DEFAULT_SITE, loadSites, resolveSite, siteConfig, type Site } from './sites.js';
 import { buildIdentityEdges, upsertIdentityEdges } from './identity.js';
 import { storedIp, stricter, truncateIp } from './ipstore.js';
 import { resolveLinkId } from './links.js';
@@ -34,29 +37,18 @@ export type CollectOptions = {
   db?: Db;
 };
 
-const LOCAL_HOST_RE = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
+const IMPLICIT_DEFAULT: Site = { id: DEFAULT_SITE, name: 'Default', hosts: [], settings: {}, hasServerKey: false, createdAt: '' };
 
-/** Decide whether a browser request may post events, and which origin to echo for CORS. */
+/**
+ * Decide whether a browser request may post events to a single-site (0.3 style) install,
+ * and which origin to echo for CORS. Multi-site resolution lives in `resolveSite`.
+ */
 export function checkOrigin(
   req: Request,
   config: Pick<DossierConfig, 'allowedHosts' | 'allowLocalhost'>,
 ): { allowed: boolean; corsOrigin: string | null } {
-  const host = (req.headers.get('host') ?? hostFromUrl(req.url) ?? '').toLowerCase();
-  const origin = req.headers.get('origin');
-  const originHost = hostFromUrl(origin);
-  const sourceHost = originHost ?? hostFromUrl(req.headers.get('referer'));
-  const fetchSite = req.headers.get('sec-fetch-site');
-
-  const listed = (h: string) =>
-    h === host || config.allowedHosts.includes(h) || (config.allowLocalhost && LOCAL_HOST_RE.test(h));
-
-  if (sourceHost) {
-    const ok = listed(sourceHost);
-    // Only echo an Origin for genuinely cross-origin callers; same-origin needs no CORS headers.
-    return { allowed: ok, corsOrigin: ok && origin && originHost !== host ? origin : null };
-  }
-  // No Origin/Referer: allow only when the browser vouches it is same-origin.
-  return { allowed: fetchSite === 'same-origin', corsOrigin: null };
+  const r = resolveSite(req, [IMPLICIT_DEFAULT], config);
+  return { allowed: r.ok, corsOrigin: r.corsOrigin };
 }
 
 function corsHeaders(origin: string | null): Record<string, string> {
@@ -117,6 +109,10 @@ const limiter = new RateLimiter(120, 60_000);
  *   POST              -> analytics events and session summaries
  *   POST ?kind=replay -> session replay chunks
  *   POST ?kind=chat   -> chat lines from widgets (`chatCapture: true`), validated; stored by the inbox
+ *   POST ?kind=server -> events from a site's backend (bearer server key, see server-events.ts)
+ *
+ * It does not care where it is mounted: the tracker finds the collector from its own
+ * script URL, so a site can proxy any path (e.g. `/a/*`) to it.
  */
 export function createCollectHandler(options: CollectOptions = {}): Handler {
   return async (req: Request, ctx?: RequestContext) => {
@@ -126,18 +122,32 @@ export function createCollectHandler(options: CollectOptions = {}): Handler {
       return serveAsset(asset ? `${asset}.js` : 'tracker.js');
     }
 
-    const config = getConfig();
-    const { allowed, corsOrigin } = checkOrigin(req, config);
-    const cors = corsHeaders(corsOrigin);
+    const kind = url.searchParams.get('kind');
+    const base = getConfig();
+    const db = options.db ?? getDb();
+    if (kind === 'server') return ingestServerEvents(req, db, base, ctx);
 
-    if (req.method === 'OPTIONS') return empty(allowed ? 204 : 403, cors);
+    // Origin decides the site; without a database only the 0.3 rules (default site) can apply.
+    let sites: Site[] = [IMPLICIT_DEFAULT];
+    if (db) {
+      try {
+        sites = await loadSites(db);
+      } catch {
+        // Not migrated yet: handled below by assertSchemaReady.
+      }
+    }
+    const resolution = resolveSite(req, sites, base, url.searchParams.get('site'));
+    const cors = corsHeaders(resolution.corsOrigin);
+
+    if (req.method === 'OPTIONS') return empty(resolution.ok ? 204 : 403, cors);
     if (req.method !== 'POST') return text('Method not allowed', 405, { allow: 'GET, POST, OPTIONS' });
-    if (!allowed) return text('Forbidden', 403, cors);
+    if (!resolution.ok) return text(resolution.reason === 'unknown_site' ? 'Unknown site' : 'Forbidden', 403, cors);
+    const site = resolution.site;
+    const config = siteConfig(base, site);
 
     const ip = clientIp(req, ctx);
     if (!limiter.take(ip ?? 'unknown')) return text('Too many requests', 429, cors);
 
-    const db = options.db ?? getDb();
     if (!db) {
       logError('collect', new Error('DATABASE_URL is not set; dropping events'));
       return empty(204, cors);
@@ -145,18 +155,24 @@ export function createCollectHandler(options: CollectOptions = {}): Handler {
 
     try {
       await assertSchemaReady(db);
-      const kind = url.searchParams.get('kind');
       if (kind === 'chat') {
         const parsed = parseChat(await readJson(req, LIMITS.chatBodyBytes));
         if (!parsed.ok) return text(parsed.error, 400, cors);
-        // TODO(inbox): store parsed.value as a `messages` row (kind 'chat') once the inbox lane lands.
+        // TODO(inbox): store parsed.value as a `messages` row (kind 'chat', site.id) once the inbox lane lands.
         // Until then the text is validated and dropped; the counts arrive as normal `chat` events.
         return empty(204, cors);
       }
       const isReplay = kind === 'replay';
       const body = await readJson(req, isReplay ? LIMITS.replayBodyBytes : LIMITS.collectBodyBytes);
-      const result = isReplay ? await ingestReplay(db, body, config) : await ingestEvents(db, req, body, ip, config, ctx);
-      return typeof result === 'number' ? empty(result, cors) : json(result, { headers: cors });
+      const reply = (result: number | CollectResponse) => (typeof result === 'number' ? empty(result, cors) : json(result, { headers: cors }));
+      // The tracker may name its site; it must agree with the one its origin resolved to.
+      const named = body && typeof body === 'object' && typeof (body as { site?: unknown }).site === 'string' ? (body as { site: string }).site : null;
+      if (named && named !== site.id) {
+        const again = resolveSite(req, sites, base, named);
+        if (!again.ok) return text('Forbidden', 403, cors);
+        return reply(await ingest(db, again.site, siteConfig(base, again.site), req, body, ip, isReplay, ctx));
+      }
+      return reply(await ingest(db, site, config, req, body, ip, isReplay, ctx));
     } catch (err) {
       if (err instanceof HttpError) return text(err.message, err.status, cors);
       if (err instanceof SchemaNotReadyError) {
@@ -170,8 +186,22 @@ export function createCollectHandler(options: CollectOptions = {}): Handler {
   };
 }
 
+function ingest(
+  db: Db,
+  site: Site,
+  config: DossierConfig,
+  req: Request,
+  body: unknown,
+  ip: string | null,
+  isReplay: boolean,
+  ctx?: RequestContext,
+): Promise<number | CollectResponse> {
+  return isReplay ? ingestReplay(db, site, body, config) : ingestEvents(db, site, req, body, ip, config, ctx);
+}
+
 async function ingestEvents(
   db: Db,
+  site: Site,
   req: Request,
   body: unknown,
   ip: string | null,
@@ -187,19 +217,23 @@ async function ingestEvents(
   // this a stored (non-cookieless) visit, and the answer tells the tracker whether to keep its ids.
   let linkAnswer: boolean | null = null;
   if (input.linkPending) {
-    linkAnswer = (await resolveLinkId(db, input.refTag)) != null;
+    linkAnswer = (await resolveLinkId(db, site.id, input.refTag)) != null;
     input.cookieless = !linkAnswer;
   }
 
   const userAgent = (req.headers.get('user-agent') ?? '').slice(0, 500);
   const acceptLanguage = (req.headers.get('accept-language') ?? '').slice(0, 200);
 
-  // A cookieless browser stores nothing, so its ids are derived here from a daily salt,
-  // the site, the IP and the user agent. It never carries a cookie or fingerprint id.
+  // A cookieless browser stores nothing, so its ids are derived here from a daily salt of
+  // this site, the site, the IP and the user agent. It never carries a cookie or fingerprint id.
   const cookieless = input.cookieless;
   if (cookieless) {
-    const site = hostFromUrl(req.headers.get('origin')) ?? hostFromUrl(req.headers.get('referer')) ?? req.headers.get('host') ?? hostFromUrl(req.url) ?? '';
-    input.vid = cookielessVid(await dailySalt(db), site, ip ?? '', userAgent);
+    // The default site keys by host, exactly as 0.3 did; other sites by id, so their hosts share one id.
+    const key =
+      site.id === DEFAULT_SITE
+        ? (hostFromUrl(req.headers.get('origin')) ?? hostFromUrl(req.headers.get('referer')) ?? req.headers.get('host') ?? hostFromUrl(req.url) ?? '')
+        : `site:${site.id}`;
+    input.vid = cookielessVid(await dailySalt(db, new Date(), site.id), key, ip ?? '', userAgent);
     input.sid = await cookielessSid(db, input.vid);
     input.scid = null;
     input.fpid = null;
@@ -209,17 +243,30 @@ async function ingestEvents(
   const keptIp = storedIp(ip, ipPolicy);
 
   const existing = (
-    await db.query<{ is_bot: boolean | null; ipinfo: Record<string, unknown> | null; event_count: number; link_id: string | null }>(
-      `SELECT is_bot, ipinfo, event_count, link_id FROM sessions WHERE sid = $1`,
-      [input.sid],
-    )
+    await db.query<{
+      site_id: string;
+      is_bot: boolean | null;
+      ipinfo: Record<string, unknown> | null;
+      event_count: number;
+      link_id: string | null;
+      net_hash: string | null;
+    }>(`SELECT site_id, is_bot, ipinfo, event_count, link_id, net_hash FROM sessions WHERE sid = $1`, [input.sid])
   ).rows[0];
+  // Ids are global; one that already belongs to another site is never reused (no cross-site identity).
+  if (existing && existing.site_id !== site.id) return 204;
+  const owner = (await db.query<{ site_id: string }>(`SELECT site_id FROM visitors WHERE vid = $1`, [input.vid])).rows[0];
+  if (owner && owner.site_id !== site.id) return 204;
+
+  // Team networks are judged per request, on today's hash: a tab left open across UTC midnight
+  // gets today's verdict for today's events, not the one its session started with.
+  const netHash = await networkHash(db, ip);
+  const teamNetwork = site.settings.team === true || (await isTeamNetwork(db, netHash));
 
   let highVelocity = false;
   if (keptIp && !existing) {
     const { rows } = await db.query<{ n: number }>(
-      `SELECT COUNT(*)::int AS n FROM sessions WHERE ip = $1 AND started_at > NOW() - INTERVAL '60 seconds'`,
-      [keptIp],
+      `SELECT COUNT(*)::int AS n FROM sessions WHERE site_id = $2 AND ip = $1 AND started_at > NOW() - INTERVAL '60 seconds'`,
+      [keptIp, site.id],
     );
     highVelocity = Number(rows[0]?.n ?? 0) >= 25;
   }
@@ -251,13 +298,14 @@ async function ingestEvents(
 
   const geo = vercelGeo(req) ?? (details ? { ...details } : null);
   const device = { ...parseUserAgent(userAgent), screen: input.client.screen, tz: input.client.tz, lang: input.client.lang };
-  const linkId = await resolveLinkId(db, input.refTag);
+  const linkId = await resolveLinkId(db, site.id, input.refTag);
   const startedAt = input.events[0]?.ts ?? new Date();
 
-  await db.query(
+  const { rows: ownedVisitor } = await db.query(
     `INSERT INTO visitors (vid, display_name, first_ip, last_ip, first_user_agent, last_user_agent,
-                           first_referrer, last_referrer, first_ref_tag, last_ref_tag, first_fingerprint_id, last_fingerprint_id, ptr, cookieless)
-     VALUES ($1, $2, $3, $3, $4, $4, $5, $5, $6, $6, $7, $7, $8, $9)
+                           first_referrer, last_referrer, first_ref_tag, last_ref_tag, first_fingerprint_id, last_fingerprint_id, ptr, cookieless,
+                           site_id)
+     VALUES ($1, $2, $3, $3, $4, $4, $5, $5, $6, $6, $7, $7, $8, $9, $10)
      ON CONFLICT (vid) DO UPDATE SET
        last_seen_at = NOW(),
        last_ip = COALESCE(EXCLUDED.last_ip, visitors.last_ip),
@@ -265,18 +313,25 @@ async function ingestEvents(
        last_referrer = COALESCE(EXCLUDED.last_referrer, visitors.last_referrer),
        last_ref_tag = COALESCE(EXCLUDED.last_ref_tag, visitors.last_ref_tag),
        last_fingerprint_id = COALESCE(EXCLUDED.last_fingerprint_id, visitors.last_fingerprint_id),
-       ptr = COALESCE(EXCLUDED.ptr, visitors.ptr)`,
-    [input.vid, makeDisplayName(input.vid), keptIp, userAgent, input.referrer, input.refTag, input.fpid, ptr, cookieless],
+       ptr = COALESCE(EXCLUDED.ptr, visitors.ptr)
+     WHERE visitors.site_id = EXCLUDED.site_id
+     RETURNING vid`,
+    [input.vid, makeDisplayName(input.vid), keptIp, userAgent, input.referrer, input.refTag, input.fpid, ptr, cookieless, site.id],
   );
+  // Nothing inserted or updated: another site created this vid between the check above and now.
+  if (!ownedVisitor.length) return 204;
 
-  const { rows: sessionRows } = await db.query<{ is_bot: boolean; event_count: number; link_id: string | null }>(
+  const sessionRows = await insertSession(
+    db,
     `INSERT INTO sessions (sid, vid, session_cookie_id, fingerprint_id, ref_tag, link_id, started_at, ip, ptr, user_agent,
                            accept_language, referrer, page, is_mobile, orientation, geo, ipinfo, device, bot_score, bot_reasons, is_bot,
-                           cookieless)
+                           cookieless, site_id, net_hash, staff)
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16::jsonb, $17::jsonb, $18::jsonb, $19, $20,
-             COALESCE((SELECT bot_override FROM visitors WHERE vid = $2), $21), $22)
+             COALESCE((SELECT bot_override FROM visitors WHERE vid = $2), $21), $22, $23, $24, $25)
      ON CONFLICT (sid) DO UPDATE SET
        updated_at = NOW(),
+       net_hash = COALESCE(sessions.net_hash, EXCLUDED.net_hash),
+       staff = sessions.staff OR EXCLUDED.staff,
        ref_tag = COALESCE(sessions.ref_tag, EXCLUDED.ref_tag),
        link_id = COALESCE(sessions.link_id, EXCLUDED.link_id),
        session_cookie_id = COALESCE(sessions.session_cookie_id, EXCLUDED.session_cookie_id),
@@ -286,7 +341,8 @@ async function ingestEvents(
        bot_score = GREATEST(COALESCE(sessions.bot_score, 0), EXCLUDED.bot_score),
        bot_reasons = CASE WHEN EXCLUDED.bot_score > COALESCE(sessions.bot_score, 0) THEN EXCLUDED.bot_reasons ELSE sessions.bot_reasons END,
        is_bot = COALESCE((SELECT bot_override FROM visitors WHERE vid = sessions.vid), COALESCE(sessions.is_bot, false) OR EXCLUDED.is_bot)
-     RETURNING is_bot, event_count, link_id`,
+     WHERE sessions.site_id = EXCLUDED.site_id
+     RETURNING is_bot, event_count, link_id, staff`,
     [
       input.sid,
       input.vid,
@@ -310,15 +366,22 @@ async function ingestEvents(
       bot.reasons.join(', '),
       bot.isBot,
       cookieless,
+      site.id,
+      netHash,
+      teamNetwork,
     ],
   );
-  const session = sessionRows[0]!;
+  const session = sessionRows[0];
+  if (!session) return 204; // the sid belongs to another site (lost a race with its first request)
+
+  // A person loading a team site marks their network as team for the day, on every site.
+  if (site.settings.team === true && netHash && !session.is_bot) await markTeamNetwork(db, netHash, `site:${site.id}`);
 
   if (keptIp) {
     await db.query(
-      `INSERT INTO session_ips (sid, ip) VALUES ($1, $2)
+      `INSERT INTO session_ips (sid, ip, site_id) VALUES ($1, $2, $3)
        ON CONFLICT (sid, ip) DO UPDATE SET last_seen_at = NOW(), hit_count = session_ips.hit_count + 1`,
-      [input.sid, keptIp],
+      [input.sid, keptIp, site.id],
     );
   }
 
@@ -326,11 +389,12 @@ async function ingestEvents(
   if (!session.is_bot && !cookieless) {
     await upsertIdentityEdges(
       db,
-      buildIdentityEdges({ vid: input.vid, scid: input.scid, fpid: input.fpid, ip: keptIp, userAgent }),
+      buildIdentityEdges({ vid: input.vid, scid: input.scid, fpid: input.fpid, ip: keptIp, userAgent, siteId: site.id }),
+      site.id,
     );
   }
 
-  await insertEvents(db, input, Number(session.event_count ?? 0), config.maxEventsPerSession);
+  await insertEvents(db, site.id, input, Number(session.event_count ?? 0), config.maxEventsPerSession, teamNetwork, netHash);
 
   // The first request of a session that carries a named link may be news for the operator.
   if (session.link_id && !session.is_bot && !existing?.link_id && config.notifyUrls.length) {
@@ -344,13 +408,15 @@ async function ingestEvents(
         geo,
         userAgent,
         requestUrl: req.url,
+        staff: session.staff === true,
+        siteId: site.id,
       }),
       ctx?.waitUntil,
     );
   }
 
   if (input.summary) {
-    await storePageSummary(db, input, input.summary);
+    await storePageSummary(db, site.id, input, input.summary);
 
     // Low-traffic sites rarely have cron, so retention piggybacks on occasional requests.
     if (Math.random() < 0.02) {
@@ -367,7 +433,7 @@ async function ingestEvents(
  * The cache is a convenience for direct SQL users; the dashboard always rolls up
  * `session_pages` itself, so a lost race here can never show wrong numbers.
  */
-async function storePageSummary(db: Db, input: CollectInput, s: NonNullable<CollectInput['summary']>) {
+async function storePageSummary(db: Db, siteId: string, input: CollectInput, s: NonNullable<CollectInput['summary']>) {
   const pvid = s.pageviewId ?? LEGACY_PAGEVIEW;
   // Trackers before 0.2.1 send no seq; their session_seconds only grows within a page, so it orders them too.
   const seq = s.seq ?? s.sessionSeconds ?? 0;
@@ -384,12 +450,12 @@ async function storePageSummary(db: Db, input: CollectInput, s: NonNullable<Coll
     max_scroll_pct: s.maxScrollPct,
   };
   await db.query(
-    `INSERT INTO session_pages (sid, pvid, seq, started_at, page, summary)
-     VALUES ($1, $2, $3, $4, $5, $6::jsonb)
+    `INSERT INTO session_pages (sid, pvid, seq, started_at, page, summary, site_id)
+     VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7)
      ON CONFLICT (sid, pvid) DO UPDATE SET
        seq = EXCLUDED.seq, summary = EXCLUDED.summary, page = COALESCE(EXCLUDED.page, session_pages.page), updated_at = NOW()
      WHERE EXCLUDED.seq >= session_pages.seq`,
-    [input.sid, pvid, seq, startedAt.toISOString(), input.page, JSON.stringify(summary)],
+    [input.sid, pvid, seq, startedAt.toISOString(), input.page, JSON.stringify(summary), siteId],
   );
 
   const { rows } = await db.query<PageViewRow>(`SELECT pvid, started_at, page, summary FROM session_pages WHERE sid = $1`, [input.sid]);
@@ -415,7 +481,29 @@ async function storePageSummary(db: Db, input: CollectInput, s: NonNullable<Coll
   );
 }
 
-async function insertEvents(db: Db, input: CollectInput, already: number, cap: number) {
+/**
+ * Insert or update the session. The composite foreign key (site_id, vid) refuses a session on
+ * one site for a visitor of another; that only happens when two sites race to create the same
+ * vid, and the loser's request is dropped like any other cross-site id.
+ */
+async function insertSession(db: Db, sql: string, params: unknown[]) {
+  try {
+    return (await db.query<{ is_bot: boolean; event_count: number; link_id: string | null; staff: boolean }>(sql, params)).rows;
+  } catch (err) {
+    if ((err as { code?: unknown }).code === '23503') return [];
+    throw err;
+  }
+}
+
+async function insertEvents(
+  db: Db,
+  siteId: string,
+  input: CollectInput,
+  already: number,
+  cap: number,
+  staff: boolean,
+  netHash: string | null,
+) {
   const room = Math.max(0, cap - already);
   const events = input.events.slice(0, room);
   if (!events.length) return;
@@ -423,14 +511,14 @@ async function insertEvents(db: Db, input: CollectInput, already: number, cap: n
   const rows: string[] = [];
   for (const e of events) {
     const i = values.length;
-    rows.push(`($${i + 1}, $${i + 2}, $${i + 3}, $${i + 4}, $${i + 5}, $${i + 6}::jsonb)`);
-    values.push(input.sid, input.vid, e.ts.toISOString(), e.type, e.seq, e.data ? JSON.stringify(e.data) : null);
+    rows.push(`($${i + 1}, $${i + 2}, $${i + 3}, $${i + 4}, $${i + 5}, $${i + 6}::jsonb, $${i + 7}, $${i + 8}, $${i + 9}, $${i + 10})`);
+    values.push(input.sid, input.vid, e.ts.toISOString(), e.type, e.seq, e.data ? JSON.stringify(e.data) : null, siteId, staff, input.page, netHash);
   }
-  await db.query(`INSERT INTO events (sid, vid, ts, type, seq, data) VALUES ${rows.join(', ')}`, values);
+  await db.query(`INSERT INTO events (sid, vid, ts, type, seq, data, site_id, staff, page, net_hash) VALUES ${rows.join(', ')}`, values);
   await db.query(`UPDATE sessions SET event_count = event_count + $2 WHERE sid = $1`, [input.sid, events.length]);
 }
 
-async function ingestReplay(db: Db, body: unknown, config: DossierConfig): Promise<number> {
+async function ingestReplay(db: Db, site: Site, body: unknown, config: DossierConfig): Promise<number> {
   const parsed = parseReplay(body);
   if (!parsed.ok) throw new HttpError(400, parsed.error);
   const { vid, sid, chunkSeq, events } = parsed.value;
@@ -441,16 +529,16 @@ async function ingestReplay(db: Db, body: unknown, config: DossierConfig): Promi
 
   const { rows } = await db.query<{ replay_bytes: number; is_bot: boolean | null }>(
     `UPDATE sessions SET replay_bytes = replay_bytes + $3::int, updated_at = NOW()
-      WHERE sid = $1 AND vid = $2 AND replay_bytes::bigint + $3::int <= $4::bigint
+      WHERE sid = $1 AND vid = $2 AND site_id = $5 AND replay_bytes::bigint + $3::int <= $4::bigint
       RETURNING replay_bytes, is_bot`,
-    [sid, vid, bytes, Math.floor(config.replayMaxBytesPerSession)],
+    [sid, vid, bytes, Math.floor(config.replayMaxBytesPerSession), site.id],
   );
   // Unknown session or over the per-session budget: tell the tracker to stop recording.
   if (!rows.length) return 429;
   if (rows[0]!.is_bot) return 204;
   await db.query(
-    `INSERT INTO replay_events (sid, vid, chunk_seq, events, bytes) VALUES ($1, $2, $3, $4::jsonb, $5)`,
-    [sid, vid, chunkSeq, encoded, bytes],
+    `INSERT INTO replay_events (sid, vid, chunk_seq, events, bytes, site_id) VALUES ($1, $2, $3, $4::jsonb, $5, $6)`,
+    [sid, vid, chunkSeq, encoded, bytes, site.id],
   );
   return 204;
 }

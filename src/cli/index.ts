@@ -2,16 +2,16 @@
 import { randomBytes } from 'node:crypto';
 import { buildAsn } from './asn.js';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { createServer } from 'node:http';
 import { dirname, join, resolve } from 'node:path';
-import { createAdminHandler } from '../server/admin/handler.js';
-import { createCollectHandler } from '../server/collect.js';
 import { getConfig } from '../server/config.js';
-import { closeDb, createPgDb, createPgliteDb, databaseUrl, migrationUrl, type Db } from '../server/db.js';
+import { createPgDb, createPgliteDb, databaseUrl, migrationUrl, type Db } from '../server/db.js';
+import { log, setLogFormat } from '../server/log.js';
 import { migrate } from '../server/migrations.js';
-import { toNodeListener } from '../server/node.js';
+import { parseTrustProxy } from '../server/node.js';
 import { dashboardBase, describeNotice, detectFormat, sendNotice, type Notice } from '../server/notify.js';
 import { getSettings, pruneExpired } from '../server/retention.js';
+import { startServer, type RunningServer } from '../server/serve.js';
+import { linksCommand, siteCommand } from './admin-commands.js';
 import { sampleSite } from '../demo/sample-site.js';
 import { DEMO_GOALS, seedDemo } from '../demo/seed.js';
 import { VERSION } from '../version.js';
@@ -25,15 +25,23 @@ Commands
   init               Add api/collect.ts and api/admin.ts to this project (Vercel)
   migrate            Create or upgrade the Postgres tables (needs DATABASE_URL)
   demo               Run the dashboard on fake data, no database needed
-  serve              Run collector + dashboard as a plain Node server (needs DATABASE_URL)
+  serve              Run collector + dashboard + /health as a Node server (needs DATABASE_URL)
+  site               Manage sites: add | list | set | key   (dossier site --help)
+  links              Manage named links: add | list | rm     (dossier links --help)
   prune              Delete data older than your retention settings
   notify-test        Send a sample "link opened" notification to DOSSIER_NOTIFY_URL
   token              Print a random admin token
 
 Options
-  --port <n>         Port for demo/serve (default 8787)
+  --port <n>         Port for demo/serve (default $PORT or 8787)
+  --host <addr>      serve: interface to listen on (default all)
   --sample           serve: also serve a sample site at / that sends events
-  --trust-proxy      serve: read client IPs from X-Forwarded-For (only behind your own proxy)
+  --migrate          serve: apply pending migrations before listening
+  --concurrently     migrate: build indexes with CREATE INDEX CONCURRENTLY and validate
+                     constraints outside the transaction (large tables that must keep writing)
+  --trust-proxy [h]  serve: take the client IP from header h (e.g. cf-connecting-ip), or from
+                     X-Real-IP / X-Forwarded-For without h. Only behind your own proxy.
+                     Env: DOSSIER_TRUST_PROXY.
   --dir <path>       init: project directory (default .)
   --force            init: overwrite existing files
   --return           notify-test: send a "came back" notification instead of "opened"
@@ -43,7 +51,8 @@ Environment is read from the process and from .env / .env.local in the current d
 
 function arg(name: string): string | undefined {
   const i = process.argv.indexOf(`--${name}`);
-  return i >= 0 ? process.argv[i + 1] : undefined;
+  const v = i >= 0 ? process.argv[i + 1] : undefined;
+  return v === undefined || v.startsWith('--') ? undefined : v;
 }
 const flag = (name: string) => process.argv.includes(`--${name}`);
 
@@ -68,34 +77,23 @@ function requireDb(url = databaseUrl()): Db {
   return createPgDb(url);
 }
 
-function listen(handlers: { collect: ReturnType<typeof createCollectHandler>; admin: ReturnType<typeof createAdminHandler> }, opts: { port: number; sample: boolean; replay: number; trustProxy: boolean }) {
-  const collect = toNodeListener(handlers.collect, { trustProxy: opts.trustProxy });
-  const admin = toNodeListener(handlers.admin, { trustProxy: opts.trustProxy });
-  const html = sampleSite({ replay: opts.replay });
-  const server = createServer((req, res) => {
-    const path = (req.url ?? '/').split('?')[0]!.replace(/\/+$/, '') || '/';
-    if (path === '/api/collect') return void collect(req, res);
-    if (path === '/api/admin') return void admin(req, res);
-    if (opts.sample && path === '/') {
-      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
-      return void res.end(html);
-    }
-    res.writeHead(path === '/' ? 302 : 404, path === '/' ? { location: '/api/admin' } : {});
-    res.end();
-  });
-  server.listen(opts.port, () => {
-    const base = `http://localhost:${opts.port}`;
-    console.log(`\n  Dashboard  ${base}/api/admin`);
-    if (opts.sample) console.log(`  Sample     ${base}/   (try ${base}/?to=admissions-office)`);
-    console.log(`  Collector  ${base}/api/collect\n`);
-  });
-  const stop = async () => {
-    server.close();
-    await closeDb().catch(() => {});
-    process.exit(0);
+/** Run the server until SIGINT/SIGTERM, then shut down gracefully (a second signal exits at once). */
+async function serveUntilSignal(opts: Parameters<typeof startServer>[0], banner: (url: string) => void) {
+  let running: RunningServer;
+  try {
+    running = await startServer(opts);
+  } catch (err) {
+    log('error', `could not listen on port ${opts.port}: ${err instanceof Error ? err.message : err}`);
+    process.exit(1);
+  }
+  banner(running.url);
+  let signals = 0;
+  const stop = (signal: string) => {
+    if (++signals > 1) process.exit(1);
+    void running.close(signal).then(() => process.exit(0));
   };
-  process.on('SIGINT', stop);
-  process.on('SIGTERM', stop);
+  process.on('SIGINT', () => stop('SIGINT'));
+  process.on('SIGTERM', () => stop('SIGTERM'));
 }
 
 const SHIMS: Record<string, string> = {
@@ -141,7 +139,7 @@ Next:
     case 'migrate': {
       const db = requireDb(migrationUrl());
       try {
-        const applied = await migrate(db, (m) => console.log(`  ${m}`));
+        const applied = await migrate(db, (m) => console.log(`  ${m}`), { concurrently: flag('concurrently') });
         console.log(applied.length ? `Applied ${applied.length} migration(s).` : 'Already up to date.');
       } finally {
         await db.close();
@@ -164,20 +162,59 @@ Next:
       const db = await createPgliteDb();
       await migrate(db);
       await seedDemo(db);
-      listen(
-        { collect: createCollectHandler({ db }), admin: createAdminHandler({ db, demo: true }) },
-        { port, sample: true, replay: 1, trustProxy: false },
-      );
+      await serveUntilSignal({ db, port, demo: true, sampleHtml: sampleSite({ replay: 1 }), retentionMinutes: 0 }, (base) => {
+        console.log(`\n  Dashboard  ${base}/api/admin`);
+        console.log(`  Sample     ${base}/   (try ${base}/?to=admissions-office)`);
+        console.log(`  Collector  ${base}/api/collect\n`);
+      });
       return;
     }
     case 'serve': {
+      // Containers and services get one JSON object per line; a terminal gets text.
+      if (!process.env.DOSSIER_LOG_FORMAT && !process.stdout.isTTY) setLogFormat('json');
+      const trustProxy = parseTrustProxy(
+        flag('trust-proxy') ? (arg('trust-proxy') ?? true) : (process.env.DOSSIER_TRUST_PROXY ?? false),
+      );
+      if (flag('migrate')) {
+        const mdb = requireDb(migrationUrl());
+        try {
+          const applied = await migrate(mdb, (m) => log('info', `migration ${m}`), { concurrently: flag('concurrently') });
+          log('info', applied.length ? `applied ${applied.length} migration(s)` : 'schema up to date');
+        } finally {
+          await mdb.close();
+        }
+      }
       const db = requireDb();
-      listen(
-        { collect: createCollectHandler({ db }), admin: createAdminHandler({ db }) },
-        { port, sample: flag('sample'), replay: Number(arg('replay') ?? 1), trustProxy: flag('trust-proxy') },
+      const retention = Number(process.env.DOSSIER_RETENTION_INTERVAL_MIN ?? 60);
+      await serveUntilSignal(
+        {
+          db,
+          port,
+          host: arg('host') ?? process.env.HOST ?? undefined,
+          sampleHtml: flag('sample') ? sampleSite({ replay: Number(arg('replay') ?? 1) }) : null,
+          trustProxy,
+          trustedHops: Math.max(1, Math.trunc(Number(process.env.DOSSIER_TRUST_PROXY_HOPS ?? 1)) || 1),
+          retentionMinutes: Number.isFinite(retention) && retention >= 0 ? retention : 60,
+          logRequests: ['1', 'true', 'on'].includes((process.env.DOSSIER_LOG_REQUESTS ?? '').toLowerCase()),
+        },
+        (base) =>
+          log('info', 'listening', {
+            url: base,
+            dashboard: `${base}/api/admin`,
+            collector: `${base}/api/collect`,
+            health: `${base}/api/health`,
+            version: VERSION,
+            trust_proxy: trustProxy,
+          }),
       );
       return;
     }
+    case 'site':
+      await siteCommand(process.argv.slice(3));
+      return;
+    case 'links':
+      await linksCommand(process.argv.slice(3));
+      return;
     case 'notify-test': {
       const config = getConfig();
       if (!config.notifyUrls.length) {

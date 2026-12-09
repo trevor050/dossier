@@ -7,3 +7,23 @@ export { pruneExpired, deleteVisitors, getSettings, updateSettings, type Setting
 export { computeBotScore, type BotInput, type BotVerdict } from './bot.js';
 export { buildIdentityEdges, resolveLinks, clusterVisitors } from './identity.js';
 export type { Handler, RequestContext } from './http.js';
+export { createHealthHandler, startServer, routeFor, type ServeOptions, type RunningServer } from './serve.js';
+export { parseTrustProxy } from './node.js';
+export {
+  createSite,
+  updateSite,
+  loadSites,
+  getSite,
+  resolveSite,
+  siteConfig,
+  issueServerKey,
+  siteForServerKey,
+  DEFAULT_SITE,
+  type Site,
+  type SiteSettings,
+} from './sites.js';
+export { joinSession, pagePath, FORM_SUBMIT_EVENTS, type JoinQuery, type JoinResult } from './join.js';
+export { parseServerEvents, storeServerEvents, type ServerEventInput } from './server-events.js';
+export { networkHash, networkOf, markTeamNetwork, isTeamNetwork } from './network.js';
+export { sessionScope, eventScope, type Scope } from './scope.js';
+export { verifyAccessJwt, JwksCache, AccessError, type AccessConfig, type AccessIdentity } from './cfaccess.js';

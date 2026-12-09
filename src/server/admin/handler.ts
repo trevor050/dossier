@@ -2,8 +2,11 @@ import { ADMIN_ASSETS } from '../../generated/admin-assets.js';
 import { getConfig, MIN_ADMIN_TOKEN_LENGTH, type DossierConfig } from '../config.js';
 import { getDb, type Db } from '../db.js';
 import { clientIp, HttpError, json, logError, readJsonObject, text, type Handler, type RequestContext } from '../http.js';
+import { ACCESS_HEADER, AccessError, defaultJwks, verifyAccessJwt, type JwksCache } from '../cfaccess.js';
 import { createLink, deleteLink, updateLink } from '../links.js';
 import { assertSchemaReady, SchemaNotReadyError } from '../migrations.js';
+import { markTeamNetwork, networkHash } from '../network.js';
+import { DEFAULT_SITE, loadSites, siteConfig, type Site } from '../sites.js';
 import { deleteVisitors, getSettings, pruneExpired, updateSettings } from '../retention.js';
 import { RateLimiter, readCookie, safeEqual, SESSION_COOKIE, SESSION_TTL_SECONDS, signSession, verifySession } from '../security.js';
 import * as api from './api.js';
@@ -12,6 +15,8 @@ export type AdminOptions = {
   db?: Db;
   /** Demo mode: no login, a banner, and seeded data. Only the CLI turns this on. */
   demo?: boolean;
+  /** Cloudflare Access key cache (tests inject one with a local fetcher). */
+  jwks?: JwksCache;
 };
 
 const loginLimiter = new RateLimiter(10, 15 * 60_000);
@@ -92,16 +97,44 @@ function sessionCookie(req: Request, value: string, maxAge: number): string {
     .join('; ');
 }
 
-type Auth = { ok: true } | { ok: false; response: Response };
+type Auth =
+  | { ok: true; via: 'demo' | 'token' | 'access'; email: string | null }
+  | { ok: false; response: Response };
 
-function authenticate(req: Request, config: DossierConfig, demo: boolean): Auth {
-  if (demo) return { ok: true };
+const accessConfigured = (config: DossierConfig) => Boolean(config.access.teamDomain && config.access.audiences.length);
+
+/**
+ * Dashboard authentication. DOSSIER_AUTH picks the methods: `token` (bearer or the signed
+ * session cookie from /login), `cloudflare-access` (a verified Cf-Access-Jwt-Assertion),
+ * or both, in which case a valid Access token suffices and the admin token still works.
+ */
+async function authenticate(req: Request, config: DossierConfig, demo: boolean, jwks: JwksCache): Promise<Auth> {
+  if (demo) return { ok: true, via: 'demo', email: null };
+  const tokenAllowed = config.authModes.includes('token');
+  if (config.authModes.includes('cloudflare-access')) {
+    const assertion = req.headers.get(ACCESS_HEADER);
+    if (!accessConfigured(config)) {
+      if (!tokenAllowed) return { ok: false, response: json({ error: 'access_not_configured' }, { status: 503 }) };
+    } else if (assertion) {
+      try {
+        const identity = await verifyAccessJwt(assertion, config.access, jwks);
+        return { ok: true, via: 'access', email: identity.email };
+      } catch (err) {
+        if (!(err instanceof AccessError)) logError('admin:access', err);
+        if (!tokenAllowed) {
+          return { ok: false, response: json({ error: 'access_denied', message: err instanceof Error ? err.message : 'denied' }, { status: 403 }) };
+        }
+      }
+    } else if (!tokenAllowed) {
+      return { ok: false, response: json({ error: 'access_required' }, { status: 401 }) };
+    }
+  }
   const token = config.adminToken;
   if (!token) return { ok: false, response: json({ error: 'not_configured' }, { status: 503 }) };
   if (token.length < MIN_ADMIN_TOKEN_LENGTH) return { ok: false, response: json({ error: 'weak_token' }, { status: 503 }) };
   const bearer = req.headers.get('authorization');
-  if (bearer?.toLowerCase().startsWith('bearer ') && safeEqual(bearer.slice(7).trim(), token)) return { ok: true };
-  if (verifySession(token, readCookie(req, SESSION_COOKIE))) return { ok: true };
+  if (bearer?.toLowerCase().startsWith('bearer ') && safeEqual(bearer.slice(7).trim(), token)) return { ok: true, via: 'token', email: null };
+  if (verifySession(token, readCookie(req, SESSION_COOKIE))) return { ok: true, via: 'token', email: null };
   return { ok: false, response: json({ error: 'unauthorized' }, { status: 401 }) };
 }
 
@@ -130,8 +163,13 @@ function strArray(v: unknown, max = 100): string[] {
   return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && x.length <= 128).slice(0, max) : [];
 }
 
+function publicSite(s: Site) {
+  return { id: s.id, name: s.name, hosts: s.hosts, team: s.settings.team === true };
+}
+
 export function createAdminHandler(options: AdminOptions = {}): Handler {
   const demo = options.demo === true;
+  const jwks = options.jwks ?? defaultJwks;
   return async (req: Request, ctx?: RequestContext) => {
     const url = new URL(req.url, 'http://localhost');
     const assetName = url.searchParams.get('asset');
@@ -139,23 +177,41 @@ export function createAdminHandler(options: AdminOptions = {}): Handler {
     const route = url.searchParams.get('api');
     if (!route) return req.method === 'GET' ? page(demo) : text('Method not allowed', 405);
 
-    const config = getConfig();
+    const base = getConfig();
     const db = options.db ?? getDb();
 
     try {
       if (route === 'status') {
-        const auth = authenticate(req, config, demo);
+        const auth = await authenticate(req, base, demo, jwks);
+        let sites: ReturnType<typeof publicSite>[] = [];
+        if (auth.ok && db) {
+          try {
+            await assertSchemaReady(db);
+            sites = (await loadSites(db)).map(publicSite);
+          } catch {
+            // reported by the data routes
+          }
+        }
         return json({
           demo,
           authed: auth.ok,
+          auth_via: auth.ok ? auth.via : null,
+          email: auth.ok ? auth.email : null,
+          auth_modes: base.authModes,
+          access_configured: accessConfigured(base),
           db_configured: Boolean(db),
-          token_configured: Boolean(config.adminToken),
-          token_too_short: Boolean(config.adminToken && config.adminToken.length < MIN_ADMIN_TOKEN_LENGTH),
+          token_configured: Boolean(base.adminToken),
+          token_too_short: Boolean(base.adminToken && base.adminToken.length < MIN_ADMIN_TOKEN_LENGTH),
+          sites,
+          // The team toggle only matters once something can mark a network as team.
+          team_exclusion: base.authModes.includes('cloudflare-access') || sites.some((s) => s.team),
         });
       }
 
       if (route === 'login') {
         if (req.method !== 'POST' || !sameOrigin(req)) return text('Forbidden', 403);
+        if (!base.authModes.includes('token')) return json({ error: 'token_disabled' }, { status: 403 });
+        const config = base;
         if (!loginLimiter.take(clientIp(req, ctx) ?? 'unknown')) return json({ error: 'too_many_attempts' }, { status: 429 });
         const token = config.adminToken;
         if (!token || token.length < MIN_ADMIN_TOKEN_LENGTH) return json({ error: 'not_configured' }, { status: 503 });
@@ -171,42 +227,59 @@ export function createAdminHandler(options: AdminOptions = {}): Handler {
         return json({ ok: true }, { headers: { 'set-cookie': sessionCookie(req, '', 0) } });
       }
 
-      const auth = authenticate(req, config, demo);
+      const auth = await authenticate(req, base, demo, jwks);
       if (!auth.ok) return auth.response;
       if (!db) return json({ error: 'no_database' }, { status: 503 });
       await assertSchemaReady(db);
+
+      // Someone signed in through Cloudflare Access is staff: their network is team for the day.
+      if (auth.via === 'access') {
+        const hash = await networkHash(db, clientIp(req, ctx));
+        if (hash) await markTeamNetwork(db, hash, 'access');
+      }
+
+      // Every data route is scoped to one site (`?site=`, default `default`).
+      const siteId = q(url, 'site') ?? DEFAULT_SITE;
+      const site = (await loadSites(db)).find((s) => s.id === siteId);
+      if (!site) return json({ error: 'unknown_site' }, { status: 404 });
+      const config = siteConfig(base, site);
+      const scope = { siteId, includeStaff: url.searchParams.get('staff') === '1' };
 
       if (req.method === 'GET') {
         const includeBots = url.searchParams.get('bots') === '1';
         switch (route) {
           case 'overview':
-            return json(await api.overview(db, config, { days: days(url), includeBots }));
+            return json(await api.overview(db, config, { ...scope, days: days(url), includeBots }));
           case 'person': {
             const id = q(url, 'id');
             if (!id) return json({ error: 'missing id' }, { status: 400 });
-            const data = await api.person(db, config, id, days(url, 3650));
+            const data = await api.person(db, config, siteId, id, days(url, 3650), scope.includeStaff);
             return data ? json(data) : json({ error: 'not_found' }, { status: 404 });
           }
           case 'session': {
             const sid = q(url, 'sid');
             if (!sid) return json({ error: 'missing sid' }, { status: 400 });
-            const data = await api.session(db, config, sid);
+            const data = await api.session(db, config, siteId, sid, scope.includeStaff);
             return data ? json(data) : json({ error: 'not_found' }, { status: 404 });
           }
           case 'replay': {
             const sid = q(url, 'sid');
             if (!sid) return json({ error: 'missing sid' }, { status: 400 });
             const from = Number(url.searchParams.get('from') ?? 0);
-            return json(await api.replay(db, sid, Number.isFinite(from) ? from : 0));
+            return json(await api.replay(db, siteId, sid, Number.isFinite(from) ? from : 0));
           }
           case 'map':
-            return json(await api.map(db, config, { days: days(url, 365), includeBots }));
+            return json(await api.map(db, config, { ...scope, days: days(url, 365), includeBots }));
           case 'bots':
-            return json(await api.bots(db, days(url, 30)));
+            return json(await api.bots(db, siteId, days(url, 30)));
           case 'content':
-            return json(await api.content(db, days(url, 30)));
+            return json(await api.content(db, { ...scope, days: days(url, 30) }));
           case 'settings':
-            return json(await api.settings(db, config));
+            return json(await api.settings(db, config, site));
+          case 'sites':
+            return json({ sites: (await loadSites(db)).map(publicSite) });
+          case 'links':
+            return json({ links: await api.links(db, siteId) });
           default:
             return json({ error: 'unknown route' }, { status: 404 });
         }
@@ -218,35 +291,47 @@ export function createAdminHandler(options: AdminOptions = {}): Handler {
         return json({ error: 'Disabled in demo mode' }, { status: 403 });
       }
       const body = await readJsonObject(req, 16_384);
+      // Visitor commands only touch visitors of this site.
+      const siteVids = async () => {
+        const { rows } = await db.query<{ vid: string }>(`SELECT vid FROM visitors WHERE vid = ANY($1::text[]) AND site_id = $2`, [
+          strArray(body.vids),
+          siteId,
+        ]);
+        return rows.map((r) => r.vid);
+      };
       switch (route) {
         case 'links':
           try {
-            return json({ link: await createLink(db, body) });
+            return json({ link: await createLink(db, siteId, body) });
           } catch (err) {
             return json({ error: err instanceof Error ? err.message : 'invalid link' }, { status: 400 });
           }
         case 'link': {
           const id = typeof body.id === 'string' ? body.id : null;
           if (!id) return json({ error: 'missing id' }, { status: 400 });
-          if (body.delete === true) await deleteLink(db, id);
-          else await updateLink(db, id, body);
+          if (body.delete === true) {
+            if (demo && body.purge === true) return json({ error: 'Disabled in demo mode' }, { status: 403 });
+            const result = await deleteLink(db, siteId, id, { purge: body.purge === true });
+            return result.deleted ? json({ ok: true, ...result }) : json({ error: 'not_found' }, { status: 404 });
+          }
+          await updateLink(db, siteId, id, body);
           return json({ ok: true });
         }
         case 'label': {
-          const vids = strArray(body.vids);
+          const vids = await siteVids();
           const label = typeof body.label === 'string' ? body.label.trim().slice(0, 80) || null : null;
           await db.query(`UPDATE visitors SET label = $2 WHERE vid = ANY($1::text[])`, [vids, label]);
           return json({ ok: true });
         }
         case 'mark': {
-          const vids = strArray(body.vids);
+          const vids = await siteVids();
           const isBot = typeof body.is_bot === 'boolean' ? body.is_bot : null;
           await db.query(`UPDATE visitors SET bot_override = $2 WHERE vid = ANY($1::text[])`, [vids, isBot]);
           if (isBot != null) await db.query(`UPDATE sessions SET is_bot = $2 WHERE vid = ANY($1::text[])`, [vids, isBot]);
           return json({ ok: true });
         }
         case 'delete':
-          return json(await deleteVisitors(db, strArray(body.vids)));
+          return json(await deleteVisitors(db, await siteVids()));
         case 'prune':
           return json(await pruneExpired(db, await getSettings(db), 5000));
         case 'settings':

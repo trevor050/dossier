@@ -16,7 +16,9 @@ export type NoticeKind = 'first' | 'return';
 
 export type Notice = {
   kind: NoticeKind;
-  link: { id: string; slug: string; label: string };
+  link: { id: string; slug: string; label: string; test?: boolean };
+  /** The visit came from a team network (see network.ts). */
+  staff?: boolean;
   vid: string;
   sid: string;
   page: string | null;
@@ -77,7 +79,9 @@ function ago(from: Date, to: Date): string {
 }
 
 export function describeNotice(n: Notice): { title: string; lines: Array<[string, string]>; text: string } {
-  const title = n.kind === 'first' ? `${n.link.label} opened your link` : `${n.link.label} is back`;
+  const base = n.kind === 'first' ? `${n.link.label} opened your link` : `${n.link.label} is back`;
+  // Test links and team traffic still notify (that is how a setup is verified), but say so up front.
+  const title = n.link.test ? `[test link] ${base}` : n.staff ? `[team] ${base}` : base;
   const place = n.location ? [n.location.city, n.location.region, n.location.country].filter(Boolean).join(', ') : '';
   const device = [n.device.browser, n.device.os && `on ${n.device.os}`].filter(Boolean).join(' ');
   const lines: Array<[string, string]> = [];
@@ -232,7 +236,8 @@ export async function claimNotice(
   else if (returnHours > 0 && previousAt && Date.now() - previousAt.getTime() >= returnHours * 3_600_000) kind = 'return';
   else return null;
   const { rows: claimed } = await db.query<{ kind: NoticeKind }>(
-    `INSERT INTO link_notices (link_id, sid, kind) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING RETURNING kind`,
+    `INSERT INTO link_notices (link_id, sid, kind, site_id) VALUES ($1, $2, $3, (SELECT site_id FROM links WHERE id = $1))
+     ON CONFLICT DO NOTHING RETURNING kind`,
     [linkId, sid, kind],
   );
   return claimed.length ? { kind, previousAt: kind === 'return' ? previousAt : null } : null;
@@ -247,6 +252,9 @@ export type OpenedVisit = {
   geo: { city?: string | null; region?: string | null; country?: string | null } | null;
   userAgent: string;
   requestUrl: string;
+  staff?: boolean;
+  /** Site of the visit; non-default sites get `?site=` on the dashboard link. */
+  siteId?: string;
 };
 
 /** Claim, build and send a notice for a link visit. Never throws. */
@@ -254,8 +262,8 @@ export async function notifyLinkVisit(db: Db, config: DossierConfig, visit: Open
   try {
     const claim = await claimNotice(db, visit.linkId, visit.sid, config.notifyReturnHours);
     if (!claim) return;
-    const { rows } = await db.query<{ id: string; slug: string; label: string }>(
-      `SELECT id, slug, label FROM links WHERE id = $1`,
+    const { rows } = await db.query<{ id: string; slug: string; label: string; test: boolean }>(
+      `SELECT id, slug, label, test FROM links WHERE id = $1`,
       [visit.linkId],
     );
     const link = rows[0];
@@ -263,7 +271,8 @@ export async function notifyLinkVisit(db: Db, config: DossierConfig, visit: Open
     const device = parseUserAgent(visit.userAgent);
     const notice: Notice = {
       kind: claim.kind,
-      link,
+      link: link.test ? link : { id: link.id, slug: link.slug, label: link.label },
+      staff: visit.staff === true,
       vid: visit.vid,
       sid: visit.sid,
       page: visit.page,
@@ -272,7 +281,9 @@ export async function notifyLinkVisit(db: Db, config: DossierConfig, visit: Open
       device,
       at: new Date(),
       previousAt: claim.previousAt,
-      dashboardUrl: `${dashboardBase(config.publicUrl, visit.requestUrl)}#/p/${encodeURIComponent(visit.vid)}`,
+      dashboardUrl: `${dashboardBase(config.publicUrl, visit.requestUrl)}${
+        visit.siteId && visit.siteId !== 'default' ? `?site=${encodeURIComponent(visit.siteId)}` : ''
+      }#/p/${encodeURIComponent(visit.vid)}`,
     };
     const error = await sendNotice(config, notice);
     await db.query(`UPDATE link_notices SET sent_at = CASE WHEN $3::text IS NULL THEN NOW() END, error = $3 WHERE link_id = $1 AND sid = $2`, [
