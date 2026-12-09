@@ -496,8 +496,21 @@ export async function detectMoments(db: Db, site: Site, opts: DetectOptions = {}
   const conversions = new Set((site.settings.conversion_events ?? 'contact,form_delivered,contact_submitted').split(',').map((x) => x.trim().toLowerCase()));
   if (want('contact')) {
     const contacts: Array<{ t: number; type: string; page: string | null; net: string | null; data: Record<string, unknown> | null; s: SessionFacts | null; staff: boolean }> = [];
+    // The key carries the conversion line's own network (as the reference's does), not the visit's.
+    const ownNet = new Map<string, string>();
+    if (sessions.size) {
+      const { rows } = await db.query<{ sid: string; ts: Date | string; type: string; net_hash: string }>(
+        `SELECT sid, ts, type, net_hash FROM events WHERE site_id = $1 AND sid = ANY($2::text[]) AND source = 'server' AND type = ANY($3::text[]) AND net_hash IS NOT NULL`,
+        [site.id, [...sessions.keys()], [...conversions]],
+      );
+      for (const r of rows) ownNet.set(`${r.sid}|${+new Date(r.ts)}|${r.type}`, r.net_hash);
+    }
     for (const s of sessions.values()) {
-      for (const e of s.visit.events) if (e.server && conversions.has(e.type) && e.ts >= windowStart) contacts.push({ t: e.ts, type: e.type, page: e.page, net: [...s.nets][0] ?? null, data: e.data, s, staff: s.visit.staff });
+      for (const e of s.visit.events) {
+        if (!e.server || !conversions.has(e.type) || e.ts < windowStart) continue;
+        const net = ownNet.get(`${s.visit.sid}|${e.ts}|${e.type}`) ?? [...s.nets][0] ?? null;
+        contacts.push({ t: e.ts, type: e.type, page: e.page, net, data: e.data, s, staff: s.visit.staff });
+      }
     }
     for (const e of unattached) if (conversions.has(e.type)) contacts.push({ t: e.ts, type: e.type, page: e.page, net: e.net, data: e.data, s: null, staff: e.staff });
     for (const c of contacts) {

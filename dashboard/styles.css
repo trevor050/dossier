@@ -2807,6 +2807,10 @@ table.t td a:hover {
   align-items: center;
   gap: 8px;
 }
+.alerts .rule-triggers {
+  display: block;
+  font-weight: 400;
+}
 .alerts tr.off td {
   opacity: 0.55;
 }

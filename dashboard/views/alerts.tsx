@@ -95,7 +95,7 @@ export function AlertsPanel({ demo }: { demo: boolean }) {
                       <input type="checkbox" checked={r.enabled} disabled={demo} onChange={() => act('alert_rule', { id: r.id, enabled: !r.enabled }, `${r.name} ${r.enabled ? 'disabled' : 'enabled'}.`)} />
                       <b>{r.name}</b>
                     </label>
-                    <span class="muted small">
+                    <span class="muted small rule-triggers">
                       {r.spec.triggers.map((t) => label(t.type) + (t.subjects === 'named' ? ' (with a named lead)' : '')).join(' · ')}
                       {r.spec.throttle_minutes ? ` · at most every ${r.spec.throttle_minutes} min per lead` : ''}
                     </span>
@@ -118,7 +118,8 @@ export function AlertsPanel({ demo }: { demo: boolean }) {
                       <button
                         type="button"
                         aria-pressed={!r.shadow}
-                        disabled={demo || !r.shadow}
+                        disabled={demo || !r.shadow || data.mode !== 'on'}
+                        title={data.mode !== 'on' ? `DOSSIER_ALERTS=${data.mode} keeps every rule in shadow` : undefined}
                         onClick={() => confirm(`Send "${r.name}" alerts for real?`) && act('alert_rule', { id: r.id, shadow: false }, `${r.name}: live.`)}
                       >
                         Live
