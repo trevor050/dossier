@@ -96,7 +96,8 @@ export async function siteCommand(argv: string[]): Promise<void> {
     console.log(SITE_HELP);
     return;
   }
-  const { opts, positional, str } = parse(rest, ['rotate']);
+  // `--team` is a plain flag for add; set takes `--team true|false`.
+  const { opts, positional, str } = parse(rest, cmd === 'add' ? ['rotate', 'team'] : ['rotate']);
   await withDb(async (db) => {
     switch (cmd) {
       case 'list': {

@@ -2,12 +2,18 @@
 
 The short version is in the [README](../README.md#set-it-up-for-real-about-ten-minutes). This page has a guide per platform, every option, and what to check when something does not show up.
 
+- [Installing](#installing)
 - [Database](#database)
 - [Vercel: plain HTML](#vercel-plain-html)
 - [Vercel: Astro (static)](#vercel-astro-static)
 - [Vercel: Vite and other single-page apps](#vercel-vite-and-other-single-page-apps)
 - [Vercel: Next.js](#vercel-nextjs)
-- [Anywhere else: `dossier serve`](#anywhere-else-dossier-serve)
+- [Anywhere else: `dossier serve` and Docker](#anywhere-else-dossier-serve-and-docker)
+- [Sites](#sites)
+- [Server events](#server-events)
+- [Team exclusion](#team-exclusion)
+- [Dashboard sign-in](#dashboard-sign-in)
+- [Links from the command line](#links-from-the-command-line)
 - [Privacy modes](#privacy-modes)
 - [Notifications](#notifications)
 - [Goals](#goals)
@@ -22,6 +28,20 @@ The short version is in the [README](../README.md#set-it-up-for-real-about-ten-m
 - [Limits and abuse handling](#limits-and-abuse-handling)
 - [Troubleshooting](#troubleshooting)
 
+## Installing
+
+```bash
+npm install @trevor050/dossier
+```
+
+Until the package is published to npm, install a release tarball from GitHub instead. Each release has the `npm pack` output attached:
+
+```bash
+npm install https://github.com/trevor050/dossier/releases/download/v0.4.0/trevor050-dossier-0.4.0.tgz
+```
+
+npm records the URL in `package.json` and the lockfile, so deploys (Vercel included) install the same file. To upgrade, install the next release's URL. Installing straight from the repository (`npm install github:trevor050/dossier#v0.4.0`) also works but builds the package during install, which needs its dev dependencies and takes longer.
+
 ## Database
 
 Dossier needs Postgres 14 or newer (CI tests 16). The tables are created by `npx dossier migrate`; run it once after installing and again after every upgrade. It only applies what is new, and the collector refuses to store anything until it has run.
@@ -35,6 +55,16 @@ npx dossier migrate
 ```
 
 The integration sets `DATABASE_URL` (pooled) for the runtime and `DATABASE_URL_UNPOOLED` / `POSTGRES_URL_NON_POOLING` (direct) as well. Dossier uses the pooled URL at runtime and `npx dossier migrate` prefers the direct one, so there is nothing to choose. If your provider names them differently, set `DOSSIER_MIGRATE_URL` to the direct connection.
+
+**Migrating production after an upgrade.** `vercel env pull` writes the development environment by default, and `dossier migrate` reads `.env` and `.env.local`. To migrate the production database without overwriting your local files, pull production into a temporary file and export it for one command:
+
+```bash
+vercel env pull /tmp/dossier-prod.env --environment=production --yes
+( set -a; . /tmp/dossier-prod.env; set +a; npx dossier migrate )
+rm /tmp/dossier-prod.env
+```
+
+Run it before (or right after) deploying the new version: until the schema matches, the collector answers 503 and drops events, and the dashboard shows a "run migrate" message. Migrations only add tables, columns and indexes, so running them before the deploy is safe for the old version too.
 
 ### Any other Postgres
 
@@ -210,15 +240,105 @@ export default function NotFound() {
 
 The handlers need the Node.js runtime (they use `pg` and `node:crypto`), not the Edge runtime.
 
-## Anywhere else: `dossier serve`
+## Anywhere else: `dossier serve` and Docker
 
 ```bash
 DATABASE_URL=postgres://... DOSSIER_ADMIN_TOKEN=... npx dossier serve --port 8787
 ```
 
-This serves `/api/collect` and `/api/admin` from a plain Node server. Put it behind your own reverse proxy on the same domain as your site, and add `--trust-proxy` so client IPs come from `X-Forwarded-For` (without it, the socket address is used, which is right only when nothing sits in front).
+This serves the collector, the dashboard and a health check from one Node server, with graceful shutdown, JSON logs and a retention job. The routes work under any path prefix (`/api/collect`, `/a/collect`, `/collect`), so a site can proxy a path of its own domain to Dossier. Behind a proxy, pass `--trust-proxy <header>` (for example `cf-connecting-ip`) so client IPs come from the header your proxy sets. [self-host.md](self-host.md) covers Docker, Docker Compose with Postgres, Cloudflare Tunnel and Access, and same-origin proxying.
 
 For other runtimes, `@trevor050/dossier/server` exports `createCollectHandler()` and `createAdminHandler()`, both `(Request, context?) => Promise<Response>`, plus `toNodeListener()` for Node's `http` module. The optional context takes `{ ip, waitUntil }`; pass your platform's `waitUntil` (Cloudflare's `ctx.waitUntil`, for example) so notifications are sent after the response. On Vercel it is found automatically.
+
+## Sites
+
+One Dossier instance can collect for several sites, each with its own visitors, links, settings and server key. Data never crosses sites: the same person on two sites is two unrelated visitors. Separate organizations should still use separate instances (separate databases).
+
+A single-site install needs none of this. Its data lives in the `default` site, whose allowed hosts are `DOSSIER_ALLOWED_HOSTS` plus the collector's own host, exactly as in 0.3.
+
+```bash
+npx dossier site add shop --name "Shop" --hosts shop.example.com,www.shop.example.com
+npx dossier site set shop ip_storage=truncated goals=signup:Signed\ up
+npx dossier site list
+```
+
+Put the same script tag on each site, pointing at the shared collector (or at a path the site proxies to it). The collector picks the site from the page's origin: the site whose `hosts` contain it, else the `default` site's 0.3 rules, else the request is refused. Hosts can be exact (`shop.example.com`) or `*.example.com` for any subdomain, and a host belongs to one site. Changes apply to running servers within 30 seconds.
+
+`dossier site set <id>` takes `--name`, `--hosts a,b` (replaces the list), `--add-host`, `--remove-host`, `--team true|false`, and `key=value` settings (`key=` removes one). Each setting falls back to the environment when unset:
+
+| Setting | Environment fallback | |
+| --- | --- | --- |
+| `ip_storage` | `DOSSIER_IP_STORAGE` | `full`, `truncated` or `none` |
+| `goals` | `DOSSIER_GOALS` | Same syntax |
+| `notify_url`, `notify_format`, `notify_return_hours` | `DOSSIER_NOTIFY_*` | Link notifications for this site |
+| `bot_threshold`, `link_threshold` | `BOT_SCORE_THRESHOLD`, `DOSSIER_LINK_THRESHOLD` | |
+| `team` | | Mark the site as a team site ([team exclusion](#team-exclusion)) |
+| `persist`, `link_params`, `opt_out_param`, `sections` | | Recorded for reference and snippets; the tracker still takes these as script options |
+
+The dashboard shows a site switcher when there is more than one site, and every admin API route takes `?site=<id>` (default `default`). Cookieless visitors get per-site ids, and a site with several hosts keeps one id per visitor across them.
+
+## Server events
+
+Some events only a backend knows: a contact form that was actually delivered, a payment, a lookup. A site's backend can send them with the site's server key:
+
+```bash
+npx dossier site key shop            # prints the key once; --rotate replaces it
+```
+
+```bash
+curl -X POST 'https://dossier.example.com/api/collect?kind=server' \
+  -H "authorization: Bearer $DOSSIER_SERVER_KEY" -H 'content-type: application/json' \
+  -d '{"events":[{"name":"form_delivered","page":"/contact","ip":"203.0.113.7","props":{"topic":"quote"}}]}'
+```
+
+Each event takes `name` (required, like a custom event name), and optionally `ts` (ISO 8601, within the last 7 days), `sid` and `vid` (the browser's ids, if your backend has them), `page`, `props` (an object, at most 4 KB of JSON), `ip` (the visitor's, used in memory to compute the day's network hash and never stored), and `staff: true`. A `ua` field is accepted and ignored. A request carries at most 100 events and 256 KB. The key is stored hashed and decides the site; `?site=` is optional and must match it.
+
+The response lists, per event, the session it was attached to and how:
+
+```json
+{"ok":true,"site":"shop","events":[{"id":123,"sid":"k2...","joined":"form","staff":false}]}
+```
+
+An event with a `sid` of the same site is attached to that session (`"joined": "sid"`). Otherwise it is joined to at most one session of the same site, never one that started after the event, never a bot:
+
+1. `form`: a session that sent `form_submit` (the tracker's `forms: true`) within 120 seconds before the event, on the event's page if one is given;
+2. `page`: else a session that was on the event's page (query string ignored) within 30 minutes before it.
+
+With `ip`, only sessions from the same network that day qualify and the most recent wins. Without `ip` (or `vid`), a rule only matches when exactly one session qualifies, because page and time alone cannot tell two simultaneous visitors apart. An event that matches nothing is stored without a session. The join is exported as `joinSession` from `@trevor050/dossier/server` for other ingest paths.
+
+## Team exclusion
+
+Visits by you and your team skew small sites. Besides the [opt-out parameters](#staff-and-opt-out-parameters), Dossier recognizes team networks per UTC day:
+
+- **Team sites.** `npx dossier site add staff --hosts staff.example.com --team` (or `site set <id> --team true`). Any network that loads a team site is a team network for the rest of that UTC day, on every site of the instance, including its visits earlier that day. Bots do not count.
+- **Cloudflare Access.** A network that opens the dashboard through [Cloudflare Access](#dashboard-sign-in) is a team network for the day.
+- **Server events** with `staff: true`, or sent with the IP of a team network, are flagged too.
+
+Flagged visits and events are kept but left out of views, with a "team visits hidden" count; the Team checkbox in the dashboard (or `?staff=1` on the API) includes them. A network is the full IPv4 address or IPv6 /64, compared as a salted daily hash ([privacy](privacy.md#multi-site-and-team-exclusion)), so a shared public IP (a café, a carrier's NAT) is flagged for everyone on it that day.
+
+## Dashboard sign-in
+
+`DOSSIER_AUTH` picks how the dashboard authenticates: `token` (the default: `DOSSIER_ADMIN_TOKEN`, as a bearer header or the sign-in form), `cloudflare-access`, or `token,cloudflare-access` for either.
+
+With Cloudflare Access, Dossier verifies the `Cf-Access-Jwt-Assertion` header on every request: an RS256 signature by a key from your team's `https://<team>.cloudflareaccess.com/cdn-cgi/access/certs` (cached for an hour, refetched when Cloudflare rotates keys), the issuer, the application's audience tag, and the expiry. The header is never trusted without that check, so a request that bypasses Cloudflare cannot fake it.
+
+| Variable | |
+| --- | --- |
+| `DOSSIER_CF_TEAM_DOMAIN` | `yourteam.cloudflareaccess.com` |
+| `DOSSIER_CF_AUD` | The Access application's audience (AUD) tag. Comma-separate several. |
+| `DOSSIER_ADMIN_EMAILS` | Optional allowlist on top of your Access policy: addresses and `@domain` entries. Service tokens have no email and are refused when this is set. |
+
+Setup steps are in [self-host.md](self-host.md#cloudflare-access).
+
+## Links from the command line
+
+```bash
+npx dossier links add "Recruiter, Northwind" [--slug northwind] [--path /work] [--note "..."] [--test] [--site shop]
+npx dossier links list [--site shop]
+npx dossier links rm northwind [--purge]
+```
+
+`add` prints the URL to send. With `DATABASE_URL` set the commands use the database directly; otherwise they call the admin API at `DOSSIER_PUBLIC_URL` with `DOSSIER_ADMIN_TOKEN`. A `--test` link is badged in the dashboard and its notifications start with `[test link]`, for verifying a setup. `rm` keeps the link's visits (unlinked) unless `--purge` is given, which deletes every visit that came through the link and any visitor left with nothing else.
 
 ## Privacy modes
 
@@ -347,6 +467,14 @@ Each entry is an event name, optionally followed by `:` and the label to show. L
 | `DOSSIER_MAX_EVENTS_PER_SESSION` | `5000` | Events stored per session. |
 | `DOSSIER_DB_POOL_MAX` | `3` | Postgres connections per instance. |
 | `DOSSIER_DB_SSL` | | `no-verify` to skip TLS certificate checks. |
+| `DOSSIER_AUTH` | `token` | Dashboard sign-in: `token`, `cloudflare-access`, or both comma-separated ([sign-in](#dashboard-sign-in)). |
+| `DOSSIER_CF_TEAM_DOMAIN`, `DOSSIER_CF_AUD` | | Cloudflare Access team domain and application audience tag. |
+| `DOSSIER_ADMIN_EMAILS` | | Optional allowlist for Access sign-ins (addresses, `@domain`). |
+| `PORT`, `HOST` | `8787`, all | `dossier serve` port and interface (`--port`, `--host` win). |
+| `DOSSIER_TRUST_PROXY` | off | `dossier serve`: header to take the client IP from (`cf-connecting-ip`, `x-forwarded-for`), or `true` for X-Real-IP / X-Forwarded-For. Same as `--trust-proxy`. |
+| `DOSSIER_RETENTION_INTERVAL_MIN` | `60` | `dossier serve`: minutes between retention runs; `0` turns the job off. |
+| `DOSSIER_LOG_FORMAT` | `text` (`json` off a TTY) | `json` for one JSON object per line. `dossier serve` uses JSON when stdout is not a terminal. |
+| `DOSSIER_LOG_REQUESTS` | off | `1` logs one line per request (method, path, status, time; never IPs). |
 
 ## The script tag
 

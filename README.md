@@ -98,7 +98,7 @@ export const dossier = initDossier({ persist: 'link', ignore: import.meta.env.DE
 
 **5. Deploy, open `/api/admin`, sign in, make your links.**
 
-Step-by-step guides for plain HTML, Astro, Vite, Next.js and a plain Node server (`npx dossier serve`), plus every option and environment variable, are in [docs/setup.md](docs/setup.md).
+Step-by-step guides for plain HTML, Astro, Vite, Next.js and a plain Node server (`npx dossier serve`), plus every option and environment variable, are in [docs/setup.md](docs/setup.md). To run it on your own box (Docker, Docker Compose with Postgres, Cloudflare Tunnel and Access), see [docs/self-host.md](docs/self-host.md). One instance can serve several sites, each with its own data, settings and server key for backend events ([sites](docs/setup.md#sites)).
 
 ## Get notified
 
@@ -179,6 +179,7 @@ With all of it off, everything still works; you just see less about where people
 your site ──<script src=/api/collect>──▶ GET  /api/collect   tracker script, lazy replay/fingerprint chunks
           ──events, summaries────────▶ POST /api/collect   validate → bot score → enrich → Postgres → notify
           ──replay chunks────────────▶ POST /api/collect?kind=replay
+your backend ──bearer server key─────▶ POST /api/collect?kind=server   joined to a session when one matches
 you ──────────────────────────────────▶      /api/admin     dashboard (Preact, bundled in) + JSON API
 ```
 
@@ -187,6 +188,7 @@ you ─────────────────────────�
 - **Identity** (`src/server/identity.ts`): every request in full tracking mode adds weighted, time-decaying edges between the visitor id, session cookie, optional fingerprint and IP + user agent (never IP alone). A chain of evidence is only as strong as its links (product), and independent shared signals add up (noisy-or). Visitors above 0.5 confidence are grouped. Cookieless visitors (`src/server/cookieless.ts`) get a daily salted hash instead and never join the graph. See [docs/identity.md](docs/identity.md).
 - **Bots** (`src/server/bot.ts`): additive score from the user agent, `navigator.webdriver`, missing Accept-Language, datacenter networks, request velocity and zero-interaction sessions. Bots are kept out of People, the map, the identity graph and notifications, and you can override either way.
 - **Notifications** (`src/server/notify.ts`): claimed in a table so each open is sent once across instances, then posted in the background with the platform's `waitUntil`.
+- **Sites** (`src/server/sites.ts`): every row carries a `site_id`; the collector picks the site from the page's origin, and identity, salts and links never cross sites. Team networks (`src/server/network.ts`) are a salted daily hash of the client network, shared across sites only to leave your own traffic out.
 - **Postgres** with versioned migrations (`npx dossier migrate`). Demo mode and the tests use PGlite, so the same SQL runs everywhere.
 
 ## Development
