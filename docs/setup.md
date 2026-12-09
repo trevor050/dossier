@@ -24,6 +24,7 @@ The short version is in the [README](../README.md#set-it-up-for-real-about-ten-m
 - [Web vitals, errors and 404s](#web-vitals-errors-and-404s)
 - [Forms](#forms)
 - [Chat widgets](#chat-widgets)
+- [Inbox: form submissions and chats](inbox.md)
 - [Staff and opt-out parameters](#staff-and-opt-out-parameters)
 - [Limits and abuse handling](#limits-and-abuse-handling)
 - [Troubleshooting](#troubleshooting)
@@ -143,7 +144,7 @@ import { dossier } from '../scripts/dossier';
 document.querySelector('a[href^="mailto:"]')?.addEventListener('click', () => dossier.track('contact_intent', { kind: 'email' }));
 ```
 
-With Astro's client router (`<ClientRouter />`) navigations are `pushState` calls; Dossier records them as `pageview` events within the same page load. Without it, every page is a fresh load and gets its own summary; the collector adds them together.
+With Astro's client router (`<ClientRouter />`) navigations are `pushState` calls. Since 0.4 each navigation to another path starts a new page view: the tracker reports the outgoing page's engaged time, scroll and sections, then measures the next page from zero, so client-routed pages get the same per-page numbers as full page loads. A change of query string or hash alone stays in the same page view. Without a client router, every page is a fresh load and gets its own summary; either way the collector adds them together for the visit.
 
 Two things to check on Astro projects:
 
@@ -307,6 +308,10 @@ An event with a `sid` of the same site is attached to that session (`"joined": "
 2. `page`: else a session that was on the event's page (query string ignored) within 30 minutes before it.
 
 With `ip`, only sessions seen on the same network that day, at or before the event, qualify, and the most recent wins. If the event's day is so old that its network salt is already deleted, the IP can no longer be compared and the event is stored without a session rather than joined on page and time alone. Without `ip` (or `vid`), a rule only matches when exactly one session qualifies, because page and time alone cannot tell two simultaneous visitors apart. An event that matches nothing is stored without a session. The join is exported as `joinSession` from `@trevor050/dossier/server` for other ingest paths.
+
+## Inbox
+
+Form submissions your backend posts with the server key (`?kind=message`) and captured chat conversations are kept in the dashboard's Inbox, joined to the visit that led to them, until you delete them. See [inbox.md](inbox.md) for the API, a Next.js example, chat capture and the `dossier inbox` command.
 
 ## Team exclusion
 
@@ -636,7 +641,7 @@ dossier.chat({ event: 'message', from: 'operator', text }); // or from: 'bot'
 dossier.chat({ event: 'form', fields });              // a pre-chat form
 ```
 
-Every call is counted as a `chat` event (with `event`, `from`, and timing for `click`, `ready` and `fail`), which feeds the chat funnel. Message text and form fields are sent only when you set `chatCapture: true`: then each call that has them is also posted to `<collector>?kind=chat` for the inbox. Capturing chat text is personal data; say so in your privacy notice. Until the inbox is in place, the collector validates these requests and discards the text.
+Every call is counted as an event, stored as `chat_<event>` (`chat_click`, `chat_ready`, `chat_fail`, `chat_open`, `chat_close`, `chat_start`, `chat_form`), with a message stored as `chat_message` from the visitor or `chat_reply` from an operator or bot. Each carries `event`, `from`, and timing for `click`, `ready` and `fail`, and together they feed the chat funnel. Message text and form fields are sent only when you set `chatCapture: true`: then each call that has them is also posted to `<collector>?kind=chat` for the inbox. Capturing chat text is personal data; say so in your privacy notice. The collector stores the text in the [inbox](inbox.md) only on sites with `chat_capture` turned on (`dossier site set <site> chat_capture=true`), at most 30 lines a minute per network; otherwise it discards the text.
 
 A Tidio example, loading the widget only after a click:
 

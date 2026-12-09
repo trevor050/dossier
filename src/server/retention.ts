@@ -148,11 +148,11 @@ export async function pruneExpired(db: Db, settings: Settings, batch = 1000): Pr
 
 /**
  * Permanently delete visitors and everything derived from them: sessions,
- * events, replays, IP history, identity edges and cached IP lookups that no
- * remaining session uses.
+ * events, replays, IP history, identity edges, inbox messages joined to them
+ * and cached IP lookups that no remaining session uses.
  */
-export async function deleteVisitors(db: Db, vids: string[]): Promise<{ visitors: number; sessions: number }> {
-  if (!vids.length) return { visitors: 0, sessions: 0 };
+export async function deleteVisitors(db: Db, vids: string[]): Promise<{ visitors: number; sessions: number; messages: number }> {
+  if (!vids.length) return { visitors: 0, sessions: 0, messages: 0 };
   const { rows: sessions } = await db.query<{
     sid: string;
     site_id: string;
@@ -182,6 +182,23 @@ export async function deleteVisitors(db: Db, vids: string[]): Promise<{ visitors
     [...nodes],
     siteIds,
   ]);
+  // Inbox messages joined to these visitors go too (subject requests), with the rest of their chat
+  // conversations. Messages never joined to a visitor are deleted by id or email (`dossier inbox rm`).
+  // Owner records of their conversations first (the threads are found through the messages).
+  await db.query(
+    `DELETE FROM message_threads t
+      WHERE t.owner_vid = ANY($1::text[])
+         OR (t.site_id, t.thread) IN (SELECT site_id, thread FROM messages WHERE visitor_id = ANY($1::text[]) AND kind = 'chat' AND thread IS NOT NULL)`,
+    [vids],
+  );
+  const messages = await count(
+    db,
+    `WITH hit AS (SELECT site_id, thread FROM messages WHERE visitor_id = ANY($1::text[]) AND kind = 'chat' AND thread IS NOT NULL)
+     DELETE FROM messages m
+      WHERE m.visitor_id = ANY($1::text[])
+         OR (m.kind = 'chat' AND (m.site_id, m.thread) IN (SELECT site_id, thread FROM hit))`,
+    [vids],
+  );
   const removed = await count(db, `DELETE FROM visitors WHERE vid = ANY($1::text[])`, [vids]);
 
   if (ips.size) {
@@ -195,5 +212,5 @@ export async function deleteVisitors(db: Db, vids: string[]): Promise<{ visitors
       );
     }
   }
-  return { visitors: removed, sessions: sessions.length };
+  return { visitors: removed, sessions: sessions.length, messages };
 }

@@ -334,6 +334,53 @@ describe('canvas apps that report sections with enter()/leave() (sections: false
     expect(second.active_seconds).toBeGreaterThan(first.active_seconds);
   });
 
+  it('starts a new page view on in-app navigation to another path, reporting the outgoing one first', () => {
+    handle = initDossier({ sections: false });
+    present(20);
+    history.pushState({}, '', '/pricing');
+    const outgoing = lastSummary() as ReturnType<typeof lastSummary> & { pages: string[] };
+    const outgoingBody = sent.filter((x) => x.body.summary).at(-1)!.body;
+    expect(outgoing.active_seconds).toBe(20);
+    expect(outgoing.pages).toEqual(['/']);
+    expect(outgoingBody.page).toBe('/');
+    present(7);
+    // Query-only changes (filters, the stripped link tag) stay in the same page view.
+    history.replaceState({}, '', '/pricing?plan=pro');
+    present(3);
+    window.dispatchEvent(new Event('pagehide'));
+    const next = lastSummary() as ReturnType<typeof lastSummary> & { pages: string[] };
+    expect(next.pageview_id).not.toBe(outgoing.pageview_id);
+    expect(next.active_seconds).toBe(10);
+    expect(next.pages).toEqual(['/pricing', '/pricing?plan=pro']);
+    const views = sent.flatMap((x) => x.body.events as Array<{ type: string; data: Record<string, unknown> }>).filter((e) => e.type === 'pageview');
+    expect(views.map((e) => e.data)).toEqual([{ path: '/pricing', pvid: next.pageview_id }, { path: '/pricing?plan=pro' }]);
+  });
+
+  it('does not wake an idle visitor when a script navigates (review P2 #10)', () => {
+    handle = initDossier({ sections: false });
+    present(10); // active, then nothing for a minute
+    vi.advanceTimersByTime(60_000);
+    history.pushState({}, '', '/automatic');
+    vi.advanceTimersByTime(20_000);
+    window.dispatchEvent(new Event('pagehide'));
+    expect(lastSummary().active_seconds).toBe(0);
+    // Real activity resumes the clock on the new page.
+    window.dispatchEvent(new Event('pointermove'));
+    vi.advanceTimersByTime(5_000);
+    window.dispatchEvent(new Event('pagehide'));
+    expect(lastSummary().active_seconds).toBe(5);
+  });
+
+  it('keeps sections opened with enter() across an in-app navigation', () => {
+    handle = initDossier({ sections: false });
+    handle.enter('gallery');
+    present(5);
+    history.pushState({}, '', '/gallery/2');
+    present(4);
+    window.dispatchEvent(new Event('pagehide'));
+    expect(lastSummary().sections).toEqual([{ key: 'gallery', seconds: 4 }]);
+  });
+
   it('reports a click on a tracked link as one event', async () => {
     handle = initDossier({ sections: false });
     document.body.innerHTML = '<a href="https://github.com/trevor050" data-track="github">GitHub</a>';
@@ -341,5 +388,65 @@ describe('canvas apps that report sections with enter()/leave() (sections: false
     await handle.flush();
     const clicks = sent.flatMap((s) => s.body.events as Array<{ type: string; data: Record<string, unknown> }>).filter((e) => e.type.startsWith('click'));
     expect(clicks).toEqual([expect.objectContaining({ type: 'click_target', data: expect.objectContaining({ target: 'github', host: 'github.com' }) })]);
+  });
+});
+
+describe('click labels', () => {
+  it('names clicks by aria-label or visible text, never form fields or private areas', async () => {
+    const { clickLabel } = await import('../src/client/labels.js');
+    document.body.innerHTML = `
+      <a id="a" href="/packages">  See
+         packages </a>
+      <button id="b" aria-label="Open chat"><svg></svg></button>
+      <a id="c" href="/x"><span id="c2">${'Long '.repeat(30)}</span></a>
+      <form><input id="d" type="submit" value="Send my secret"><button id="e">Send</button><textarea id="f">typed</textarea></form>
+      <div data-dossier-private><button id="g">Jane Doe</button></div>
+      <p id="h">Plain text</p>
+      <label><input id="i" type="checkbox"> I agree</label>
+      <button id="j"><input id="j2" value="typed"></button>`;
+    const label = (id: string) => clickLabel(document.getElementById(id)!);
+    expect(label('a')).toBe('See packages');
+    expect(label('b')).toBe('Open chat');
+    expect(label('c2')!.length).toBeLessThanOrEqual(60);
+    expect(label('c2')!.endsWith('…')).toBe(true);
+    expect(label('d')).toBeUndefined();
+    expect(label('e')).toBe('Send');
+    expect(label('f')).toBeUndefined();
+    expect(label('g')).toBeUndefined();
+    expect(label('h')).toBeUndefined();
+    expect(label('i')).toBeUndefined();
+    expect(label('j')).toBeUndefined();
+  });
+
+  it('never reads editable text: editable descendants, plaintext-only, inherited editing (review P1 #1)', async () => {
+    const { clickLabel } = await import('../src/client/labels.js');
+    document.body.innerHTML = `
+      <div role="button" id="a"><span contenteditable="true">private typed text</span><span id="a-icon">Save</span></div>
+      <div role="button" contenteditable="plaintext-only" id="b">second private typed text</div>
+      <div contenteditable="true"><button id="c">typed inside an editor</button></div>
+      <div role="button" aria-label="Save draft" id="d"><span contenteditable="">typed</span></div>
+      <div role="button" id="e"><span contenteditable="inherit">typed</span></div>
+      <div role="button" id="f"><span contenteditable="false">Fine</span></div>`;
+    const label = (id: string) => clickLabel(document.getElementById(id)!);
+    expect(label('a-icon')).toBeUndefined();
+    expect(label('a')).toBeUndefined();
+    expect(label('b')).toBeUndefined();
+    expect(label('c')).toBeUndefined();
+    expect(label('d')).toBeUndefined();
+    expect(label('e')).toBeUndefined();
+    expect(label('f')).toBe('Fine');
+  });
+
+  it('sends the label with link and button clicks', async () => {
+    handle = initDossier({ sections: false });
+    document.body.innerHTML = '<a href="https://partner.example/grants">Grant guide</a><button>Book an assessment</button>';
+    document.querySelector('a')!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    document.querySelector('button')!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    await handle.flush();
+    const clicks = sent.flatMap((s) => s.body.events as Array<{ type: string; data: Record<string, unknown> }>).filter((e) => e.type.startsWith('click'));
+    expect(clicks).toEqual([
+      { type: 'click_link', ts: expect.any(String), seq: expect.any(Number), data: { host: 'partner.example', path: '/grants', label: 'Grant guide' } },
+      { type: 'click_target', ts: expect.any(String), seq: expect.any(Number), data: { label: 'Book an assessment' } },
+    ]);
   });
 });

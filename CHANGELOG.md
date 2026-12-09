@@ -2,7 +2,7 @@
 
 ## 0.4.0 (unreleased)
 
-Run `npx dossier migrate` after upgrading (adds migrations 5 through 8). A 0.3 install keeps working with no configuration change: its data becomes the `default` site, `DOSSIER_ALLOWED_HOSTS` stays that site's host list, and token sign-in stays the default.
+Run `npx dossier migrate` after upgrading (adds migrations 5 to 8). A 0.3 install keeps working with no configuration change: its data becomes the `default` site, `DOSSIER_ALLOWED_HOSTS` stays that site's host list, and token sign-in stays the default.
 
 ### Sites
 
@@ -13,6 +13,16 @@ Run `npx dossier migrate` after upgrading (adds migrations 5 through 8). A 0.3 i
 ### Server events
 
 - `POST <collector>?kind=server` with a per-site bearer server key (stored hashed; `dossier site key <site> [--rotate]`) accepts `{events: [{name, ts?, sid?, vid?, page?, props?, ip?, staff?}]}` from a site's backend. An event without a known `sid` joins at most one session of the same site: one that submitted a form within 120 s before it, else one on the same page within 30 minutes, on the same network when an IP is given, never one that started after the event, and only an unambiguous match without a network. Otherwise it is stored without a session. The IP is only hashed, never stored. `joinSession` is exported for reuse.
+
+### Inbox
+
+- **Every form submission and chat, in one place.** New `messages` table (migration 7). A site's backend posts form submissions and chat lines to `POST <collector>?kind=message` with its server key: subject, contact fields, body, other fields, topic, page, and whether the notification email went out (`delivery: sent | send_failed | not_sent`). Validated and size-limited; an `id` makes retries idempotent. The visitor's IP, when sent, is used in memory only.
+- **Chat capture.** Sites with the new `chat_capture` setting store the text and pre-chat form fields the tracker's `chatCapture` sends (`?kind=chat`), at most 30 lines a minute per network. A conversation is the widget's thread id, else the visitor's session; cookieless sessions are derived by the collector, never taken from the browser. Browser-captured lines are unverified: stored with `source: browser`, team lines shown as "via browser", and a browser can only start or continue its own conversations (`409` otherwise).
+- **Joined to the visit.** Each message is attached to at most one session (its `sid`, the thread's earlier lines, then the server-event form and page rules), and inherits team marking, place and network organization from it.
+- **Dashboard Inbox tab**: newest first, all time; red badges and a warning for requests that were never emailed; team tests hidden by default and counted; filters for delivery, kind and topic; search across contact fields, text, fields and every chat line; the full message or chat transcript with the pre-chat form, page, place, network, the visit before sending (arrival and source, landing page, pages, engaged time, device), other messages from the same person, and delete. Deep links `#t=inbox&id=<message>` and `#t=inbox&cid=<thread>`. The tab shows how many arrived in the last 24 hours.
+- **Kept until deleted**: retention never prunes messages. Delete per message or conversation (dashboard, `dossier inbox rm`), per email address (`rm --email`) or per visitor (`rm --visitor`, and "Delete all data" on a person); deleting by email or visitor removes whole conversations.
+- `dossier inbox list|show|rm` from the command line (database or admin API).
+- `onInboxMessage(listener)` from `@trevor050/dossier/server` announces every stored message in-process, for alert rules.
 
 ### Team exclusion
 
@@ -64,7 +74,7 @@ Run `npx dossier migrate` after upgrading (adds migrations 5 through 8). A 0.3 i
 - **Errors.** `js_error` now carries the script path (without its query string), line and column. Repeats are dropped and at most five distinct errors are sent per page load. Still on by default; `errors: false` (`data-errors="false"`) turns it off.
 - **404s.** `dossier.notFound()`, or `<meta name="dossier:status" content="404">` on the page (checked at start and after client-side navigations), sends `not_found` with the path and the referring host or `internal`.
 - **Forms.** `forms: true` (`data-forms`) sends `form_start` (with active time before it), `form_submit` and `form_invalid` (with the field's name), named by `data-dossier-form`, `id`, `name` or `aria-label`. Field values are never read.
-- **Chat widgets.** `dossier.chat({ event, from, text, fields })` counts widget events as `chat` events. With `chatCapture: true` (`data-chat-capture`) text and fields are also posted to `?kind=chat`; the collector validates and, until the inbox lands, discards them.
+- **Chat widgets.** `dossier.chat({ event, from, text, fields })` counts widget events; the collector stores them as `chat_click`, `chat_ready`, `chat_open`, `chat_start`, `chat_message`, `chat_reply`, `chat_fail` (and `chat_close`, `chat_form`), which the chat funnel reads. With `chatCapture: true` (`data-chat-capture`) text and fields are also posted to `?kind=chat` for the [inbox](docs/inbox.md).
 - **Link and opt-out parameters.** `linkParams` (the 0.3 `linkParam` still works) sets the link tag parameters. `optOutParams: ['isaentech']` adds parameters that opt out like `?dossier=off` (`=0` opts back in), and `optOutCookie: 'aen_staff'` keeps the opt-out in a first-party cookie the site's server can read and set, instead of localStorage. Parameters are stripped with `history.replaceState(null, ...)`, which keeps Next.js's router in sync.
 - **Link mode no longer persists unknown tags.** In `persist: 'link'`, a tag the browser has not kept before stays in memory until the collector confirms it names a registered link (the request carries `link_pending`, the collector answers `{"link": true|false}`). A made-up `?to=` value is attributed to that visit but keeps it cookieless.
 - **Sections.** Time above the first heading goes to an implicit `top` section ("Top"), and time below the content to the last section. Explicit `sections` selectors now combine with the heading fallback: an explicit section gets the time while it covers the middle of the viewport, headings get the rest. A console warning flags a selector that matches only a few small elements.
