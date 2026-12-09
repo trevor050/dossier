@@ -456,6 +456,8 @@ export const MIGRATIONS: Migration[] = [
       CREATE INDEX IF NOT EXISTS idx_sends_site_campaign ON sends(site_id, campaign_id);
       CREATE INDEX IF NOT EXISTS idx_sends_link ON sends(link_id) WHERE link_id IS NOT NULL;
       CREATE INDEX IF NOT EXISTS idx_sends_site_email ON sends(site_id, lower(email));
+      -- A CRM record is one send of its source, whatever its email becomes.
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_sends_external ON sends(site_id, manifest, external_id) WHERE external_id IS NOT NULL;
     `,
   },
 ];

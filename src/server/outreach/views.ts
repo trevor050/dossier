@@ -94,6 +94,8 @@ export function prospects(model: OutreachModel, range: Range) {
       confidence: Math.max(...list.map((r) => r.confidence)),
       reasons: reasons.slice(0, 8),
       link_opened: list.some((r) => r.linkOpened),
+      /** Credited only through their link: the send has no sent_at yet. */
+      inferred_sent: list.some((r) => r.inferredSent),
       forwarded: model.forwarded.get(pid) ?? [],
       sender_check: list.some((r) => r.check !== null),
       score: x.score, visits: x.visits, days: x.days, views: x.views, engaged: x.engaged, intent: x.intent, conv: x.conv,
@@ -128,11 +130,15 @@ export function prospectDetail(model: OutreachModel, pid: string) {
   if (!info) return null;
   const p = model.book.byPid.get(pid)!;
   const visits = model.records.filter((r) => r.status === 'matched' && r.pid === pid);
-  const pending = model.records.filter((r) => r.status !== 'matched' && r.candidates.some((c) => c.pid === pid));
+  const pending = model.records.filter((r) => (r.status === 'ambiguous' || r.status === 'unconfirmed') && r.candidates.some((c) => c.pid === pid));
+  const before = model.records.filter((r) => r.status === 'before_send' && r.pid === pid);
+  const inferredAt = new Map<string, number>();
+  for (const r of visits) if (r.inferredSent && r.sendKey) inferredAt.set(r.sendKey, Math.min(inferredAt.get(r.sendKey) ?? Infinity, r.t0));
   const x = visits.length ? roll(visits) : null;
-  const sends = [...model.sendIndex.values()]
-    .filter((v) => v.prospect === p)
-    .map((v) => ({
+  const sends = [...model.sendIndex]
+    .filter(([, v]) => v.prospect === p)
+    .map(([key, v]) => ({
+      sent_at_inferred: !v.send.sent && inferredAt.has(key) ? iso(inferredAt.get(key)!) : null,
       id: v.row?.id ?? null, manifest: v.send.manifest, campaign: v.send.campaign, arm: v.send.arm, sender: v.send.sender,
       token: v.send.token, planned_at: iso(v.row?.planned_at ? Date.parse(v.row.planned_at) : null), sent_at: iso(v.send.sent?.getTime() ?? null),
       bounced: v.send.bounced, replied: v.send.replied, call_booked: v.send.call_booked, reply_type: v.send.reply_type,
@@ -156,6 +162,11 @@ export function prospectDetail(model: OutreachModel, pid: string) {
         timeline: (r.timeline ?? []).map(([t, text]) => ({ at: iso(t), text })),
       })),
     not_counted: pending.map((r) => ({ at: iso(r.t0), why: r.status, sid: r.sid, confidence: r.candidates.find((c) => c.pid === pid)?.confidence ?? 0 })),
+    /** Visits with evidence for this prospect from before their send: context only, never counted. */
+    before_outreach: before
+      .slice()
+      .reverse()
+      .map((r) => ({ sid: r.sid, at: iso(r.t0), reasons: r.candidates[0]?.reasons ?? [], timeline: (r.timeline ?? []).map(([t, text]) => ({ at: iso(t), text })) })),
   };
 }
 
@@ -178,6 +189,8 @@ export type CampaignRow = {
   inferred_conversions: number;
   inferred_link_opens: number;
   inferred_visit_rate: number;
+  /** Sends credited through their link while still without sent_at (in no denominator). */
+  inferred_sent: number;
   sender_checks: number;
   small_n: boolean;
 };
@@ -199,7 +212,17 @@ export function campaigns(model: OutreachModel, range: Range) {
   // Inferred columns come from visits in the range, through the same rollup code as the reference.
   const byProspect: Record<string, ProspectAttribution> = {};
   const matched = model.records.filter((r) => r.status === 'matched' && r.pid && inRange(r, range));
+  // Visits credited to a send that only has an inferred send time stay out of the rollup (its
+  // send is not in the denominator); they are counted separately as inferred sends.
+  const inferredSends = new Map<string, Set<string>>();
   for (const r of matched) {
+    if (r.inferredSent) {
+      if (r.sendKey) for (const by of ROLLUP_DIMENSIONS) {
+        const g = `${by}\0${groupKey(model, r.sendKey, by)}`;
+        inferredSends.set(g, (inferredSends.get(g) ?? new Set()).add(r.sendKey));
+      }
+      continue;
+    }
     const a = (byProspect[r.pid!] ??= {
       inferred_visits: 0, inferred_converted: false, link_opened: false, best: 0, last: null, reasons: [],
       forwarded_suspect: false, forwarded_reasons: [], sends: {},
@@ -247,7 +270,8 @@ export function campaigns(model: OutreachModel, range: Range) {
         const more = extra.get(`${by}\0${key}`) ?? { door1: 0, door2: 0, opted_out: 0 };
         return {
           key, sent, bounced, replied, door1: more.door1, door2: more.door2, opted_out: more.opted_out, calls_booked, planned_unconfirmed, reply_rate, inferred_visited_prospects, inferred_visits,
-          inferred_conversions, inferred_link_opens, inferred_visit_rate, sender_checks: checks.get(key)?.size ?? 0, small_n: sent < SMALL_N,
+          inferred_conversions, inferred_link_opens, inferred_visit_rate,
+          inferred_sent: inferredSends.get(`${by}\0${key}`)?.size ?? 0, sender_checks: checks.get(key)?.size ?? 0, small_n: sent < SMALL_N,
         };
       });
       rows.sort((a, b) => b.sent - a.sent || b.planned_unconfirmed - a.planned_unconfirmed || a.key.localeCompare(b.key));
@@ -268,7 +292,7 @@ export function campaigns(model: OutreachModel, range: Range) {
       sender_checks_matched: checkRecords.filter((r) => r.status === 'matched').length,
       optouts: checkRecords.filter((r) => r.optout).length,
       link_visits: matched.filter((r) => r.linkOpened).length,
-      matched_prospects: Object.keys(byProspect).length,
+      matched_prospects: new Set(matched.map((r) => r.pid)).size,
       not_counted: notCounted,
     },
     rollups,
@@ -389,6 +413,9 @@ export type SendAnalytics = {
   scanned_own_domain: boolean;
   link_opened: boolean;
   match_confidence: number | null;
+  /** sent: confirmed sent_at; inferred_sent: no sent_at but their link was used after the planned time; planned. */
+  send_status: 'sent' | 'inferred_sent' | 'planned' | 'excluded';
+  sent_at_inferred: string | null;
 };
 
 export function sendAnalytics(model: OutreachModel): SendAnalytics[] {
@@ -413,6 +440,8 @@ export function sendAnalytics(model: OutreachModel): SendAnalytics[] {
         hot: x ? model.generated - x.last <= HOT_MS : false, checked_our_email: list.some((r) => r.check !== null),
         scanned_own_domain: list.some((r) => r.scannedOwn), link_opened: list.some((r) => r.linkOpened),
         match_confidence: list.length ? Math.max(...list.map((r) => r.confidence)) : null,
+        send_status: s.sent_at ? 'sent' : list.some((r) => r.inferredSent) ? 'inferred_sent' : 'planned',
+        sent_at_inferred: !s.sent_at && list.some((r) => r.inferredSent) ? iso(Math.min(...list.filter((r) => r.inferredSent).map((r) => r.t0))) : null,
       };
     });
 }

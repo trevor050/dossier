@@ -28,15 +28,31 @@ export class OutreachInputError extends Error {}
 
 const RANGE_DAYS: Record<string, number> = { '7d': 7, '30d': 30, '90d': 90, all: 3650 };
 
-/** Midnight of `now`'s day in `timeZone` (UTC when unset), as epoch ms. */
-export function startOfDay(now: number, timeZone?: string): number {
+/** UTC offset of `timeZone` at instant `t`, in ms (wall clock minus UTC). */
+function offsetAt(t: number, timeZone: string): number {
   const parts = Object.fromEntries(
-    new Intl.DateTimeFormat('en-US', { timeZone: timeZone || 'UTC', hourCycle: 'h23', hour: '2-digit', minute: '2-digit', second: '2-digit' })
-      .formatToParts(now)
+    new Intl.DateTimeFormat('en-US', {
+      timeZone, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit',
+    })
+      .formatToParts(t)
       .map((p) => [p.type, p.value]),
   );
-  const sinceMidnight = (Number(parts.hour) * 3600 + Number(parts.minute) * 60 + Number(parts.second)) * 1000 + (now % 1000);
-  return now - sinceMidnight;
+  const wall = Date.UTC(Number(parts.year), Number(parts.month) - 1, Number(parts.day), Number(parts.hour), Number(parts.minute), Number(parts.second));
+  return wall - Math.floor(t / 1000) * 1000;
+}
+
+/**
+ * Midnight of `now`'s local day in `timeZone` (UTC when unset), as epoch ms. Uses the offset in
+ * force at that midnight, not now's, so DST days (23 or 25 hours) start at the right instant.
+ */
+export function startOfDay(now: number, timeZone?: string): number {
+  const tz = timeZone || 'UTC';
+  const local = new Date(now + offsetAt(now, tz));
+  const midnightWall = Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate());
+  let t = midnightWall - offsetAt(midnightWall - offsetAt(now, tz), tz);
+  // A second pass settles the case where the guess fell on the other side of a transition.
+  t = midnightWall - offsetAt(t, tz);
+  return t;
 }
 
 /** `?range=today|7d|30d|90d|all` (the dashboard shell) or `?days=N`; default 30 days. */

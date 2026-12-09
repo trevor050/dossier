@@ -1,5 +1,5 @@
 import type { HomeRegion, Prospect, RollupBy, Send } from '../../outreach/index.js';
-import { sendKey } from '../../outreach/index.js';
+import { sendKey, units } from '../../outreach/index.js';
 import type { Db } from '../db.js';
 import type { Site } from '../sites.js';
 import { DEFAULT_CONVERSION_EVENTS, loadOutreachEvents, loadSessions, type DossierEvent, type SessionInfo } from './adapter.js';
@@ -15,6 +15,7 @@ import {
   type IntentRule,
   type OrgKind,
 } from './score.js';
+import { Resolver, type Recognition, type Tier } from './resolve.js';
 import { bookFromSends, listSends, type SendRow } from './sends.js';
 import type { Book } from '../../outreach/index.js';
 
@@ -31,13 +32,10 @@ import type { Book } from '../../outreach/index.js';
 
 export const LOOKBACK_DAYS = 400;
 export const MODEL_TTL_MS = 60_000;
-/** Below this confidence an unconfirmed candidate is not worth listing as "send not confirmed". */
-const UNCONFIRMED_LISTING_MIN = 0.45;
 const TIMELINE_LIMIT = 60;
-/** A later visit from the browser that opened a prospect's link (not cookieless). */
-const RECOGNIZED_CONFIDENCE = 0.95;
 
-export type MatchStatus = 'matched' | 'ambiguous' | 'unconfirmed';
+/** before_send: the visit pointed at a prospect only with evidence from before their send (context, never credited). */
+export type MatchStatus = 'matched' | 'ambiguous' | 'unconfirmed' | 'before_send';
 
 export type UnitRecord = {
   unit: string;
@@ -61,7 +59,10 @@ export type UnitRecord = {
   pid: string | null;
   confidence: number;
   reasons: string[];
+  tier: Tier | null;
   sendKey: string | null;
+  /** Credited through its tracked link while the send has no sent_at: kept out of denominators. */
+  inferredSent: boolean;
   linkOpened: boolean;
   candidates: Array<{ pid: string; label: string; confidence: number; reasons: string[] }>;
   check: number | null;
@@ -149,17 +150,10 @@ export async function buildOutreachModel({ db, site, now = Date.now() }: BuildIn
     ownDomains: listSetting(settings.own_domains),
     homeRegion: homeRegionOf(settings.home_region),
   });
-  const rowsByKey = new Map<string, SendRow>();
+  const rowsById = new Map(sends.map((r) => [r.id, r]));
   const sendIndex: OutreachModel['sendIndex'] = new Map();
   for (const p of book.prospects) {
-    for (const s of p.sends) {
-      const key = sendKey(p, s);
-      sendIndex.set(key, { prospect: p, send: s, row: undefined });
-    }
-  }
-  for (const r of sends) rowsByKey.set(`${r.manifest}|${r.send_order}|${r.link_id ?? ''}|${r.email.toLowerCase()}`, r);
-  for (const v of sendIndex.values()) {
-    v.row = rowsByKey.get(`${v.send.manifest}|${v.send.order}|${v.send.token ?? ''}|${v.prospect.email.toLowerCase()}`);
+    for (const s of p.sends) sendIndex.set(sendKey(p, s), { prospect: p, send: s, row: s.id !== undefined ? rowsById.get(s.id) : undefined });
   }
 
   const since = new Date(now - LOOKBACK_DAYS * 86_400_000);
@@ -168,16 +162,18 @@ export async function buildOutreachModel({ db, site, now = Date.now() }: BuildIn
   const conversionEvents = settings.conversion_events ? listSetting(settings.conversion_events) : DEFAULT_CONVERSION_EVENTS;
   const events = await loadOutreachEvents(db, site.id, sessions, { since, conversionEvents, linkParams });
 
-  // Recognition: a browser that keeps its ids (not cookieless) and once arrived through a
-  // prospect's link is that link's browser on later visits too (persist: 'link' remembers it).
-  const linkOfVid = new Map<string, { link: string; at: number }>();
+  // Recognition: a browser that keeps its ids (not cookieless) and arrived through prospects'
+  // links, with the first time per prospect. The resolver abstains when there is more than one.
+  const recognition: Recognition = new Map();
   for (const s of sessions.values()) {
-    if (s.cookieless || !s.linkId || !book.byToken.has(s.linkId)) continue;
-    const seen = linkOfVid.get(s.vid);
-    if (!seen || s.started < seen.at) linkOfVid.set(s.vid, { link: s.linkId, at: s.started });
+    const p = !s.cookieless && s.linkId ? book.byToken.get(s.linkId) : undefined;
+    if (!p) continue;
+    const seen = recognition.get(s.vid) ?? new Map();
+    const prev = seen.get(p.pid);
+    if (!prev || s.started < prev.at) seen.set(p.pid, { prospect: p, token: s.linkId!, at: s.started });
+    recognition.set(s.vid, seen);
   }
-  const keyOfToken = new Map<string, string>();
-  for (const [key, v] of sendIndex) if (v.send.token && !keyOfToken.has(v.send.token)) keyOfToken.set(v.send.token, key);
+  const resolver = new Resolver(book, recognition);
 
   const records: UnitRecord[] = [];
   const kinds: OutreachModel['kinds'] = [];
@@ -189,123 +185,107 @@ export async function buildOutreachModel({ db, site, now = Date.now() }: BuildIn
     if (!k) kindCache.set(key, (k = orgKind(org, asn, target)));
     return k;
   };
+  const tokenUnits = new Map<string, DossierEvent[]>();
 
-  const attribution = book.attributeAll(events, {
-    staffNets: new Set(),
-    onUnit: ({ unit, events: evs, resolution, sendKey: key, converted, linkOpened }) => {
-      const sid = unit.startsWith('s:') ? unit.slice(2) : null;
-      const session: SessionInfo | undefined = sid ? sessions.get(sid) : undefined;
-      const list = evs as DossierEvent[];
-      let t0 = Infinity;
-      let t1 = -Infinity;
-      let lastEvent: DossierEvent | undefined;
-      const pages: string[] = [];
-      let views = 0;
-      let telmail = false;
-      let formStart = false;
-      let formSubmit = false;
-      let contact = false;
-      let chat = false;
-      let scan = false;
-      let check: number | null = null;
-      let optout = false;
-      let norg: string | null = null;
-      const scanned = new Set<string>();
-      for (const e of list) {
-        if (e._t < t0) t0 = e._t;
-        if (e._t >= t1) {
-          t1 = e._t;
-          lastEvent = e;
-        }
-        if (e.k === 'view') {
-          views++;
-          const p = pagePath(e.p);
-          if (p) {
-            if (!pages.includes(p)) pages.push(p);
-            if (senderCheckPage && p === senderCheckPage && check === null) check = e._t;
-          }
-        } else if (e.k === 'click') {
-          if (e.e === 'optout') optout ||= !senderCheckPage || pagePath(e.p) === senderCheckPage;
-          else telmail = true;
-        } else if (e.k === 'form') {
-          if (e.e === 'start') formStart = true;
-          if (e.e === 'submit') formSubmit = true;
-        } else if (e.k === 'contact') contact = true;
-        else if (e.k === 'chat' && (e.e === 'start' || e.e === 'vmsg')) chat = true;
-        else if (e.k === 'scan' || e.k === 'lookup') {
-          scan = true;
-          if (e.d) scanned.add(String(e.d));
-          if (e.k === 'lookup' && typeof e.norg === 'string') norg ??= e.norg;
-        }
-      }
-      if (!Number.isFinite(t0)) return;
-      const org = session?.org ?? norg ?? null;
-      const asn = session?.asn ?? null;
-      const kind = kindOf(org, asn);
-      if (sid) kinds.push([t0, kind]);
+  for (const [unit, evs] of units(events, new Set())) {
+    const sid = unit.startsWith('s:') ? unit.slice(2) : null;
+    const session: SessionInfo | undefined = sid ? sessions.get(sid) : undefined;
+    const list = (evs as DossierEvent[]).slice().sort((a, b) => a._t - b._t);
+    if (!list.length) continue;
+    const credit = resolver.resolve(list, session ? { vid: session.vid, cookieless: session.cookieless } : null);
+    const p = credit.prospect;
+    if (credit.status === 'matched' && credit.linkOpened && p) tokenUnits.set(p.pid, [...(tokenUnits.get(p.pid) ?? []), ...list]);
 
-      let status: MatchStatus | null = null;
-      let pid: string | null = null;
-      let confidence = 0;
-      let reasons: string[] = [];
-      let candidates: UnitRecord['candidates'] = [];
-      let recognizedKey: string | null = null;
-      if (resolution.status === 'matched') {
-        status = 'matched';
-        pid = resolution.prospect.pid;
-        confidence = resolution.confidence;
-        reasons = resolution.reasons;
-      } else if (resolution.status === 'ambiguous') {
-        status = 'ambiguous';
-        confidence = resolution.confidence;
-        candidates = resolution.candidates.map((m) => ({ pid: m.prospect.pid, label: m.prospect.label(), confidence: m.confidence, reasons: m.reasons }));
-      } else {
-        const pending = resolution.candidates.find((m) => !m.confirmed_send && m.confidence >= UNCONFIRMED_LISTING_MIN);
-        const known = session && !session.cookieless ? linkOfVid.get(session.vid) : undefined;
-        const knownProspect = known && known.at < t0 ? book.byToken.get(known.link) : undefined;
-        if (knownProspect?.confirmedSend) {
-          status = 'matched';
-          pid = knownProspect.pid;
-          confidence = RECOGNIZED_CONFIDENCE;
-          reasons = [`same browser that opened their link (token ${known!.link}) on ${new Date(known!.at).toISOString().slice(0, 10)}; the site remembers browsers that arrive through a link`];
-          recognizedKey = keyOfToken.get(known!.link) ?? null;
-        } else if (pending) {
-          status = 'unconfirmed';
-          confidence = pending.confidence;
-          candidates = [{ pid: pending.prospect.pid, label: pending.prospect.label(), confidence: pending.confidence, reasons: pending.reasons }];
-        }
-      }
-      const matchedProspect = resolution.status === 'matched' ? resolution.prospect : null;
-      const scannedOwn = matchedProspect !== null && [...scanned].some((d) => book.domainMatch(d).includes(matchedProspect));
-      const isAccount = kind !== null && ACCOUNT_KINDS.has(kind);
-      if (!status && !isAccount && check === null) return;
+    // Only events at or after the send count toward a matched visit; earlier ones are context.
+    const cutoff = credit.status === 'matched' ? (credit.cutoff ?? -Infinity) : -Infinity;
+    const contextCutoff = credit.cutoff ?? -Infinity;
+    const counted = list.filter((e) => e._t >= cutoff);
+    const v = visitSignals(counted.length ? counted : list, senderCheckPage);
+    const all = counted.length === list.length ? v : visitSignals(list, senderCheckPage);
+    const org = session?.org ?? all.norg ?? null;
+    const asn = session?.asn ?? null;
+    const kind = kindOf(org, asn);
+    if (sid) kinds.push([all.t0, kind]);
+    const isAccount = kind !== null && ACCOUNT_KINDS.has(kind);
+    if (!credit.status && !isAccount && all.check === null) continue;
 
-      const conv: string[] = [];
-      if (contact) conv.push('contact');
-      if (formSubmit) conv.push('form');
-      if (chat) conv.push('chat');
-      if (scan) conv.push('scan');
-      if (telmail) conv.push('phone/email click');
-      const engaged = session?.engaged ?? 0;
-      const score = visitScore({ pages, telmail, formStart, formSubmit, contact, chat, scan, engagedSeconds: engaged }, rules);
-      records.push({
-        unit, sid, t0, t1, day: new Date(t0).toISOString().slice(0, 10), org, asn, kind,
-        place: [session?.city, session?.region, session?.country].filter(Boolean).join(', '),
-        device: session?.device ?? null, pages, views, engaged, score, intent: intentOf(pages, converted, rules), conv, converted,
-        status, pid, confidence, reasons, sendKey: key ?? recognizedKey, linkOpened, candidates, check, optout, scannedOwn,
-        last: lastEvent ? describe(lastEvent) : '',
-        timeline: status === 'matched' ? list.slice(0, TIMELINE_LIMIT).map((e) => [e._t, describe(e)] as [number, string]) : null,
-      });
-    },
-  });
+    const status = credit.status;
+    const scannedOwn = status === 'matched' && p !== null && [...v.scanned].some((d) => book.domainMatch(d).includes(p));
+    const engaged = counted.length === list.length ? (session?.engaged ?? 0) : 0;
+    const conv: string[] = [];
+    if (v.contact) conv.push('contact');
+    if (v.formSubmit) conv.push('form');
+    if (v.chat) conv.push('chat');
+    if (v.scan) conv.push('scan');
+    if (v.telmail) conv.push('phone/email click');
+    const converted = v.contact || v.chat || v.formSubmit;
+    const score = visitScore({ ...v, engagedSeconds: engaged }, rules);
+    const describeAt = (e: DossierEvent) => describe(e) + (e._t < contextCutoff ? ' (before outreach)' : '');
+    records.push({
+      unit, sid, t0: all.t0, t1: all.t1, day: new Date(all.t0).toISOString().slice(0, 10), org, asn, kind,
+      place: [session?.city, session?.region, session?.country].filter(Boolean).join(', '),
+      device: session?.device ?? null, pages: v.pages, views: v.views, engaged, score, intent: intentOf(v.pages, converted, rules), conv, converted,
+      status, pid: status === 'matched' || status === 'before_send' ? (p?.pid ?? null) : null, confidence: credit.confidence,
+      reasons: credit.reasons, tier: credit.tier, sendKey: status === 'matched' && p && credit.send ? sendKey(p, credit.send) : null,
+      inferredSent: credit.inferredSent, linkOpened: credit.linkOpened,
+      candidates: credit.candidates.map((c) => ({ pid: c.prospect.pid, label: c.prospect.label(), confidence: c.confidence, reasons: c.reasons })),
+      check: all.check, optout: all.optout, scannedOwn,
+      last: all.last ? describe(all.last) : '',
+      timeline: status === 'matched' || status === 'before_send' ? list.slice(0, TIMELINE_LIMIT).map((e) => [e._t, describeAt(e)] as [number, string]) : null,
+    });
+  }
 
   const forwarded = new Map<string, string[]>();
-  for (const [pid, a] of Object.entries(attribution.by_prospect)) if (a.forwarded_reasons.length) forwarded.set(pid, a.forwarded_reasons);
+  for (const [pid, evs] of tokenUnits) {
+    const reasons = book.forwardedSuspect(book.byPid.get(pid)!, evs);
+    if (reasons.length) forwarded.set(pid, reasons);
+  }
   records.sort((a, b) => a.t0 - b.t0);
   return {
     siteId: site.id, generated: now, builtMs: Math.round(performance.now() - started), events: events.length, book, sends, sendIndex,
     records, kinds, forwarded, rules, intentLabels: intentLevels(rules), scoreHelp: scoreHelp(rules), senderCheckPage,
   };
+}
+
+/** What a visit's events did, for the score, the timeline and sender checks. */
+function visitSignals(list: readonly DossierEvent[], senderCheckPage: string | null) {
+  let t0 = Infinity;
+  let t1 = -Infinity;
+  let last: DossierEvent | undefined;
+  const pages: string[] = [];
+  const scanned = new Set<string>();
+  const out = {
+    views: 0, telmail: false, formStart: false, formSubmit: false, contact: false, chat: false, scan: false,
+    check: null as number | null, optout: false, norg: null as string | null,
+  };
+  for (const e of list) {
+    if (e._t < t0) t0 = e._t;
+    if (e._t >= t1) {
+      t1 = e._t;
+      last = e;
+    }
+    if (e.k === 'view') {
+      out.views++;
+      const p = pagePath(e.p);
+      if (p) {
+        if (!pages.includes(p)) pages.push(p);
+        if (senderCheckPage && p === senderCheckPage && out.check === null) out.check = e._t;
+      }
+    } else if (e.k === 'click') {
+      if (e.e === 'optout') out.optout ||= !senderCheckPage || pagePath(e.p) === senderCheckPage;
+      else out.telmail = true;
+    } else if (e.k === 'form') {
+      if (e.e === 'start') out.formStart = true;
+      if (e.e === 'submit') out.formSubmit = true;
+    } else if (e.k === 'contact') out.contact = true;
+    else if (e.k === 'chat' && (e.e === 'start' || e.e === 'vmsg')) out.chat = true;
+    else if (e.k === 'scan' || e.k === 'lookup') {
+      out.scan = true;
+      if (e.d) scanned.add(String(e.d));
+      if (e.k === 'lookup' && typeof e.norg === 'string') out.norg ??= e.norg;
+    }
+  }
+  return { ...out, t0, t1, last, pages, scanned };
 }
 
 // ---- cache ---------------------------------------------------------------------

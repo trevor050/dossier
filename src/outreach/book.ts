@@ -20,6 +20,19 @@ export const ATTRIBUTE_MIN = 0.6;
 const AMBIGUOUS_MARGIN = 0.2;
 const AMBIGUOUS_MIN = 0.4;
 
+/** Evidence strength classes, strongest first: a tracked link, a scan of an own domain, the network organization, the town. */
+export type SignalTier = "token" | "scan" | "org" | "town";
+
+export interface Signal {
+  tier: SignalTier;
+  prospect: Prospect;
+  confidence: number;
+  reason: string;
+  /** Token signals: the token and when it was first used. */
+  token?: string;
+  time?: number;
+}
+
 export interface Match {
   prospect: Prospect;
   confidence: number;
@@ -272,6 +285,8 @@ export function isConverted(evs: readonly OutreachEvent[]): boolean {
 
 /** Key of a send in `ProspectAttribution.sends`. */
 export function sendKey(p: Prospect, s: Send): string {
+  // Stored sends carry their row id, which is unique even when two sends share manifest, order and token.
+  if (s.id !== undefined) return `${p.pid}|#${s.id}`;
   return `${p.pid}|${s.manifest}|${s.order}|${s.token ?? ""}`;
 }
 
@@ -440,7 +455,41 @@ export class Book {
     return this.campaignPages.has(pageKey(path));
   }
 
-  match(events: readonly OutreachEvent[], { now, staffNets }: MatchOptions = {}): Match[] {
+  match(events: readonly OutreachEvent[], options: MatchOptions = {}): Match[] {
+    const found = new Map<string, { prospect: Prospect; miss: number; reasons: string[]; tokens: Map<string, number> }>();
+    for (const { prospect: p, confidence, reason, token, time } of this.matchSignals(events, options)) {
+      let f = found.get(p.pid);
+      if (!f) {
+        f = { prospect: p, miss: 1, reasons: [], tokens: new Map() };
+        found.set(p.pid, f);
+      }
+      f.miss *= 1 - confidence;
+      f.reasons.push(reason);
+      if (token !== undefined && time !== undefined) f.tokens.set(token, time);
+    }
+
+    const out: Match[] = [];
+    for (const f of found.values()) {
+      let confirmed = f.prospect.confirmedSend;
+      for (const [tok, time] of f.tokens) {
+        if (confirmed) break;
+        const own = f.prospect.sends.filter(s => s.token === tok);
+        confirmed = (own.length ? own : f.prospect.sends).some(s => s.planned && s.planned.getTime() <= time);
+      }
+      const conf = 1 - f.miss;
+      out.push({
+        prospect: f.prospect, confidence: round3(confirmed ? conf : Math.min(conf, UNCONFIRMED_CAP)), reasons: f.reasons,
+        confirmed_send: confirmed, token: f.tokens.size > 0, tokens: [...f.tokens.keys()].sort(),
+      });
+    }
+    return out.sort((a, b) => b.confidence - a.confidence || Number(b.confirmed_send) - Number(a.confirmed_send));
+  }
+
+  /**
+   * The individual signals behind `match`, in the order `match` combines them, each with its
+   * tier. Callers with their own resolution policy (tier precedence, send-time gating) use this.
+   */
+  matchSignals(events: readonly OutreachEvent[], { now, staffNets }: MatchOptions = {}): Signal[] {
     const usable = events.filter(e => !e.bot && !isStaff(e, staffNets));
     if (!usable.length) return [];
     let first = Infinity;
@@ -467,32 +516,25 @@ export class Book {
     }
     if (first === Infinity) first = now instanceof Date ? now.getTime() : now ?? NaN;
 
-    const found = new Map<string, { prospect: Prospect; miss: number; reasons: string[]; tokens: Map<string, number> }>();
-    const add = (p: Prospect, confidence: number, reason: string, token?: string, time?: number) => {
-      let f = found.get(p.pid);
-      if (!f) {
-        f = { prospect: p, miss: 1, reasons: [], tokens: new Map() };
-        found.set(p.pid, f);
-      }
-      f.miss *= 1 - confidence;
-      f.reasons.push(reason);
-      if (token !== undefined && time !== undefined) f.tokens.set(token, time);
+    const signals: Signal[] = [];
+    const add = (tier: SignalTier, p: Prospect, confidence: number, reason: string, token?: string, time?: number) => {
+      signals.push(token !== undefined ? { tier, prospect: p, confidence, reason, token, time } : { tier, prospect: p, confidence, reason });
     };
     for (const [token, time] of tokens) {
       const p = this.byToken.get(token);
-      if (p) add(p, 0.99, `their link was opened (token ${token}; a forward looks the same)`, token, time);
+      if (p) add("token", p, 0.99, `their link was opened (token ${token}; a forward looks the same)`, token, time);
     }
     for (const domain of scans) {
       for (const p of this.domainMatch(domain)) {
         const [within, note] = afterSend(p, first);
-        add(p, within ? 0.95 : 0.6,
+        add("scan", p, within ? 0.95 : 0.6,
           `${domain} was scanned, a domain tied to ${p.org || p.email}` + (note || (within ? "" : " (before our email)")));
       }
     }
     for (const org of orgs) {
       for (const { prospect: p, confidence, reason } of this.organizationSignals(org)) {
         const [within, note] = afterSend(p, first);
-        add(p, within ? confidence : confidence * 0.6, reason + (note || (within ? "" : " (before our email)")));
+        add("org", p, within ? confidence : confidence * 0.6, reason + (note || (within ? "" : " (before our email)")));
       }
     }
     const pages = [...campaignPages].sort().join(", ");
@@ -512,29 +554,14 @@ export class Book {
         let reason = `visitor city ${city}${nj ? `, ${this.home!.regions[0]}` : ""} is ${p.org || "their town"}'s town`;
         if (pages) reason += `, viewed ${pages}`;
         if (hits.length > 1) reason += ` (one of ${hits.length} prospects there)`;
-        add(p, confidence, reason + note);
+        add("town", p, confidence, reason + note);
       }
     }
     if ([...orgs].some(o => words(o).includes("njedge"))) {
       const hint = this.k12Hint(usable);
-      if (hint?.county) for (const p of hint.candidates) add(p, 0.25 / Math.sqrt(hint.candidates.length), hint.reason);
+      if (hint?.county) for (const p of hint.candidates) add("town", p, 0.25 / Math.sqrt(hint.candidates.length), hint.reason);
     }
-
-    const out: Match[] = [];
-    for (const f of found.values()) {
-      let confirmed = f.prospect.confirmedSend;
-      for (const [tok, time] of f.tokens) {
-        if (confirmed) break;
-        const own = f.prospect.sends.filter(s => s.token === tok);
-        confirmed = (own.length ? own : f.prospect.sends).some(s => s.planned && s.planned.getTime() <= time);
-      }
-      const conf = 1 - f.miss;
-      out.push({
-        prospect: f.prospect, confidence: round3(confirmed ? conf : Math.min(conf, UNCONFIRMED_CAP)), reasons: f.reasons,
-        confirmed_send: confirmed, token: f.tokens.size > 0, tokens: [...f.tokens.keys()].sort(),
-      });
-    }
-    return out.sort((a, b) => b.confidence - a.confidence || Number(b.confirmed_send) - Number(a.confirmed_send));
+    return signals;
   }
 
   k12Hint(events: readonly OutreachEvent[]): { county: string | null; candidates: Prospect[]; reason: string } | null {

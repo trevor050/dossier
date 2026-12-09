@@ -148,6 +148,7 @@ export async function outreachCommand(argv: string[]): Promise<void> {
               (r.campaigns.length ? ` (campaigns: ${r.campaigns.join(', ')})` : ''),
           );
           for (const s of r.skipped) console.log(`  line ${s.row}: ${s.reason}`);
+          for (const w of r.warnings ?? []) console.log(`  line ${w.row}: ${w.reason}`);
           for (const l of r.links) {
             const link = `${origin ?? ''}${l.path}${l.path.includes('?') ? '&' : '?'}${param}=${l.token}`;
             out.push([l.email, l.name, l.org, l.campaign, l.token, link].map(csvCell).join(','));

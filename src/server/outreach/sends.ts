@@ -285,6 +285,7 @@ const clean = (s: string | undefined | null, max: number) => (s ?? '').trim().sl
 export async function upsertSends(db: Db, siteId: string, source: string, inputs: readonly SendInput[], opts: UpsertOptions): Promise<ImportResult> {
   const result: ImportResult = { rows: 0, created: 0, updated: 0, unchanged: 0, skipped: [], warnings: [], campaigns: [], links: [] };
   const campaignIds = new Map<string, number>();
+  const tokenOwners = new Map<string, { email: string; line: number }>();
   const manifest = clean(source, 200);
 
   for (const [i, input] of inputs.entries()) {
@@ -349,21 +350,52 @@ export async function upsertSends(db: Db, siteId: string, source: string, inputs
       external_id: clean(input.externalId, 200) || null,
     };
     const sendKey = email ? `${email}|${campaignName.toLowerCase()}|${arm.toLowerCase()}` : `token:${token}`;
-    const { rows: existingRows } = await db.query<SendRow & { campaign_id: string | number | null }>(
-      `SELECT * FROM sends WHERE site_id = $1 AND manifest = $2 AND send_key = $3`,
-      [siteId, manifest, sendKey],
-    );
-    const existing = existingRows[0];
+    // A record with an id in its source system (a CRM entry) is that record, even after its email changes.
+    type Existing = SendRow & { campaign_id: string | number | null; send_key: string };
+    let existing: Existing | undefined;
+    if (fields.external_id) {
+      existing = (await db.query<Existing>(`SELECT * FROM sends WHERE site_id = $1 AND manifest = $2 AND external_id = $3`, [siteId, manifest, fields.external_id]))
+        .rows[0];
+    }
+    existing ??= (await db.query<Existing>(`SELECT * FROM sends WHERE site_id = $1 AND manifest = $2 AND send_key = $3`, [siteId, manifest, sendKey])).rows[0];
+    if (existing && existing.send_key !== sendKey) {
+      const taken = await db.query(`SELECT 1 FROM sends WHERE site_id = $1 AND manifest = $2 AND send_key = $3 AND id <> $4`, [siteId, manifest, sendKey, existing.id]);
+      if (taken.rows.length) {
+        result.skipped.push({ row: line, reason: `record ${fields.external_id} now has ${email}, which another send of this source already uses` });
+        continue;
+      }
+    }
 
     // The person's link: their own token, the link this send already has, the link they got for
-    // the same campaign from another source, or a new opaque code.
+    // the same campaign and arm from another source, or a new opaque code. One link = one contact.
     let linkId = token || existing?.link_id || null;
     if (!linkId && email) {
       const { rows } = await db.query<{ link_id: string }>(
-        `SELECT link_id FROM sends WHERE site_id = $1 AND lower(email) = $2 AND campaign_id = $3 AND link_id IS NOT NULL ORDER BY id LIMIT 1`,
-        [siteId, email, campaignId],
+        `SELECT link_id FROM sends WHERE site_id = $1 AND lower(email) = $2 AND campaign_id = $3 AND lower(arm) = $4 AND link_id IS NOT NULL
+          ORDER BY id LIMIT 1`,
+        [siteId, email, campaignId, arm.toLowerCase()],
       );
       linkId = rows[0]?.link_id ?? null;
+    }
+    if (linkId && email) {
+      const owner = tokenOwners.get(linkId);
+      if (owner && owner.email !== email) {
+        result.skipped.push({ row: line, reason: `token ${linkId} already belongs to ${owner.email} (line ${owner.line} of this import); one token per contact` });
+        continue;
+      }
+      const { rows: others } = await db.query<{ email: string; manifest: string; send_order: string }>(
+        `SELECT email, manifest, send_order FROM sends
+          WHERE site_id = $1 AND link_id = $2 AND email <> '' AND lower(email) <> $3 AND id <> $4 LIMIT 1`,
+        [siteId, linkId, email, existing?.id ?? 0],
+      );
+      if (others[0]) {
+        const o = others[0];
+        result.skipped.push({
+          row: line,
+          reason: `token ${linkId} already belongs to ${o.email} (${o.manifest}${o.send_order ? `, send ${o.send_order}` : ''}); one token per contact`,
+        });
+        continue;
+      }
     }
     const path = normalizePath(input.page || opts.page || '/');
     const label = [fields.name, fields.org].filter(Boolean).join(', ') || email || token;
@@ -406,7 +438,7 @@ export async function upsertSends(db: Db, siteId: string, source: string, inputs
       result.created++;
     } else {
       const changed =
-        Number(existing.campaign_id) !== campaignId || existing.link_id !== linkId ||
+        Number(existing.campaign_id) !== campaignId || existing.link_id !== linkId || existing.send_key !== sendKey ||
         (['name', 'title', 'org', 'county', 'segment', 'sender', 'send_order', 'notes', 'reply_type', 'hook', 'stage', 'external_id'] as const).some(
           (k) => (merged[k] ?? null) !== (existing[k] ?? null),
         ) ||
@@ -415,22 +447,23 @@ export async function upsertSends(db: Db, siteId: string, source: string, inputs
         OUTCOME_KEYS.some((k) => finalOutcomes[k] !== prev[k]);
       if (changed) {
         const update = [
-          existing.id, campaignId, linkId, merged.send_order, merged.name, merged.title, merged.org, merged.county, merged.segment,
+          existing.id, campaignId, linkId, sendKey, email, arm, merged.send_order, merged.name, merged.title, merged.org, merged.county, merged.segment,
           merged.towns, merged.domains, merged.cc, merged.sender, merged.planned_at, merged.sent_at, finalOutcomes.bounced,
           finalOutcomes.replied, merged.reply_type, finalOutcomes.call_booked, merged.notes, finalOutcomes.door1, finalOutcomes.door2,
           finalOutcomes.opted_out, finalOutcomes.excluded, merged.stage, merged.hook, merged.external_id,
         ];
         await db.query(
-          `UPDATE sends SET campaign_id = $2, link_id = $3, send_order = $4, name = $5, title = $6, org = $7, county = $8, segment = $9,
-             towns = $10::text[], domains = $11::text[], cc = $12::text[], sender = $13, planned_at = $14::timestamptz,
-             sent_at = $15::timestamptz, bounced = $16, replied = $17, reply_type = $18, call_booked = $19, notes = $20, door1 = $21,
-             door2 = $22, opted_out = $23, excluded = $24, stage = $25, hook = $26, external_id = $27, updated_at = NOW()
+          `UPDATE sends SET campaign_id = $2, link_id = $3, send_key = $4, email = $5, arm = $6, send_order = $7, name = $8, title = $9,
+             org = $10, county = $11, segment = $12, towns = $13::text[], domains = $14::text[], cc = $15::text[], sender = $16,
+             planned_at = $17::timestamptz, sent_at = $18::timestamptz, bounced = $19, replied = $20, reply_type = $21, call_booked = $22,
+             notes = $23, door1 = $24, door2 = $25, opted_out = $26, excluded = $27, stage = $28, hook = $29, external_id = $30, updated_at = NOW()
            WHERE id = $1`,
           update,
         );
         result.updated++;
       } else result.unchanged++;
     }
+    if (email) tokenOwners.set(linkId, { email, line });
     result.links.push({ email, name: merged.name, org: merged.org, campaign: campaignName, token: linkId, path });
   }
   return result;
@@ -519,6 +552,20 @@ export async function updateSend(db: Db, siteId: string, id: number, patch: Send
   return rows.length > 0;
 }
 
+/** Link codes stored on sends of more than one contact (only possible in data imported elsewhere). */
+export function ambiguousTokens(sends: readonly SendRow[]): Set<string> {
+  const owner = new Map<string, string>();
+  const shared = new Set<string>();
+  for (const r of sends) {
+    if (!r.link_id || !r.email || r.excluded) continue;
+    const email = r.email.toLowerCase();
+    const prev = owner.get(r.link_id);
+    if (prev === undefined) owner.set(r.link_id, email);
+    else if (prev !== email) shared.add(r.link_id);
+  }
+  return shared;
+}
+
 /**
  * Build the matcher's prospect book from stored sends, with the same merge rules as the
  * reference loader: one prospect per email, later rows fill fields, each row is one send,
@@ -530,19 +577,22 @@ export function bookFromSends(sends: readonly SendRow[], options: BookOptions & 
   const byEmail = new Map<string, Prospect>();
   const byToken = new Map<string, Prospect>();
   const order: Prospect[] = [];
+  const shared = ambiguousTokens(sends);
   for (const r of sends) {
     if (r.excluded) continue;
     const email = r.email.toLowerCase();
-    let p = (email && byEmail.get(email)) || (r.link_id ? byToken.get(r.link_id) : undefined);
+    // A token used by several contacts identifies nobody: it is not one of anyone's tokens.
+    const token = r.link_id && !shared.has(r.link_id) ? r.link_id : null;
+    let p = (email && byEmail.get(email)) || (!email && token ? byToken.get(token) : undefined);
     if (!p) {
-      p = new Prospect(email, r.link_id);
+      p = new Prospect(email, token);
       order.push(p);
       if (email) byEmail.set(email, p);
-    } else if (r.link_id && !p.tokens.includes(r.link_id)) {
-      p.tokens.push(r.link_id);
-      p.token ||= r.link_id;
+    } else if (token && !p.tokens.includes(token)) {
+      p.tokens.push(token);
+      p.token ||= token;
     }
-    if (r.link_id) byToken.set(r.link_id, p);
+    if (token) byToken.set(token, p);
     p.name = r.name || p.name;
     p.title = r.title || p.title;
     p.org = r.org || p.org;
@@ -562,7 +612,7 @@ export function bookFromSends(sends: readonly SendRow[], options: BookOptions & 
     const sent = r.sent_at ? new Date(r.sent_at) : options.assumePlannedSent && r.planned_at ? new Date(r.planned_at) : null;
     const planned = r.planned_at ? new Date(r.planned_at) : null;
     p.sends.push({
-      manifest: r.manifest, order: r.send_order, arm: r.arm, campaign: r.campaign || r.arm, sender: r.sender, token: r.link_id,
+      id: r.id, manifest: r.manifest, order: r.send_order, arm: r.arm, campaign: r.campaign || r.arm, sender: r.sender, token,
       sent, planned: sent ?? planned, bounced: r.bounced, replied: r.replied, call_booked: r.call_booked, reply_type: r.reply_type,
     });
   }

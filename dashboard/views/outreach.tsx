@@ -82,6 +82,11 @@ function ProspectsView({ ctx }: { ctx: ViewContext }) {
             {pct(r.confidence)}
           </span>
           {r.link_opened && <span class="ox-sub">email link opened</span>}
+          {r.inferred_sent && (
+            <span class="ox-sub ox-warn" title="Their link was used, which proves the email arrived, but the send has no sent time yet. It counts in no denominator until it is confirmed.">
+              send inferred, not confirmed
+            </span>
+          )}
           {r.forwarded.length > 0 && (
             <span class="ox-sub ox-warn" title={r.forwarded.join('\n')}>
               maybe forwarded
@@ -117,8 +122,9 @@ function ProspectsView({ ctx }: { ctx: ViewContext }) {
         <p class="ox-cap">
           One row per prospect with matched visits in this range. A visit counts when the matcher ties it to one prospect at 60% or more: their
           tracked link (a forward looks the same), a scan of their own domain, their organization's network, or their town right after the
-          send. It never counts when two prospects fit about equally or the send is not confirmed. Hover Match for the evidence; click a row for
-          the timeline. Bots and team networks never count here.
+          send. Nothing from before the send counts. It never counts when two prospects fit about equally, or when the send is not confirmed
+          (except through their own link, shown as an inferred send). Hover Match for the evidence; click a row for the timeline. Bots and team
+          networks never count here.
         </p>
         {!data.sends_total ? (
           <p class="empty">
@@ -235,7 +241,16 @@ function ProspectDetail({ pid, refresh }: { pid: string; refresh?: number }) {
           { key: 'campaign', label: 'Send', render: (r) => <>{r.campaign || r.manifest}<span class="ox-sub">{[r.arm, r.sender].filter(Boolean).join(' · ')}</span></> },
           {
             key: 'sent_at', label: 'Sent (ground truth)', num: true, sort: (r) => r.sent_at ?? r.planned_at ?? '',
-            render: (r) => (r.sent_at ? dateTime(r.sent_at) : <span class="ox-warn" title="No sent time: counts in no denominator and gets no visits">planned {dateTime(r.planned_at)}, not confirmed</span>),
+            render: (r) =>
+              r.sent_at ? (
+                dateTime(r.sent_at)
+              ) : r.sent_at_inferred ? (
+                <span class="ox-warn" title="Their link was used after the planned time, which proves delivery. No sent time is recorded, so it is in no denominator.">
+                  inferred {dateTime(r.sent_at_inferred)} (link used), not confirmed
+                </span>
+              ) : (
+                <span class="ox-warn" title="No sent time: counts in no denominator and gets no visits">planned {dateTime(r.planned_at)}, not confirmed</span>
+              ),
           },
           { key: 'outcome', label: 'Outcome', sort: (r) => manifestText(r), render: (r) => manifestText(r) || <span class="ox-faint">no reply recorded</span> },
           {
@@ -286,6 +301,30 @@ function ProspectDetail({ pid, refresh }: { pid: string; refresh?: number }) {
         </ul>
       )}
       {data.visits.length > 15 && <p class="ox-cap">Showing the latest 15 of {data.visits.length} visits.</p>}
+      {data.before_outreach.length > 0 && (
+        <>
+          <p class="ox-cap">
+            Before outreach (context only, never counted): {data.before_outreach.length} visit{data.before_outreach.length === 1 ? '' : 's'} with evidence for this
+            prospect from before their email went out.
+          </p>
+          <ul class="ox-tl ox-faint">
+            {data.before_outreach.slice(0, 5).map((v) => (
+              <>
+                <li class="visit">
+                  {v.sid ? <a href={link({ t: 'session', sid: v.sid })}>Visit {dateTime(v.at)}</a> : `Activity ${dateTime(v.at)}`}
+                  <span class="ox-sub">{v.reasons.join('; ')}</span>
+                </li>
+                {v.timeline.map((e) => (
+                  <li>
+                    <time>{dateTime(e.at)}</time>
+                    <span>{e.text}</span>
+                  </li>
+                ))}
+              </>
+            ))}
+          </ul>
+        </>
+      )}
       <p class="ox-cap">All-time history for this prospect, not limited by the date range.</p>
     </section>
   );
@@ -344,6 +383,11 @@ function CampaignsView({ ctx }: { ctx: ViewContext }) {
     { key: 'inferred_conversions', label: 'Conversions', num: true, group: 'inferred', title: 'Visited prospects with a contact form, chat or form submit' },
     { key: 'inferred_link_opens', label: 'Link opens', num: true, group: 'inferred', hideSm: true, title: 'Visited prospects whose email link was used (may be a forward)' },
     { key: 'inferred_visit_rate', label: 'Visit rate', num: true, group: 'inferred', title: 'Visited prospects ÷ delivered', render: (r) => rate(r.inferred_visit_rate, r) },
+    {
+      key: 'inferred_sent', label: 'Link used, not sent', num: true, group: 'inferred', hideSm: true,
+      title: 'Sends without a sent time whose link was used after the planned time: delivery is proven, but they stay out of every denominator until sent_at is filled in',
+      render: (r) => (r.inferred_sent ? num(r.inferred_sent) : <span class="ox-faint">0</span>),
+    },
     ...(data.sender_check_page
       ? [{ key: 'sender_checks', label: 'Sender checks', num: true, group: 'inferred', hideSm: true, title: `Visited prospects who opened ${data.sender_check_page}` } as Col<CampaignRow>]
       : []),
@@ -356,7 +400,8 @@ function CampaignsView({ ctx }: { ctx: ViewContext }) {
           {t.sent
             ? `${num(t.planned_unconfirmed)} planned send${t.planned_unconfirmed === 1 ? ' is' : 's are'} not confirmed yet`
             : `No send is confirmed yet: all ${num(t.planned_unconfirmed)} rows are planned`}{' '}
-          (no sent time), so they count in no denominator and no visit is attributed to them. Fill in sent_at as emails go out.
+          (no sent time), so they count in no denominator. Only a visit through their own link is credited, as an inferred send. Fill in sent_at
+          as emails go out.
         </p>
       )}
       <section class="block">

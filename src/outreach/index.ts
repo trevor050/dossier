@@ -1,5 +1,5 @@
 export { Book, resolve, isConverted, sendKey, ATTRIBUTE_MIN, DEFAULT_HOME_REGION, UNCONFIRMED_CAP } from "./book.js";
-export type { Attribution, AttributionOptions, BookOptions, HomeRegion, Match, MatchOptions, ProspectAttribution, Resolution, RollupBy, RollupRow, UnitResult } from "./book.js";
+export type { Attribution, AttributionOptions, BookOptions, HomeRegion, Match, MatchOptions, ProspectAttribution, Resolution, RollupBy, RollupRow, Signal, SignalTier, UnitResult } from "./book.js";
 export { Prospect } from "./prospect.js";
 export type { Send } from "./prospect.js";
 export { isStaff, joinServerEvents, staffNetworks, units, utcDay } from "./events.js";
