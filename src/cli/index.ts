@@ -14,6 +14,7 @@ import { startServer, type RunningServer } from '../server/serve.js';
 import { linksCommand, siteCommand } from './admin-commands.js';
 import { sampleSite } from '../demo/sample-site.js';
 import { DEMO_GOALS, seedDemo } from '../demo/seed.js';
+import { seedAnalyticsDemo } from '../demo/analytics-seed.js';
 import { VERSION } from '../version.js';
 
 const HELP = `dossier ${VERSION}
@@ -162,6 +163,7 @@ Next:
       const db = await createPgliteDb();
       await migrate(db);
       await seedDemo(db);
+      await seedAnalyticsDemo(db);
       await serveUntilSignal({ db, port, demo: true, sampleHtml: sampleSite({ replay: 1 }), retentionMinutes: 0 }, (base) => {
         console.log(`\n  Dashboard  ${base}/api/admin`);
         console.log(`  Sample     ${base}/   (try ${base}/?to=admissions-office)`);

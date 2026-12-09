@@ -395,6 +395,26 @@ export const MIGRATIONS: Migration[] = [
       ]),
     ],
   },
+  {
+    id: 6,
+    name: 'site-analytics',
+    sql: `
+      -- The host the visit was on (a site can serve several, e.g. production and a staff demo).
+      ALTER TABLE sessions ADD COLUMN IF NOT EXISTS host TEXT;
+      -- Network owner from the local ASN table. Stored for every mode: it names a network, not a person, and no IP is kept with it.
+      ALTER TABLE sessions ADD COLUMN IF NOT EXISTS net_org TEXT;
+      ALTER TABLE sessions ADD COLUMN IF NOT EXISTS net_asn INTEGER;
+      ALTER TABLE events ADD COLUMN IF NOT EXISTS net_org TEXT;
+      ALTER TABLE events ADD COLUMN IF NOT EXISTS net_asn INTEGER;
+    `,
+    // In post so `dossier migrate --concurrently` builds them without locking sessions.
+    post: [
+      // Live view: sessions active in the last minutes.
+      `CREATE INDEX {{CONCURRENTLY}} IF NOT EXISTS idx_sessions_site_updated ON sessions(site_id, updated_at DESC)`,
+      // Returning organizations: when a network owner was first seen on the site.
+      `CREATE INDEX {{CONCURRENTLY}} IF NOT EXISTS idx_sessions_site_org ON sessions(site_id, net_org, started_at) WHERE net_org IS NOT NULL`,
+    ],
+  },
 ];
 
 export const LATEST_MIGRATION = MIGRATIONS[MIGRATIONS.length - 1]!.id;
