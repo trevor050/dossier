@@ -246,6 +246,37 @@ export const MIGRATIONS: Migration[] = [
       ON CONFLICT (sid, pvid) DO NOTHING;
     `,
   },
+  {
+    id: 4,
+    name: 'cookieless-and-notifications',
+    sql: `
+      -- Visits from browsers that store nothing. Their ids are derived by the collector.
+      ALTER TABLE visitors ADD COLUMN IF NOT EXISTS cookieless BOOLEAN NOT NULL DEFAULT false;
+      ALTER TABLE sessions ADD COLUMN IF NOT EXISTS cookieless BOOLEAN NOT NULL DEFAULT false;
+      CREATE INDEX IF NOT EXISTS idx_sessions_vid_updated ON sessions(vid, updated_at DESC);
+
+      -- One random salt per UTC day for cookieless visitor ids. Old salts are deleted on write.
+      CREATE TABLE IF NOT EXISTS dossier_salts (
+        day DATE PRIMARY KEY,
+        salt TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+
+      -- One row per notification decision, so many function instances send each one at most once.
+      CREATE TABLE IF NOT EXISTS link_notices (
+        link_id TEXT NOT NULL REFERENCES links(id) ON DELETE CASCADE,
+        sid TEXT NOT NULL REFERENCES sessions(sid) ON DELETE CASCADE,
+        kind TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        sent_at TIMESTAMPTZ,
+        error TEXT,
+        PRIMARY KEY (link_id, sid)
+      );
+      -- A link is opened for the first time once, however many sessions race to say so.
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_link_notices_first ON link_notices(link_id) WHERE kind = 'first';
+      CREATE INDEX IF NOT EXISTS idx_sessions_link_updated ON sessions(link_id, updated_at DESC);
+    `,
+  },
 ];
 
 export const LATEST_MIGRATION = MIGRATIONS[MIGRATIONS.length - 1]!.id;

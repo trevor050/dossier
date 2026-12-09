@@ -338,9 +338,22 @@ a:focus-visible {
 }
 .who strong {
   font-size: 15px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-width: 0;
+}
+.who strong .name {
+  min-width: 0;
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.who .goals {
+  margin-left: 0;
+  vertical-align: baseline;
 }
 .who strong.pseudo {
   font-weight: 500;
@@ -858,4 +871,30 @@ ul.plain {
   table.bots td:nth-child(4) {
     display: none;
   }
+}
+
+/* Goals: configured custom events a person or link reached. */
+.goals {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-left: 8px;
+  vertical-align: 2px;
+}
+.goal {
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.5;
+  color: var(--good);
+  border: 1px solid currentColor;
+  border-radius: 4px;
+  padding: 0 5px;
+  white-space: nowrap;
+}
+.tag.goal-tag {
+  color: var(--good);
+}
+.timeline .ev.goal {
+  color: var(--good);
+  font-weight: 650;
 }

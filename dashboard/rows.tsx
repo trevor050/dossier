@@ -1,6 +1,20 @@
 import type { Dwell } from '../src/protocol.js';
-import type { LinkSummary, PersonSummary } from '../src/server/admin/people.js';
+import type { GoalHit, LinkSummary, PersonSummary } from '../src/server/admin/people.js';
 import { ago, date, device, duration, href, place, plural } from './lib.js';
+
+/** Configured goal events this link or person reached, e.g. "Reached out". */
+export function Goals({ goals }: { goals: GoalHit[] }) {
+  if (!goals.length) return null;
+  return (
+    <span class="goals">
+      {goals.map((g) => (
+        <span class="goal" title={`${g.name}: ${plural(g.count, 'time')}, last ${ago(g.last_at)}`}>
+          {g.label}
+        </span>
+      ))}
+    </span>
+  );
+}
 
 /** One dot per day in the last 14 days; filled when there was a visit. Shows "came back" at a glance. */
 export function Dots({ days }: { days: string[] }) {
@@ -40,7 +54,10 @@ export function LinkRow({ link }: { link: LinkSummary }) {
       <a class={`row ${link.opened ? '' : 'pending'}`} href={href('l', link.id)}>
         <span class={`state ${link.opened ? 'yes' : 'no'}`} aria-hidden="true" />
         <span class="who">
-          <strong>{link.label}</strong>
+          <strong>
+            <span class="name">{link.label}</span>
+            <Goals goals={link.goals} />
+          </strong>
           <span class="sub">
             {link.opened ? (
               <>
@@ -83,7 +100,10 @@ export function PersonRow({ person: p }: { person: PersonSummary }) {
       <a class="row" href={href('p', p.id)}>
         <span class={`state ${p.is_bot ? 'bot' : 'yes'}`} aria-hidden="true" />
         <span class="who">
-          <strong class={p.name_source === 'pseudonym' ? 'pseudo' : ''}>{p.name}</strong>
+          <strong class={p.name_source === 'pseudonym' ? 'pseudo' : ''}>
+            <span class="name">{p.name}</span>
+            <Goals goals={p.goals} />
+          </strong>
           <span class="sub">
             {[place(p.location), p.org].filter(Boolean).join(' · ') || 'Unknown location'}
           </span>
@@ -92,7 +112,13 @@ export function PersonRow({ person: p }: { person: PersonSummary }) {
         <span class="what">
           <Looked top={p.top} />
           <span class="sub">
-            {[plural(p.visits, 'visit'), device(p.device), p.referrer_host && `via ${p.referrer_host}`, p.has_replay && 'replay']
+            {[
+              plural(p.visits, 'visit'),
+              device(p.device),
+              p.referrer_host && `via ${p.referrer_host}`,
+              p.has_replay && 'replay',
+              p.cookieless && 'cookieless',
+            ]
               .filter(Boolean)
               .join(' · ')}
           </span>

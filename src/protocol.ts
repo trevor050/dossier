@@ -52,6 +52,11 @@ export type CollectBody = {
   client?: WireClient;
   /** Set by the tracker when the visitor opted out mid-session; the collector drops the request. */
   internal?: boolean;
+  /**
+   * The browser keeps no identifiers (`persist: 'none'`, or an untagged `persist: 'link'` visit).
+   * The collector ignores `vid`, `sid`, `scid` and `fpid` and derives daily ids itself.
+   */
+  cookieless?: boolean;
 };
 
 export type ReplayBody = {
