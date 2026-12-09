@@ -317,6 +317,25 @@ describe('visit triggers', () => {
     expect(ds.find((d) => d.kind === 'ambiguous')!.body).toContain('Lee Roe');
   });
 
+  test('contact and visit-log chat only ride along with a named lead, never urgent', async () => {
+    await sends(['abcd1234,pat@district.example,Pat Doe,Springfield School District,district.example,2026-12-07 09:00']);
+    const leads = presetRules('aentech').find((r) => r.id === 'leads')!.spec;
+    await rule('leads', { ...leads, actions: [CHANNELS[0]!] });
+    await visit({ start: T(30), pages: [{ path: '/contact', at: 0, active: 20 }], events: [{ at: 10, type: 'contact', data: { topic: 'general' }, server: true }, { at: 12, type: 'chat_start' }] });
+    const named = await visit({
+      start: T(20), linkId: 'abcd1234', pages: [{ path: '/', at: 0, active: 20 }],
+      events: [{ at: 10, type: 'contact', data: { topic: 'quote' }, server: true }],
+    });
+    await run();
+    const ds = await deliveries();
+    expect(ds).toHaveLength(1);
+    expect(ds[0]!.subject).toMatch(/^p:/);
+    expect(ds[0]!.urgent).toBe(false);
+    expect(ds[0]!.moment_keys.sort()).toEqual([expect.stringMatching(/^contact:/), 'first:abcd1234']);
+    expect(ds[0]!.body).toContain('sent the contact form (quote)');
+    expect(named).toBeTruthy();
+  });
+
   test('custom server events by type and fields', async () => {
     await rule('big-deal', { triggers: [{ type: 'server_event', events: ['quote_*'], props: ['tier=enterprise'] }], throttle_minutes: 0, actions: [CHANNELS[0]!] });
     await visit({ start: T(10), events: [{ at: 5, type: 'quote_requested', data: { tier: 'enterprise', value: '40 seats' }, server: true }, { at: 6, type: 'quote_requested', data: { tier: 'basic' }, server: true }] });
