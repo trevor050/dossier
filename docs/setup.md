@@ -15,6 +15,10 @@ The short version is in the [README](../README.md#set-it-up-for-real-about-ten-m
 - [The script tag](#the-script-tag)
 - [Client options](#client-options)
 - [Sections](#sections)
+- [Web vitals, errors and 404s](#web-vitals-errors-and-404s)
+- [Forms](#forms)
+- [Chat widgets](#chat-widgets)
+- [Staff and opt-out parameters](#staff-and-opt-out-parameters)
 - [Limits and abuse handling](#limits-and-abuse-handling)
 - [Troubleshooting](#troubleshooting)
 
@@ -151,19 +155,56 @@ export const GET = (req: Request) => admin(req);
 export { GET as POST };
 ```
 
-Start the tracker from a client component rendered once in the root layout:
+Start the tracker from a client component rendered once in the root layout (App Router). Start it once per page load and keep it running: client-side navigations are tracked by the tracker itself, and a guard at module level keeps React Strict Mode and layout remounts from starting a second tracker.
 
 ```tsx
+// app/dossier.tsx
 'use client';
 import { useEffect } from 'react';
-import { initDossier } from '@trevor050/dossier/client';
+import { initDossier, type Dossier } from '@trevor050/dossier/client';
 
-export function Dossier() {
+let dossier: Dossier | undefined;
+
+/** The tracker for this page load, for custom events: `getDossier()?.track('signup')`. */
+export const getDossier = () => dossier;
+
+export function DossierTracker() {
   useEffect(() => {
-    const d = initDossier({ persist: 'link', ignore: process.env.NODE_ENV !== 'production' });
-    return () => d.stop();
+    dossier ??= initDossier({
+      persist: 'link',
+      ignore: process.env.NODE_ENV !== 'production',
+      vitals: true,
+      forms: true,
+    });
   }, []);
   return null;
+}
+```
+
+```tsx
+// app/layout.tsx
+import { DossierTracker } from './dossier';
+
+export default function RootLayout({ children }: { children: React.ReactNode }) {
+  return (
+    <html lang="en">
+      <body>
+        <DossierTracker />
+        {children}
+      </body>
+    </html>
+  );
+}
+```
+
+Render `<DossierTracker />` before any other analytics component: Dossier removes the link tag from the address bar (with `history.replaceState(null, ...)`, which keeps Next.js's `useSearchParams` in sync), and whatever reads the URL after that never sees the tag. To record 404s, give `app/not-found.tsx` the status meta tag, which the tracker picks up on hard loads and after client-side navigations:
+
+```tsx
+// app/not-found.tsx
+export const metadata = { other: { 'dossier:status': '404' } };
+
+export default function NotFound() {
+  return <h1>Page not found</h1>;
 }
 ```
 
@@ -194,11 +235,12 @@ In `'none'` mode, and in `'link'` mode before a tag arrives:
 
 - Replay and fingerprinting are switched off whatever the other options say.
 - A link tag in the URL still attributes that visit to the link (on the server, not in the browser), and is still removed from the address bar.
-- `?dossier=off` still stores the opt-out flag, because the visitor asked for it.
+- `?dossier=off` (or one of your [opt-out parameters](#staff-and-opt-out-parameters)) still stores the opt-out flag, because the visitor asked for it. With `optOutCookie` that flag is your first-party cookie instead of a localStorage entry.
+- Web vitals, errors, 404s, form events and chat counts are sent like any other event; none of them write to the device.
 - The collector stores at most a truncated IP, does no reverse DNS and no third-party IP lookups (Vercel's own geo headers are still read), and never adds the visitor to the identity graph, so a cookieless visitor can never be merged into a named person.
 - Two people on one network with the same browser version on the same day are one visitor. The same person is a new visitor the next day (UTC).
 
-In `'link'` mode, any value of the link parameter switches the browser to persistent storage, including tags that do not match a link you created (`?to=twitter`). If you also use `?ref=` for something else, set `linkParam: 'to'`.
+In `'link'` mode, a tag the browser has not kept before stays in memory until the collector confirms it: the first request carries `link_pending`, and the collector answers `{"link": true}` when the tag is a link you created (by slug or opaque code) or `{"link": false}` otherwise. Only a confirmed link makes the browser persistent, from that moment on; a made-up tag (`?to=twitter`) is still attributed to that visit on the server, but the visit stays cookieless. If you also use `?ref=` for something else, set `linkParams: 'to'`.
 
 ### IP storage
 
@@ -320,10 +362,18 @@ The collector serves its own tracker on `GET`, so the script always matches the 
 | `data-replay` | `0.25` | Record this fraction of sessions. |
 | `data-fingerprint` | `true` | Turn on FingerprintJS (open source) visitor ids. |
 | `data-sections` | `.panel` | CSS selector for sections to time, `headings`, or `false`. See [Sections](#sections). |
-| `data-link-param` | `to,ref` | Query parameters that carry link tags. |
+| `data-link-params` | `to,o` | Query parameters that carry link tags (default `to,ref`). `data-link-param` still works. |
+| `data-opt-out-params` | `isaentech` | Extra parameters that opt a browser out like `?dossier=off`. See [Staff and opt-out parameters](#staff-and-opt-out-parameters). |
+| `data-opt-out-cookie` | `aen_staff` | Keep the opt-out in this first-party cookie instead of localStorage. |
+| `data-vitals` | `true` | Send Core Web Vitals once per page load. |
+| `data-errors` | `false` | Stop reporting script errors (on by default). |
+| `data-forms` | `true` | Send form start, submit and invalid events. |
+| `data-chat-capture` | `true` | Send chat text passed to `dossier.chat()` to the inbox. |
 | `data-respect-privacy-signals` | `false` | Track browsers that send GPC/DNT. Think twice. |
 
-The handle is available as `window.dossier` (`track`, `enter`, `leave`, `flush`, `optOut`, `optIn`).
+The handle is available as `window.dossier` (`track`, `enter`, `leave`, `notFound`, `chat`, `flush`, `optOut`, `optIn`).
+
+Load Dossier before other analytics scripts. It removes the link tag and the opt-out parameters from the address bar as it starts, so scripts that run after it never see them.
 
 ## Client options
 
@@ -335,18 +385,37 @@ initDossier({
   ignore: () => import.meta.env.DEV,   // or a boolean
   persist: 'localStorage',             // 'localStorage' | 'cookie' | 'none' | 'link'
   respectPrivacySignals: true,         // skip GPC / DNT browsers
-  linkParam: ['to', 'ref'],            // link tag parameters
-  stripParams: true,                   // remove ?to= and ?dossier= from the address bar
+  linkParams: ['to', 'ref'],           // link tag parameters (0.3's `linkParam` still works)
+  optOutParams: [],                    // extra opt-out parameters, e.g. ['isaentech']
+  optOutCookie: undefined,             // first-party cookie for the opt-out, e.g. 'aen_staff'
+  stripParams: true,                   // remove link tags and opt-out parameters from the address bar
   sections: '[data-section], section[id]', // or 'headings', or false
+  vitals: false,                       // LCP, INP, CLS, FCP, TTFB once per page load
+  errors: true,                        // uncaught errors and unhandled rejections
+  forms: false,                        // form_start, form_submit, form_invalid
+  chatCapture: false,                  // send chat text from chat() to the inbox
   replay: { sampleRate: 0.25, maskAllInputs: true, maskTextSelector: '[data-dossier-mask]', blockSelector: '[data-dossier-block]', recordCanvas: false },
   fingerprint: false,
   idleAfterMs: 30_000,
 });
 ```
 
-It returns `{ enabled, track, enter, leave, flush, optOut, stop }`. When tracking is disabled (ignored, opted out, GPC/DNT, or server-side rendering) you get a no-op handle with the same shape, so call sites don't need guards.
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `linkParams` | `['to', 'ref']` | Query parameters that carry a named-link tag. The first one present wins. |
+| `optOutParams` | `[]` | Parameters that opt the browser out like `?dossier=off`: the bare parameter opts out, `=0`, `=false`, `=off` or `=no` opts back in. |
+| `optOutCookie` | none | Store the opt-out as `<name>=1` (one year, first-party, `SameSite=Lax`) instead of in localStorage, and treat the browser as opted out whenever that cookie is `1`, whoever set it. |
+| `stripParams` | `true` | Remove link tags and opt-out parameters from the address bar after reading them. |
+| `vitals` | `false` | [Web vitals](#web-vitals-errors-and-404s), one `web_vitals` event per page load. |
+| `errors` | `true` | [Script errors](#web-vitals-errors-and-404s): at most 5 distinct `js_error` events per page load. |
+| `forms` | `false` | [Form funnel events](#forms). |
+| `chatCapture` | `false` | Send the text and fields given to [`chat()`](#chat-widgets) to the collector for the inbox. Without it, `chat()` only counts. |
+
+It returns `{ enabled, track, enter, leave, notFound, chat, flush, optOut, stop }`. When tracking is disabled (ignored, opted out, GPC/DNT, or server-side rendering) you get a no-op handle with the same shape, so call sites don't need guards.
 
 `optOut()`, `optIn()` and `isOptedOut()` are also exported on their own, e.g. for a "don't track me" toggle on your privacy page.
+
+Start Dossier before other analytics libraries. It reads and removes the link tag as it starts; anything that reads the URL afterwards (PostHog, Google Analytics, your own code) never sees it, so the tag cannot end up in a third party's records.
 
 ### What gets sent automatically
 
@@ -360,8 +429,12 @@ It returns `{ enabled, track, enter, leave, flush, optOut, stop }`. When trackin
 | `hover` | Pointer over a `[data-track]` element for at least 600 ms |
 | `click_link` | Click on any other link (host and path only) |
 | `pageview` | Client-side navigation (`pushState`, `popstate`) |
-| `js_error` | Uncaught errors and unhandled rejections (message only) |
+| `js_error` | Uncaught errors and unhandled rejections: message, script path and line (no query string); at most 5 distinct per page load. `errors: false` turns it off |
 | `perf` | Time to first byte and load time |
+| `not_found` | `notFound()`, or a page with `<meta name="dossier:status" content="404">` |
+| `web_vitals` | With `vitals: true`, once per page load when it is first hidden or closed |
+| `form_start`, `form_submit`, `form_invalid` | With `forms: true` |
+| `chat` | `dossier.chat(...)` |
 
 Plus a summary (active, idle and total seconds, interactions, time per section, pages, max scroll) sent when the tab is hidden, when the page is closed, and every 30 seconds while active. Summaries are cumulative for one page load and numbered; the collector keeps the latest per page load and adds page loads together, so a visit across several pages is counted in full and repeated posts are never double counted.
 
@@ -376,9 +449,94 @@ A session ends after 30 minutes without activity or when the tab is closed (in c
 1. **Explicit sections**: elements matching `sections` (default `[data-section], section[id]`). The key is `data-section`, else the element's `id`. The one covering most of the middle of the viewport gets the time. Use this when your markup has meaningful blocks, or for anything you want named precisely.
 2. **Headings**: used when `sections: 'headings'`, and automatically whenever the selector matches nothing on the page, which is the case for most sites that do not wrap content in id'd sections. The page is split at the `h1`, `h2` and `h3` headings inside `main` (or `body` when there is no `main`); each heading starts a section that runs until the next heading of the same or a higher level, so an `h3` is a subsection of the `h2` above it. Time goes to the innermost section holding the reading line, 40% of the way down the viewport.
 
+Explicit sections and headings combine: an explicit section gets the time while it covers the middle of the viewport, and the rest of the page (a hero above the first section, the gaps between sections) falls back to headings. If the selector matches only a few small elements, the tracker prints a console warning a few seconds after load, since that usually means the selector caught something unintended, like a footer `<section id>`.
+
+Above the first heading, time goes to an implicit section with the key `top` (label "Top"), so a hero or intro without a heading still counts. Below the content (a footer outside `main`), time goes to the last section.
+
 For headings, the key is the heading's `id` if it has one, otherwise a slug of its text (`"What I'm working on"` becomes `what-i-m-working-on`, at most 60 characters; repeated headings get `-2`, `-3`). The dashboard shows the heading's text as the label. Headings inside an element with `data-dossier-ignore` (or carrying it themselves) are skipped, as are hidden ones. Headings added after load are picked up within a quarter of a second, and offsets are cached and measured again only after a resize, a DOM change, the `load` event, or a scroll that comes more than two seconds after the last measurement, so long pages cost nothing per frame.
 
 `dossier.enter(key)` overrides both while it is open (modals, overlays, canvas scenes). `sections: false` turns section timing off.
+
+Section times are part of the cumulative summary sent on every hide, close and heartbeat, so time spent after the visitor comes back to the tab is counted too.
+
+## Web vitals, errors and 404s
+
+**Web vitals.** With `vitals: true` the tracker measures the page load's Core Web Vitals with the browser's own `PerformanceObserver` (no library) and sends one `web_vitals` event when the page is first hidden or closed (`pagehide` always triggers it, so hard navigations are covered):
+
+| Field | Meaning |
+| --- | --- |
+| `lcp` | Largest Contentful Paint, ms |
+| `inp` | Interaction to Next Paint, ms: the slowest interaction, or the 98th percentile past 50 interactions. Missing when the visitor never interacted |
+| `cls` | Cumulative Layout Shift, largest session window. `0` when the browser supports it and nothing shifted |
+| `fcp` | First Contentful Paint, ms |
+| `ttfb` | Time to First Byte, ms |
+| `path` | The page the vitals belong to (the landing page of a client-side app) |
+
+Browsers that do not support an entry type simply leave that field out (Safari has no LCP or INP, for example).
+
+**Errors.** Uncaught errors and unhandled promise rejections are reported as `js_error` with the message (up to 300 characters), the script path without its query string (a full URL for other origins), the line and column. Repeats of the same error and anything past five distinct errors on one page load are dropped. `errors: false` turns this off.
+
+**404s.** Call `dossier.notFound()` from your 404 page, or add `<meta name="dossier:status" content="404">` to it (the tracker checks at start and shortly after every client-side navigation). The `not_found` event carries the path and, when known, `referrer`: the referring site's host for a link from elsewhere, or `internal` for a broken link on your own site. Each path is reported once per page load.
+
+## Forms
+
+With `forms: true` the tracker reports, for every `<form>`:
+
+| Event | When | Data |
+| --- | --- | --- |
+| `form_start` | First focus on one of its fields | `form`, `engaged_ms` (the visitor's active time on the page before starting) |
+| `form_submit` | Every submit attempt | `form` |
+| `form_invalid` | The browser blocked a submit for an invalid field (at most once a second) | `form`, `field` (its `name` or `id`) |
+
+The form's name is its `data-dossier-form` attribute, else its `id`, `name` or `aria-label`, else `form`. Field values are never read or sent. A delivered submission is something only your server knows; record it there (the server ingest API) or with `dossier.track('form_sent')` after your handler succeeds.
+
+## Chat widgets
+
+Third-party chat widgets only expose their events in the browser, so the tracker has a helper for them:
+
+```ts
+dossier.chat({ event: 'click' });                     // the visitor clicked your chat button
+dossier.chat({ event: 'ready' });                     // the widget loaded (reports ms since the click)
+dossier.chat({ event: 'fail', reason: 'timeout' });   // it did not load
+dossier.chat({ event: 'open' });                      // also 'close', 'start'
+dossier.chat({ event: 'message', from: 'visitor', text });
+dossier.chat({ event: 'message', from: 'operator', text }); // or from: 'bot'
+dossier.chat({ event: 'form', fields });              // a pre-chat form
+```
+
+Every call is counted as a `chat` event (with `event`, `from`, and timing for `click`, `ready` and `fail`), which feeds the chat funnel. Message text and form fields are sent only when you set `chatCapture: true`: then each call that has them is also posted to `<collector>?kind=chat` for the inbox. Capturing chat text is personal data; say so in your privacy notice. Until the inbox is in place, the collector validates these requests and discards the text.
+
+A Tidio example, loading the widget only after a click:
+
+```ts
+const d = getDossier();
+d?.chat({ event: 'click' });
+document.addEventListener('tidioChat-ready', () => {
+  d?.chat({ event: 'ready' });
+  const api = window.tidioChatApi;
+  api.on('open', () => d?.chat({ event: 'open' }));
+  api.on('close', () => d?.chat({ event: 'close' }));
+  api.on('conversationStart', () => d?.chat({ event: 'start' }));
+  api.on('messageFromVisitor', (m) => d?.chat({ event: 'message', from: 'visitor', text: m.message }));
+  api.on('messageFromOperator', (m) => d?.chat({ event: 'message', from: m.fromBot ? 'bot' : 'operator', text: m.message }));
+  api.on('preFormFilled', (f) => d?.chat({ event: 'form', fields: f.form_data }));
+  api.open();
+}, { once: true });
+```
+
+Tidio refuses to start when `navigator.webdriver` is true, so automated browser tests need to hide it (`Object.defineProperty(navigator, 'webdriver', { get: () => false })`).
+
+## Staff and opt-out parameters
+
+`?dossier=off` opts a browser out on any site. A site can add its own, easier to remember parameter that does the same:
+
+```ts
+initDossier({ optOutParams: ['isaentech'], optOutCookie: 'aen_staff' });
+```
+
+- `https://site.example/?isaentech` opts this browser out; `?isaentech=0` (or `false`, `off`, `no`) opts it back in. The parameter is removed from the address bar either way.
+- With `optOutCookie`, the opt-out is kept in that first-party cookie (`aen_staff=1`, one year, `Path=/`, `SameSite=Lax`, `Secure` on HTTPS) instead of localStorage. The site's own server code can read the same cookie, for example to mark form submissions from staff as tests, and can set it itself (on a staff login, say) to opt a browser out. The tracker treats the browser as opted out whenever the cookie's value is `1`.
+- This cookie is the only thing Dossier writes for a visitor who opts out, in every mode, including `'none'`.
 
 ## Limits and abuse handling
 

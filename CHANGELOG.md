@@ -2,6 +2,29 @@
 
 ## 0.4.0 (unreleased)
 
+### Tracker
+
+- **Web vitals.** `vitals: true` (`data-vitals`) measures LCP, INP, CLS, FCP and TTFB with `PerformanceObserver` (no library) and sends one `web_vitals` event per page load, when the page is first hidden or closed. CLS is reported as `0` when the browser supports it and nothing shifted.
+- **Errors.** `js_error` now carries the script path (without its query string), line and column. Repeats are dropped and at most five distinct errors are sent per page load. Still on by default; `errors: false` (`data-errors="false"`) turns it off.
+- **404s.** `dossier.notFound()`, or `<meta name="dossier:status" content="404">` on the page (checked at start and after client-side navigations), sends `not_found` with the path and the referring host or `internal`.
+- **Forms.** `forms: true` (`data-forms`) sends `form_start` (with active time before it), `form_submit` and `form_invalid` (with the field's name), named by `data-dossier-form`, `id`, `name` or `aria-label`. Field values are never read.
+- **Chat widgets.** `dossier.chat({ event, from, text, fields })` counts widget events as `chat` events. With `chatCapture: true` (`data-chat-capture`) text and fields are also posted to `?kind=chat`; the collector validates and, until the inbox lands, discards them.
+- **Link and opt-out parameters.** `linkParams` (the 0.3 `linkParam` still works) sets the link tag parameters. `optOutParams: ['isaentech']` adds parameters that opt out like `?dossier=off` (`=0` opts back in), and `optOutCookie: 'aen_staff'` keeps the opt-out in a first-party cookie the site's server can read and set, instead of localStorage. Parameters are stripped with `history.replaceState(null, ...)`, which keeps Next.js's router in sync.
+- **Link mode no longer persists unknown tags.** In `persist: 'link'`, a tag the browser has not kept before stays in memory until the collector confirms it names a registered link (the request carries `link_pending`, the collector answers `{"link": true|false}`). A made-up `?to=` value is attributed to that visit but keeps it cookieless.
+- **Sections.** Time above the first heading goes to an implicit `top` section ("Top"), and time below the content to the last section. Explicit `sections` selectors now combine with the heading fallback: an explicit section gets the time while it covers the middle of the viewport, headings get the rest. A console warning flags a selector that matches only a few small elements.
+- The tracker is 23 KB (9.3 KB gzipped), up from 16 KB; vitals, forms and chat code only runs when enabled.
+
+### Collector
+
+- `POST ?kind=chat` accepts chat lines (validated, then dropped until the inbox lands).
+- Requests with `link_pending` get `200 {"link": true|false}`; unregistered tags are stored as cookieless visits.
+
+### Docs
+
+- Next.js App Router setup (a module-level guard instead of `stop()` on unmount, the 404 meta tag), "start Dossier before other analytics", and pages for vitals, errors, 404s, forms, chat widgets and staff opt-out parameters. `privacy.md` lists what each new feature sends per mode.
+
+### Enrichment
+
 - Added an optional local IP-to-ASN organization table builder and lookup module. Collector integration is pending.
 
 ## 0.3.1
