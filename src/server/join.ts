@@ -61,7 +61,10 @@ export async function joinSession(db: Db, q: JoinQuery): Promise<JoinResult | nu
     AND s.started_at <= $2::timestamptz
     AND COALESCE(s.is_bot, false) = false
     AND ($3::text[] IS NULL OR s.net_hash = ANY($3::text[])
-         OR EXISTS (SELECT 1 FROM events ne WHERE ne.sid = s.sid AND ne.net_hash = ANY($3::text[])))
+         OR EXISTS (SELECT 1 FROM events ne
+                     WHERE ne.sid = s.sid AND ne.net_hash = ANY($3::text[])
+                       -- Only what the network did up to the event, within the page window; never later.
+                       AND ne.ts <= $2::timestamptz AND ne.ts >= $2::timestamptz - INTERVAL '${PAGE_WINDOW_MINUTES} minutes'))
     AND ($4::text IS NULL OR s.vid = $4::text)`;
   const onPage = (alias: string) =>
     `rtrim(split_part(split_part(${alias}, '?', 1), '#', 1), '/') = rtrim($5::text, '/')`;

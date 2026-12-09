@@ -106,6 +106,8 @@ DOSSIER_ADMIN_EMAILS=@yourcompany.com   # optional second check
 
 Dossier fetches the team's signing keys from `https://yourteam.cloudflareaccess.com/cdn-cgi/access/certs`, caches them for an hour and refetches early when a token names a key it has not seen (at most every 30 seconds). When Cloudflare cannot be reached, it retries with backoff (up to every 5 minutes) and keeps using the last keys for at most 6 hours past their hour; after that, sign-ins fail until a fetch succeeds. Each request's token must be RS256-signed by one of those keys, issued by your team, carry the audience tag and be within its validity window (60 seconds of clock tolerance). "Sign out" goes to `/cdn-cgi/access/logout`.
 
+To test Access locally against a stand-in key server on `http://127.0.0.1:<port>`, set `DOSSIER_ALLOW_INSECURE_ACCESS_ISSUER=1`; without it the team domain is always treated as https.
+
 Signing in through Access also marks your network as a [team network](setup.md#team-exclusion) for the day, so your own browsing of the tracked sites is left out of their numbers.
 
 With `DOSSIER_AUTH=cloudflare-access` alone, the admin token is ignored and the sign-in form is disabled. Keep `token,cloudflare-access` if you want CLI access through the admin API (`dossier links` with `DOSSIER_PUBLIC_URL`), or use the CLI with `DATABASE_URL` instead.

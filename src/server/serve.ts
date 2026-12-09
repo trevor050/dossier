@@ -5,7 +5,7 @@ import { createCollectHandler } from './collect.js';
 import type { Db } from './db.js';
 import { json, type Handler } from './http.js';
 import { log } from './log.js';
-import { appliedMigrations, LATEST_MIGRATION } from './migrations.js';
+import { appliedMigrations, assertSchemaReady, LATEST_MIGRATION, PrereleaseSchemaError } from './migrations.js';
 import { toNodeListener } from './node.js';
 import { getSettings, pruneExpired } from './retention.js';
 
@@ -30,6 +30,12 @@ export function createHealthHandler(opts: HealthOptions): Handler {
       const ids = await appliedMigrations(opts.db);
       const schema = ids.length ? Math.max(...ids) : 0;
       if (schema < LATEST_MIGRATION) return json({ ...body, status: 'migrations_pending', schema, expected: LATEST_MIGRATION }, { status: 503 });
+      try {
+        await assertSchemaReady(opts.db);
+      } catch (err) {
+        if (err instanceof PrereleaseSchemaError) return json({ ...body, status: 'prerelease_schema', message: err.message }, { status: 503 });
+        throw err;
+      }
       return json({ ok: true, version: VERSION, status: 'ok', schema });
     } catch {
       return json({ ...body, status: 'database_unreachable' }, { status: 503 });

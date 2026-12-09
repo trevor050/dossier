@@ -131,11 +131,13 @@ describe('P2-2: Cloudflare Access key cache', () => {
     await expect(verifyAccessJwt(token(exp), config, cache, tooLate + 10 * 60_000)).resolves.toMatchObject({ email: 'a@b.example' });
   });
 
-  it('never allows a plaintext issuer in production', () => {
-    expect(teamOrigin('http://127.0.0.1:9999', { NODE_ENV: 'development' })).toBe('http://127.0.0.1:9999');
+  it('allows a plaintext issuer only with the explicit flag, in any environment', () => {
+    expect(teamOrigin('http://127.0.0.1:9999', {})).toBe('https://127.0.0.1:9999');
+    expect(teamOrigin('http://127.0.0.1:9999', { NODE_ENV: 'development' })).toBe('https://127.0.0.1:9999');
     expect(teamOrigin('http://127.0.0.1:9999', { NODE_ENV: 'production' })).toBe('https://127.0.0.1:9999');
+    expect(teamOrigin('http://127.0.0.1:9999', { DOSSIER_ALLOW_INSECURE_ACCESS_ISSUER: '1' })).toBe('http://127.0.0.1:9999');
     expect(teamOrigin('http://127.0.0.1:9999', { NODE_ENV: 'production', DOSSIER_ALLOW_INSECURE_ACCESS_ISSUER: '1' })).toBe('http://127.0.0.1:9999');
-    expect(teamOrigin('http://evil.example', { NODE_ENV: 'development' })).toBe('https://evil.example');
+    expect(teamOrigin('http://evil.example', { DOSSIER_ALLOW_INSECURE_ACCESS_ISSUER: '1' })).toBe('https://evil.example');
   });
 });
 
@@ -225,6 +227,23 @@ describe('P2-5: server event joins', () => {
     expect(news).toMatchObject({ sid: 'news-session', joined: 'form' });
   });
 
+  it('only uses network observations at or before the event, never later ones', async () => {
+    const office = '192.0.2.13';
+    // Viewed /pricing ten minutes ago from another network...
+    await browser('https://alpha.example', { vid: 'v-later', sid: 'later-net-session', page: '/pricing', events: [{ type: 'visit', ts: ago(600), seq: 0, data: { path: '/pricing' } }] }, '192.0.2.99');
+    // ...and only shows up on the event's network now, on /other, four minutes after the event.
+    await browser('https://alpha.example', { vid: 'v-later', sid: 'later-net-session', page: '/other', events: [{ type: 'pageview', ts: ago(0), seq: 1, data: { path: '/other' } }] }, office);
+    const [e] = await storeServerEvents(db, await site(), [
+      { name: 'quote_requested', ts: new Date(Date.now() - 4 * 60_000), sid: null, vid: null, page: '/pricing', props: null, ip: office, staff: false },
+    ]);
+    expect(e).toMatchObject({ sid: null, joined: null });
+    // The same network seen before the event does count.
+    const [f] = await storeServerEvents(db, await site(), [
+      { name: 'quote_requested', ts: new Date(Date.now() + 1000), sid: null, vid: null, page: '/pricing', props: null, ip: office, staff: false },
+    ]);
+    expect(f).toMatchObject({ sid: 'later-net-session', joined: 'page' });
+  });
+
   it('leaves an event unattached when its IP cannot be compared any more (salt gone)', async () => {
     const threeDaysAgo = new Date(Date.now() - 3 * 86_400_000);
     await db.query(`INSERT INTO visitors (vid, site_id) VALUES ('old-visitor-x', 'alpha')`);
@@ -281,6 +300,54 @@ describe('P2-6: team status per request day; staff events never count as goals',
       person: { goals: unknown[] };
     };
     expect(person.person.goals).toEqual([]);
+  });
+});
+
+describe('migrations: invalid indexes and pre-release schemas', () => {
+  it('rebuilds an index an interrupted concurrent build left invalid before recording the migration', async () => {
+    const m = await createPgliteDb();
+    try {
+      await migrate(m);
+      await m.exec(`DELETE FROM dossier_migrations WHERE id = 5; UPDATE pg_index SET indisvalid = false WHERE indexrelid = 'idx_links_site_slug'::regclass;`);
+      const log: string[] = [];
+      expect(await migrate(m, (l) => log.push(l), { concurrently: true })).toEqual(['5_sites-team-server-events']);
+      expect(log).toContain('  rebuilding invalid index idx_links_site_slug');
+      const { rows } = await m.query<{ valid: boolean }>(`SELECT indisvalid AS valid FROM pg_index WHERE indexrelid = 'idx_links_site_slug'::regclass`);
+      expect(rows).toEqual([{ valid: true }]);
+    } finally {
+      await m.close();
+    }
+  });
+
+  it('fails without recording when an index cannot be built, and records once it can', async () => {
+    const m = await createPgliteDb();
+    try {
+      await migrate(m);
+      // Simulate a failed unique build: invalid index, plus data that violates it.
+      await m.exec(`DELETE FROM dossier_migrations WHERE id = 5; DROP INDEX idx_links_site_slug;
+        INSERT INTO links (id, slug, label) VALUES ('dupe0001', 'dupe', 'A'), ('dupe0002', 'dupe', 'B');`);
+      await expect(migrate(m, () => {}, { concurrently: true })).rejects.toThrow();
+      expect((await m.query(`SELECT 1 FROM dossier_migrations WHERE id = 5`)).rows).toHaveLength(0);
+      await m.exec(`DELETE FROM links WHERE id = 'dupe0002'`);
+      expect(await migrate(m, () => {}, { concurrently: true })).toEqual(['5_sites-team-server-events']);
+    } finally {
+      await m.close();
+    }
+  });
+
+  it('refuses a database that applied the pre-release migration 5, with a clear message', async () => {
+    const m = await createPgliteDb();
+    try {
+      await migrate(m);
+      await m.exec(`DROP TABLE dossier_site_salts; ALTER TABLE sessions DROP CONSTRAINT sessions_site_vid_fkey;`);
+      await expect(migrate(m)).rejects.toThrow(/pre-release version of Dossier migration 5.*Recreate the database/);
+      const { assertSchemaReady } = await import('../src/server/migrations.js');
+      await expect(assertSchemaReady(m)).rejects.toThrow(/Recreate the database/);
+      const res = await createHealthHandler({ db: m })(new Request('http://x/api/health'));
+      expect(await res.json()).toMatchObject({ status: 'prerelease_schema' });
+    } finally {
+      await m.close();
+    }
   });
 });
 
