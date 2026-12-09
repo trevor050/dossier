@@ -119,12 +119,16 @@ export type VisitQuery = {
   homeCountries?: string[];
   /** Session cap (tests); default MAX_SESSIONS. */
   maxSessions?: number;
+  /** Cap on detail rows kept (tests); default MAX_KEPT_EVENTS. */
+  maxKeptEvents?: number;
 };
 
 export const CONTACT_CONVERSIONS = { tel: 'Phone clicks', mailto: 'Email clicks' } as const;
 
 /** Sessions per request. Beyond it the response says `truncated` and the dashboard shows it. */
 const MAX_SESSIONS = 100_000;
+/** Event rows kept for detail (stories, actions, clicks). Counts and conversions are exact beyond it. */
+const MAX_KEPT_EVENTS = 300_000;
 
 const num = (v: unknown): number | null => {
   const n = typeof v === 'number' ? v : typeof v === 'string' && v !== '' ? Number(v) : NaN;
@@ -181,7 +185,9 @@ function safeDecode(s: string): string {
 export function viewAt(views: PageView[], ts: number, page?: string | null): number {
   if (page) {
     let match = -1;
-    for (let j = 0; j < views.length; j++) if (views[j]!.path === page && (views[j]!.ts <= ts || match < 0)) match = j;
+    // Never a page that started after the event: an old tracker sends a batch with the page
+    // it is on when the batch leaves, which can be later than the click it carries.
+    for (let j = 0; j < views.length; j++) if (views[j]!.path === page && views[j]!.ts <= ts) match = j;
     if (match >= 0) return match;
   }
   let i = 0;
@@ -209,77 +215,114 @@ export async function loadVisits(db: Db, q: VisitQuery): Promise<{ visits: Visit
     params,
   );
   const cap = q.maxSessions ?? MAX_SESSIONS;
-  const truncated = sessions.length > cap;
-  if (truncated) sessions.length = cap;
-  if (!sessions.length) return { visits: [], truncated };
+  const sessionsTruncated = sessions.length > cap;
+  if (sessionsTruncated) sessions.length = cap;
+  if (!sessions.length) return { visits: [], truncated: sessionsTruncated };
 
-  // Child facts are read for the selected sessions only, in batches, and bounded by the
-  // window's end: a comparison period ending at noon must not see clicks made at 12:02.
-  // Page-load summaries are cumulative, so a load that started before the end keeps the
-  // timing it eventually reported (documented for the prior-period comparison).
+  // Child facts are read for the selected sessions only, and bounded by the window's end:
+  // a comparison period ending at noon must not see clicks made at 12:02. Page-load
+  // summaries are cumulative, so a load that started before the end keeps the timing it
+  // eventually reported (documented for the prior-period comparison).
+  //
+  // Both child queries are paged by key (never a single unbounded result) and folded into
+  // per-visit accumulators as rows arrive. Counts and conversions stay exact however many
+  // events a range has; only the rows kept for detail (stories, actions, clicks) are capped,
+  // and reaching that cap marks the result truncated.
   const sids = sessions.map((r) => String(r.sid));
   const goalNames = q.goals.map((g) => g.name);
   const extra = [...new Set([...(q.eventTypes ?? []), ...(q.clicks ? ['click_target', 'click_link'] : [])])];
   const types = ['pageview', ...goalNames, ...extra];
-  const loads: Record<string, unknown>[] = [];
-  const events: Record<string, unknown>[] = [];
+  const goalSet = new Set(goalNames);
+  const extraSet = new Set(extra);
+  const keepCap = q.maxKeptEvents ?? MAX_KEPT_EVENTS;
+  let kept = 0;
+  let truncated = sessionsTruncated;
+
+  type Row = Record<string, unknown>;
+  type Acc = { loads: Row[]; pageviews: Row[]; firsts: Map<string, Row>; rows: Row[]; interactions: number };
+  const accs = new Map<string, Acc>();
+  for (const sid of sids) accs.set(sid, { loads: [], pageviews: [], firsts: new Map(), rows: [], interactions: 0 });
+  const keep = (list: Row[], r: Row) => {
+    if (kept >= keepCap) {
+      truncated = true;
+      return;
+    }
+    kept++;
+    list.push(r);
+  };
+
   const BATCH = 2000;
+  const PAGE = 10_000;
   for (let i = 0; i < sids.length; i += BATCH) {
     const batch = sids.slice(i, i + BATCH);
-    const l = await db.query<Record<string, unknown>>(
-      `SELECT sp.sid, sp.pvid, sp.started_at, sp.page,
-              sp.summary->'active_seconds' AS active, sp.summary->'max_scroll_pct' AS scroll, sp.summary->'sections' AS sections,
-              sp.summary->'interactions' AS interactions
-         FROM session_pages sp
-        WHERE sp.sid = ANY($1::text[]) AND sp.started_at <= $2::timestamptz
-        ORDER BY sp.sid, sp.started_at`,
-      [batch, q.to.toISOString()],
-    );
-    loads.push(...l.rows);
-    // Clicks and form starts are always read: they are evidence of a person for the quality tier.
-    const e = await db.query<Record<string, unknown>>(
-      `SELECT e.sid, e.ts, e.type, e.data, e.page, e.source
-         FROM events e
-        WHERE e.sid = ANY($1::text[]) AND e.ts <= $2::timestamptz
-          AND ($3::boolean OR e.staff = false)
-          AND (e.type = ANY($4::text[]) OR e.type IN ('click_link', 'click_target', 'form_start', 'form_submit'))
-        ORDER BY e.ts`,
-      [batch, q.to.toISOString(), q.includeStaff, types],
-    );
-    events.push(...e.rows);
-  }
-
-  const loadsBySid = new Map<string, Record<string, unknown>[]>();
-  for (const r of loads) {
-    const list = loadsBySid.get(String(r.sid));
-    if (list) list.push(r);
-    else loadsBySid.set(String(r.sid), [r]);
-  }
-  const eventsBySid = new Map<string, Record<string, unknown>[]>();
-  for (const r of events) {
-    const list = eventsBySid.get(String(r.sid));
-    if (list) list.push(r);
-    else eventsBySid.set(String(r.sid), [r]);
+    let after: Row | null = null;
+    for (;;) {
+      const { rows }: { rows: Row[] } = await db.query<Row>(
+        `SELECT sp.sid, sp.pvid, sp.started_at, sp.started_at::text AS k_ts, sp.page,
+                sp.summary->'active_seconds' AS active, sp.summary->'max_scroll_pct' AS scroll, sp.summary->'sections' AS sections,
+                sp.summary->'interactions' AS interactions
+           FROM session_pages sp
+          WHERE sp.sid = ANY($1::text[]) AND sp.started_at <= $2::timestamptz
+            AND ($3::text IS NULL OR (sp.sid, sp.started_at, sp.pvid) > ($3::text, $4::timestamptz, $5::text))
+          ORDER BY sp.sid, sp.started_at, sp.pvid
+          LIMIT ${PAGE}`,
+        [batch, q.to.toISOString(), after ? String(after.sid) : null, after ? String(after.k_ts) : null, after ? String(after.pvid) : null],
+      );
+      for (const r of rows) accs.get(String(r.sid))?.loads.push(r);
+      if (rows.length < PAGE) break;
+      after = rows[rows.length - 1]!;
+    }
+    after = null;
+    for (;;) {
+      // Clicks and form starts are always read: they are evidence of a person for the quality tier.
+      const { rows }: { rows: Row[] } = await db.query<Row>(
+        `SELECT e.id, e.sid, e.ts, e.ts::text AS k_ts, e.type, e.data, e.page, e.source
+           FROM events e
+          WHERE e.sid = ANY($1::text[]) AND e.ts <= $2::timestamptz
+            AND ($3::boolean OR e.staff = false)
+            AND (e.type = ANY($4::text[]) OR e.type IN ('click_link', 'click_target', 'form_start', 'form_submit'))
+            AND ($5::text IS NULL OR (e.sid, e.ts, e.id) > ($5::text, $6::timestamptz, $7::bigint))
+          ORDER BY e.sid, e.ts, e.id
+          LIMIT ${PAGE}`,
+        [batch, q.to.toISOString(), q.includeStaff, types, after ? String(after.sid) : null, after ? String(after.k_ts) : null, after ? String(after.id) : null],
+      );
+      for (const r of rows) {
+        const acc = accs.get(String(r.sid));
+        if (!acc) continue;
+        const type = String(r.type);
+        if (type === 'pageview') {
+          acc.pageviews.push(r);
+          continue;
+        }
+        const isClick = type === 'click_link' || type === 'click_target';
+        if (isClick || type === 'form_start' || type === 'form_submit') acc.interactions++;
+        if (goalSet.has(type) && !acc.firsts.has(type)) acc.firsts.set(type, r);
+        if (isClick) {
+          const host = str((r.data as Row | null)?.host);
+          if ((host === 'tel' || host === 'mailto') && !acc.firsts.has(host)) acc.firsts.set(host, r);
+        }
+        if (extraSet.has(type)) keep(acc.rows, r);
+      }
+      if (rows.length < PAGE) break;
+      after = rows[rows.length - 1]!;
+    }
   }
 
   const visits: Visit[] = [];
-  const goalSet = new Set(goalNames);
-  const extraSet = new Set(extra);
   for (const s of sessions) {
     const sid = String(s.sid);
     const start = ms(s.started_at);
     const device = (s.device ?? {}) as Record<string, unknown>;
     const geo = (s.geo ?? {}) as Record<string, unknown>;
     const ipinfo = (s.ipinfo ?? {}) as Record<string, unknown>;
-    const sLoads = loadsBySid.get(sid) ?? [];
-    const sEvents = eventsBySid.get(sid) ?? [];
+    const acc = accs.get(sid)!;
+    const sLoads = acc.loads;
 
     // Page timeline: page loads plus in-app navigations, in time order.
     type Entry = { ts: number; path: string; load: Record<string, unknown> | null };
     const entries: Entry[] = sLoads.map((l) => ({ ts: ms(l.started_at), path: normPath(str(l.page) ?? str(s.page)), load: l }));
     const loadIds = new Set(sLoads.map((l) => String(l.pvid)));
-    for (const e of sEvents) {
-      if (e.type !== 'pageview') continue;
+    for (const e of acc.pageviews) {
       const d = (e.data ?? {}) as Record<string, unknown>;
       // Since 0.4 an in-app navigation starts its own page view; its summary row stands for it.
       if (typeof d.pvid === 'string' && loadIds.has(d.pvid)) continue;
@@ -308,13 +351,12 @@ export async function loadVisits(db: Db, q: VisitQuery): Promise<{ visits: Visit
       if (current) pagesPerLoad.set(current, (pagesPerLoad.get(current) ?? 0) + 1);
     }
     let engaged: number | null = null;
-    let interactions = 0;
+    let interactions = acc.interactions;
     for (const l of sLoads) {
       const a = num(l.active);
       if (a != null) engaged = (engaged ?? 0) + a;
       interactions += num(l.interactions) ?? 0;
     }
-    interactions += sEvents.filter((e) => e.type === 'click_target' || e.type === 'click_link' || String(e.type).startsWith('form_')).length;
     views.forEach((v, i) => {
       const l = owners[i];
       if (!l || pagesPerLoad.get(l) !== 1) return;
@@ -329,21 +371,18 @@ export async function loadVisits(db: Db, q: VisitQuery): Promise<{ visits: Visit
       return views[viewOf(e)]?.path ?? normPath(str(s.page));
     };
     const conversions = new Map<string, { ts: number; page: string }>();
+    for (const [type, e] of acc.firsts) conversions.set(type, { ts: ms(e.ts), page: pageOf(e) });
     const visitEvents: VisitEvent[] = [];
     const clicks: Click[] = [];
-    for (const e of sEvents) {
+    for (const e of acc.rows) {
       const type = String(e.type);
-      if (type === 'pageview') continue;
       const ts = ms(e.ts);
       const data = (e.data ?? null) as Record<string, unknown> | null;
-      if (goalSet.has(type) && !conversions.has(type)) conversions.set(type, { ts, page: pageOf(e) });
       if (type === 'click_link' || type === 'click_target') {
-        const host = str(data?.host);
-        if ((host === 'tel' || host === 'mailto') && !conversions.has(host)) conversions.set(host, { ts, page: pageOf(e) });
-        if (q.clicks || extraSet.has(type)) clicks.push({ ts, page: pageOf(e), ...clickOf(data, isOwn) });
+        clicks.push({ ts, page: pageOf(e), ...clickOf(data, isOwn) });
         continue;
       }
-      if (extraSet.has(type)) visitEvents.push({ ts, type, page: pageOf(e), view: viewOf(e), data, server: e.source === 'server' });
+      visitEvents.push({ ts, type, page: pageOf(e), view: viewOf(e), data, server: e.source === 'server' });
     }
 
     visits.push({
