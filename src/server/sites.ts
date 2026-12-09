@@ -59,7 +59,51 @@ export type SiteSettings = {
   target_words?: string;
   /** Outreach: event names (browser or server) that count as a contact conversion, comma separated. */
   conversion_events?: string;
+  /** Human labels for codes shown in the dashboard: `page:/path`, `event:type`, `section:key`, `value:raw`. */
+  labels?: Record<string, string>;
+  /** Content groups: pages matching `match` (exact path, or a prefix ending in `*`) count as `label`. */
+  page_groups?: Array<{ label: string; match: string }>;
+  /** Which network segments count as target organizations (default `k12,gov`). */
+  target_segments?: string;
+  /** ISO country codes the site serves (`US,CA`). Visits from elsewhere with no interaction are not counted as likely humans. */
+  home_countries?: string;
+  /** Store chat text and pre-chat form fields sent by the tracker's `chatCapture` (`?kind=chat`) in the inbox. Default off. */
+  chat_capture?: boolean;
 };
+
+export const WHO_SEGMENT_KEYS = ['k12', 'gov', 'higher-ed', 'business', 'isp', 'mobile', 'hosting', 'unknown'] as const;
+
+function parseJson(v: unknown): unknown {
+  if (typeof v !== 'string') return v;
+  try {
+    return JSON.parse(v);
+  } catch {
+    return undefined;
+  }
+}
+
+function parseLabels(v: unknown): Record<string, string> | undefined {
+  const raw = parseJson(v);
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const entries = Object.entries(raw as Record<string, unknown>).filter(
+    (e): e is [string, string] => typeof e[1] === 'string' && e[0].length <= 200 && e[1].trim().length > 0 && e[1].length <= 80,
+  );
+  return entries.length && entries.length <= 500 ? Object.fromEntries(entries.map(([k, l]) => [k, l.trim()])) : undefined;
+}
+
+function parsePageGroups(v: unknown): Array<{ label: string; match: string }> | undefined {
+  const raw = parseJson(v);
+  if (!Array.isArray(raw) || !raw.length || raw.length > 50) return undefined;
+  const out: Array<{ label: string; match: string }> = [];
+  for (const g of raw) {
+    if (!g || typeof g !== 'object') return undefined;
+    const { label, match } = g as Record<string, unknown>;
+    if (typeof label !== 'string' || !label.trim() || label.length > 60) return undefined;
+    if (typeof match !== 'string' || !/^\/[^\s]{0,200}$/.test(match)) return undefined;
+    out.push({ label: label.trim(), match });
+  }
+  return out;
+}
 
 /** A funnel step matches a page (exact path, or a prefix ending in `*`) or an event type. */
 export type FunnelStep = { label: string; page?: string; event?: string };
@@ -153,6 +197,19 @@ const SETTING_PARSERS: { [K in keyof SiteSettings]-?: (v: unknown) => SiteSettin
   brand_accent_2: (v) => (typeof v === 'string' && HEX_RE.test(v.trim()) ? v.trim().toLowerCase() : undefined),
   timezone: parseTimezone,
   funnels: parseFunnels,
+  labels: parseLabels,
+  page_groups: parsePageGroups,
+  home_countries: (v) => {
+    if (typeof v !== 'string') return undefined;
+    const codes = v.split(',').map((x) => x.trim().toUpperCase()).filter(Boolean);
+    return codes.length && codes.length <= 50 && codes.every((c) => /^[A-Z]{2}$/.test(c)) ? codes.join(',') : undefined;
+  },
+  target_segments: (v) => {
+    if (typeof v !== 'string') return undefined;
+    const keys = v.split(',').map((x) => x.trim()).filter(Boolean);
+    return keys.length && keys.every((k) => (WHO_SEGMENT_KEYS as readonly string[]).includes(k)) ? keys.join(',') : undefined;
+  },
+  chat_capture: (v) => (typeof v === 'boolean' ? v : v === 'true' ? true : v === 'false' ? false : undefined),
   sender_check_page: (v) => (typeof v === 'string' && /^\/[A-Za-z0-9_./-]{0,199}$/.test(v.trim()) ? v.trim() : undefined),
   intent_pages: (v) =>
     typeof v === 'string' && v.length <= 1000 && /^\s*\/[^,=\s]*(=\d{1,3})?(\s*,\s*\/[^,=\s]*(=\d{1,3})?)*\s*$/.test(v) ? v.trim() : undefined,

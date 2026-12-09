@@ -67,7 +67,11 @@ export type ViewContext = {
   /** The full hash state; view-local keys (drill-downs, sorts, filters) live here too. */
   hash: HashState;
   /** Standard parameters for site-scoped analytics requests. */
-  query: { range: RangeKey; host?: string; bots?: boolean; staff?: boolean; refresh?: number };
+  query: { range: RangeKey; seg?: string; qt?: string; host?: string; bots?: boolean; staff?: boolean; refresh?: number };
+  /** Segment filter ('' = everyone). */
+  segment: string;
+  /** Quality filter: '' = likely humans (default), 'all', 'engaged'. */
+  quality: string;
 };
 
 export type ViewDef = {

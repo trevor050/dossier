@@ -437,11 +437,12 @@ describe('chat capture (?kind=chat)', () => {
       { ip: '203.0.113.90' },
     );
 
-  it('accepts a valid chat line and stores nothing yet (the inbox lane wires storage)', async () => {
+  it('accepts a valid chat line and stores nothing while the site has chat capture off', async () => {
     const res = await chat({ vid: 'mem-vid-chat', sid: 'mem-sid-chat', cookieless: true, event: 'message', from: 'visitor', text: 'Hello there' });
     expect(res.status).toBe(204);
     expect((await db.query(`SELECT 1 FROM sessions`)).rows).toEqual([]);
     expect((await db.query(`SELECT 1 FROM events`)).rows).toEqual([]);
+    expect((await db.query(`SELECT 1 FROM messages`)).rows).toEqual([]);
   });
 
   it('rejects malformed chat bodies', async () => {

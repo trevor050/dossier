@@ -10,6 +10,10 @@ import { DEFAULT_SITE, loadSites, siteConfig, type Site } from '../sites.js';
 import { deleteVisitors, getSettings, pruneExpired, updateSettings } from '../retention.js';
 import { RateLimiter, readCookie, safeEqual, SESSION_COOKIE, SESSION_TTL_SECONDS, signSession, verifySession } from '../security.js';
 import * as api from './api.js';
+import * as analytics from '../analytics/report.js';
+import * as explore from '../analytics/explore.js';
+import { parseRange } from '../analytics/range.js';
+import { deleteMessages, inboxBadge, inboxItem, inboxList } from './inbox.js';
 import { IMPORT_BODY_BYTES, OUTREACH_GET_ROUTES, OUTREACH_POST_ROUTES, OutreachInputError, outreachGet, outreachPost } from '../outreach/api.js';
 
 export type AdminOptions = {
@@ -275,6 +279,68 @@ export function createAdminHandler(options: AdminOptions = {}): Handler {
 
       if (req.method === 'GET') {
         const includeBots = url.searchParams.get('bots') === '1';
+        if (route.startsWith('analytics.')) {
+          const host = q(url, 'host');
+          const opts: analytics.ReportOpts = {
+            siteId,
+            site,
+            config,
+            range: parseRange(url.searchParams.get('range'), url.searchParams.has('days') ? days(url) : null),
+            host: host && site.hosts.includes(host.toLowerCase()) ? host.toLowerCase() : null,
+            includeBots,
+            includeStaff: scope.includeStaff,
+            segment: q(url, 'seg'),
+            quality: (['all', 'engaged'] as const).find((x) => x === url.searchParams.get('qt')) ?? 'humans',
+          };
+          switch (route) {
+            case 'analytics.brief':
+              return json(await explore.brief(db, opts));
+            case 'analytics.visits':
+              return json(
+                await explore.visits(db, {
+                  ...opts,
+                  q: q(url, 'q'),
+                  org: q(url, 'org'),
+                  page: q(url, 'pg'),
+                  channel: q(url, 'src'),
+                  group: q(url, 'group'),
+                  offset: Number(url.searchParams.get('offset') ?? 0) || 0,
+                  sid: q(url, 'sid'),
+                }),
+              );
+            case 'analytics.segments':
+              return json(await explore.segments(db, { ...opts, focus: q(url, 'focus') }));
+            case 'analytics.flows':
+              return json(await explore.flows(db, { ...opts, path: q(url, 'pg') }));
+            case 'analytics.attention':
+              return json(await explore.attention(db, { ...opts, path: q(url, 'pg') }));
+            case 'analytics.actions':
+              return json(await explore.actions(db, { ...opts, type: q(url, 'ev') }));
+            case 'analytics.overview':
+              return json(await analytics.overview(db, opts));
+            case 'analytics.acquisition':
+              return json(await analytics.acquisition(db, opts));
+            case 'analytics.content':
+              return json(await analytics.content(db, { ...opts, sectionPage: q(url, 'sp') }));
+            case 'analytics.page': {
+              const path = q(url, 'path');
+              if (!path) return json({ error: 'missing path' }, { status: 400 });
+              return json(await analytics.page(db, { ...opts, path }));
+            }
+            case 'analytics.behavior':
+              return json(await analytics.behavior(db, opts));
+            case 'analytics.funnels':
+              return json(await analytics.funnels(db, opts));
+            case 'analytics.audience':
+              return json(await analytics.audience(db, opts));
+            case 'analytics.quality':
+              return json(await analytics.quality(db, opts));
+            case 'analytics.live':
+              return json(await analytics.live(db, opts));
+            default:
+              return json({ error: 'unknown route' }, { status: 404 });
+          }
+        }
         switch (route) {
           case 'overview':
             return json(await api.overview(db, config, { ...scope, days: days(url), includeBots }));
@@ -310,6 +376,32 @@ export function createAdminHandler(options: AdminOptions = {}): Handler {
           }
           case 'links':
             return json({ links: await api.links(db, siteId) });
+          case 'inbox': {
+            const kind = url.searchParams.get('kind');
+            const delivery = url.searchParams.get('delivery');
+            return json(
+              await inboxList(db, siteId, {
+                // The inbox has its own team-test toggle (`?staff=1`), off by default like everywhere else.
+                includeStaff: scope.includeStaff,
+                q: q(url, 'q'),
+                kind: kind === 'form' || kind === 'chat' ? kind : null,
+                delivery: delivery === 'sent' || delivery === 'failed' ? delivery : null,
+                topic: url.searchParams.has('topic') ? (url.searchParams.get('topic') ?? '').slice(0, 60) || null : null,
+                focus: q(url, 'focus'),
+                all: url.searchParams.get('all') === '1',
+                limit: Number(url.searchParams.get('limit')) || undefined,
+                cursor: q(url, 'cursor'),
+              }),
+            );
+          }
+          case 'inbox_item': {
+            const key = q(url, 'key');
+            if (!key) return json({ error: 'missing key' }, { status: 400 });
+            const data = await inboxItem(db, siteId, key);
+            return data ? json(data) : json({ error: 'not_found' }, { status: 404 });
+          }
+          case 'inbox_badge':
+            return json(await inboxBadge(db, siteId));
           default:
             return json({ error: 'unknown route' }, { status: 404 });
         }
@@ -317,7 +409,7 @@ export function createAdminHandler(options: AdminOptions = {}): Handler {
 
       if (req.method !== 'POST') return text('Method not allowed', 405);
       if (!sameOrigin(req)) return text('Forbidden', 403);
-      if (demo && ['delete', 'prune', 'settings', 'outreach_import'].includes(route)) {
+      if (demo && ['delete', 'prune', 'settings', 'inbox_delete', 'outreach_import'].includes(route)) {
         return json({ error: 'Disabled in demo mode' }, { status: 403 });
       }
       const body = await readJsonObject(req, route === 'outreach_import' ? IMPORT_BODY_BYTES : 16_384);
@@ -373,6 +465,14 @@ export function createAdminHandler(options: AdminOptions = {}): Handler {
           return json(await deleteVisitors(db, await siteVids()));
         case 'prune':
           return json(await pruneExpired(db, await getSettings(db), 5000));
+        case 'inbox_delete': {
+          const key = typeof body.key === 'string' && body.key.length <= 200 ? body.key : null;
+          const visitor = typeof body.visitor === 'string' && body.visitor.length <= 128 ? body.visitor : null;
+          const email = typeof body.email === 'string' && body.email.includes('@') && body.email.length <= 254 ? body.email : null;
+          if (!key && !visitor && !email) return json({ error: 'missing key, visitor or email' }, { status: 400 });
+          const deleted = await deleteMessages(db, siteId, key ? { key } : visitor ? { visitor } : { email });
+          return deleted.messages ? json({ ok: true, deleted: deleted.messages, ...deleted }) : json({ error: 'not_found' }, { status: 404 });
+        }
         case 'settings':
           return json({ settings: await updateSettings(db, body) });
         default:

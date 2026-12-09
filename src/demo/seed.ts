@@ -1,6 +1,8 @@
 import type { Db } from '../server/db.js';
 import { buildIdentityEdges } from '../server/identity.js';
+import { storeMessage, type MessageInput } from '../server/messages.js';
 import { makeDisplayName } from '../server/names.js';
+import { DEFAULT_SITE, loadSites } from '../server/sites.js';
 import { parseUserAgent } from '../server/ua.js';
 
 /**
@@ -269,6 +271,11 @@ function syntheticReplay(startMs: number, sections: Array<[string, number]>): un
 }
 
 export async function seedDemo(db: Db): Promise<void> {
+  await seedDemoPeople(db);
+  await seedDemoInbox(db);
+}
+
+async function seedDemoPeople(db: Db): Promise<void> {
   const now = Date.now();
   const hours = (h: number) => new Date(now - h * 3_600_000);
 
@@ -393,4 +400,120 @@ export async function seedDemo(db: Db): Promise<void> {
       }
     }
   }
+}
+
+const BLANK_MESSAGE: MessageInput = {
+  externalId: null,
+  kind: 'form',
+  ts: new Date(),
+  thread: null,
+  from: 'visitor',
+  topic: null,
+  topicLabel: null,
+  subject: null,
+  name: null,
+  email: null,
+  org: null,
+  phone: null,
+  fields: null,
+  body: null,
+  page: null,
+  delivery: null,
+  provider: null,
+  staff: false,
+  sid: null,
+  vid: null,
+  ip: null,
+  host: null,
+  city: null,
+  region: null,
+  country: null,
+};
+
+/** Inbox entries for the demo: forms with every delivery state, a chat, a team test. All invented. */
+export async function seedDemoInbox(db: Db, now = Date.now()): Promise<void> {
+  const site = (await loadSites(db)).find((s) => s.id === DEFAULT_SITE)!;
+  const at = (hoursAgo: number, seconds = 0) => new Date(now - hoursAgo * 3_600_000 + seconds * 1000);
+  const add = (m: Partial<MessageInput>) => storeMessage(db, site, { ...BLANK_MESSAGE, ...m }, { quiet: true });
+
+  await add({
+    ts: at(240),
+    topic: 'hello',
+    topicLabel: 'Just saying hi',
+    subject: 'Loved the orbit simulator',
+    name: 'Casey Example',
+    email: 'casey@example.net',
+    body: 'Found your site through a friend. The orbit simulator is great, is the source public?',
+    page: '/#contact',
+    delivery: 'sent',
+    provider: 'resend',
+    city: 'Toronto',
+    region: 'Ontario',
+    country: 'CA',
+  });
+  await add({
+    ts: at(130, 40),
+    sid: 'demo-session-004',
+    topic: 'hiring',
+    topicLabel: 'Hiring',
+    subject: 'Internship for next summer',
+    name: 'Alex Example',
+    email: 'alex.recruiting@example.com',
+    org: 'Northwind Traders (example)',
+    phone: '(555) 010-0199',
+    body: 'Hi Sam,\n\nWe have a summer internship on our platform team and your projects look like a fit.\nDo you have time for a call next week?\n\nBest,\nAlex',
+    fields: { role: 'Technical recruiter', start: 'June' },
+    page: '/#contact',
+    delivery: 'send_failed',
+    provider: 'resend',
+  });
+  await add({
+    ts: at(50),
+    topic: 'freelance',
+    topicLabel: 'Freelance work',
+    subject: 'Small website for a bakery',
+    name: 'Morgan Example',
+    email: 'morgan@example.org',
+    org: 'Example Bakery',
+    body: 'Would you build a simple site for our bakery? Menu, hours and a contact form.',
+    page: '/#contact',
+    delivery: 'not_sent',
+    city: 'Austin',
+    region: 'Texas',
+    country: 'US',
+  });
+  // A chat from the person on the Fabrikam link: pre-chat form, bot greeting, question, reply.
+  const thread = 'demo-chat-fabrikam';
+  await add({ kind: 'chat', thread, ts: at(20, 60), sid: 'demo-session-006', from: 'form', fields: { Name: 'Robin Example', Email: 'robin@example.com', Company: 'Fabrikam (example)' }, name: 'Robin Example', email: 'robin@example.com', org: 'Fabrikam (example)', page: '/' });
+  await add({ kind: 'chat', thread, ts: at(20, 62), from: 'bot', body: 'Hi! Sam usually answers within a day. What can we help with?', page: '/' });
+  await add({ kind: 'chat', thread, ts: at(20, 95), from: 'visitor', body: 'Is the ledger project open source? Our design team would like to look at the charts.', page: '/' });
+  await add({ kind: 'chat', thread, ts: at(19, 0), from: 'operator', body: 'Not yet, but I can share a demo build. What email should I send it to?', page: '/' });
+  await add({ kind: 'chat', thread, ts: at(18, 50), from: 'visitor', body: 'robin@example.com works. Thanks!', page: '/' });
+  await add({
+    ts: at(3, 80),
+    sid: 'demo-session-003',
+    topic: 'hello',
+    topicLabel: 'Just saying hi',
+    subject: 'Question about your application portfolio',
+    name: 'Jordan Example',
+    email: 'jordan@example.edu',
+    org: 'Example University admissions',
+    body: 'Thanks for sending the link. Could you say more about your role in the robotics project?',
+    page: '/#contact',
+    delivery: 'sent',
+    provider: 'resend',
+  });
+  await add({
+    ts: at(1),
+    staff: true,
+    topic: 'hello',
+    topicLabel: 'Just saying hi',
+    subject: 'Testing the contact form',
+    name: 'Sam Rivera',
+    email: 'sam@example.com',
+    body: 'Test message after changing the email provider.',
+    page: '/#contact',
+    delivery: 'sent',
+    provider: 'resend',
+  });
 }
