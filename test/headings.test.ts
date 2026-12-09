@@ -153,6 +153,8 @@ describe('initDossier sections fallback', () => {
     restore = fakeLayout();
     Object.defineProperty(window, 'innerHeight', { value: 1000, configurable: true });
     Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+    // happy-dom's sendBeacon makes a real request; route everything through the stubbed fetch instead.
+    Object.defineProperty(navigator, 'sendBeacon', { value: undefined, configurable: true });
     scrollTo(0);
     localStorage.clear();
     sessionStorage.clear();
