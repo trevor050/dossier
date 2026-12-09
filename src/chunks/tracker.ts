@@ -24,9 +24,17 @@ if (el && !window.dossier) {
   if (d.replay) opts.replay = Math.max(0, Math.min(1, Number(d.replay) || 0));
   if (d.fingerprint === 'true' || d.fingerprint === '') opts.fingerprint = true;
   if (d.sections) opts.sections = d.sections === 'false' ? false : d.sections;
-  if (d.linkParam) opts.linkParam = d.linkParam.split(',').map((s) => s.trim());
+  const csv = (v: string) => v.split(',').map((s) => s.trim()).filter(Boolean);
+  const on = (v: string | undefined) => v === 'true' || v === '';
+  if (d.linkParams ?? d.linkParam) opts.linkParams = csv((d.linkParams ?? d.linkParam)!);
+  if (d.optOutParams) opts.optOutParams = csv(d.optOutParams);
+  if (d.optOutCookie) opts.optOutCookie = d.optOutCookie;
   if (d.respectPrivacySignals === 'false') opts.respectPrivacySignals = false;
   if (d.persist === 'cookie' || d.persist === 'none' || d.persist === 'link') opts.persist = d.persist;
+  if (on(d.vitals)) opts.vitals = true;
+  if (d.errors === 'false') opts.errors = false;
+  if (on(d.forms)) opts.forms = true;
+  if (on(d.chatCapture)) opts.chatCapture = true;
   window.dossier = Object.assign(initDossier(opts), { optIn });
 } else if (!window.dossier) {
   window.dossier = Object.assign(initDossier(), { optIn, optOut });

@@ -58,6 +58,31 @@ export type CollectBody = {
    * The collector ignores `vid`, `sid`, `scid` and `fpid` and derives daily ids itself.
    */
   cookieless?: boolean;
+  /**
+   * `persist: 'link'` with a tag this browser has not kept yet. The collector stores the request
+   * under `vid`/`sid` when the tag names a registered link, and as a cookieless visit otherwise,
+   * and answers `200 {"link": true|false}` so the tracker knows whether to keep its ids.
+   */
+  link_pending?: boolean;
+};
+
+/** The collector's answer to a request with `link_pending`. */
+export type CollectResponse = { link: boolean };
+
+/** A chat line or pre-chat form from a widget (`POST ?kind=chat`), sent only with `chatCapture: true`. */
+export type ChatBody = {
+  vid: string;
+  sid: string;
+  cookieless?: boolean;
+  link_pending?: boolean;
+  pageview_id?: string;
+  page?: string;
+  ts?: string;
+  event: 'click' | 'ready' | 'fail' | 'open' | 'close' | 'start' | 'message' | 'form';
+  from?: 'visitor' | 'operator' | 'bot';
+  thread?: string;
+  text?: string;
+  fields?: Record<string, string | number | boolean>;
 };
 
 export type ReplayBody = {

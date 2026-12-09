@@ -5,7 +5,8 @@
  * runs until the next heading of the same or a higher level (an h3 ends at the
  * next h3, h2 or h1), so sections nest the way the outline does. Time goes to the
  * innermost section holding the reading line, a horizontal line a fixed share of
- * the way down the viewport.
+ * the way down the viewport. Above the first heading is an implicit "Top" section,
+ * and below the content counts for the last section, so no reading time is lost.
  *
  * The splitting and lookup are pure functions over measured offsets; the DOM part
  * measures headings only when something changed and caches the result, so the
@@ -50,6 +51,29 @@ export function sectionAt(sections: HeadingSection[], line: number): HeadingSect
   return best;
 }
 
+/** The implicit section above the first heading (a hero, an intro without a heading). */
+export const TOP_SECTION = { key: 'top', label: 'Top' } as const;
+
+/**
+ * Like `sectionAt`, but nothing on a page with headings goes uncounted: above the first
+ * heading is the implicit "Top" section, and below the content (a footer outside `main`)
+ * counts for the innermost section at the bottom. Null only for a page without headings.
+ */
+export function locateSection(sections: HeadingSection[], line: number): { key: string; label: string } | null {
+  if (!sections.length) return null;
+  let first = Infinity;
+  let bottom = -Infinity;
+  for (const s of sections) {
+    first = Math.min(first, s.top);
+    bottom = Math.max(bottom, s.end);
+  }
+  if (line < first) return { ...TOP_SECTION };
+  const s =
+    sectionAt(sections, Math.min(line, bottom - 0.5)) ??
+    sections.reduce((a, b) => (b.top > a.top || (b.top === a.top && b.level > a.level) ? b : a));
+  return s ? { key: s.key, label: s.label } : null;
+}
+
 /** Collapse whitespace and trim to the length the collector stores. */
 export function headingLabel(text: string): string {
   return text.replace(/\s+/g, ' ').trim().slice(0, MAX_LABEL);
@@ -77,7 +101,10 @@ export function headingKey(id: string | null | undefined, text: string, taken: S
 }
 
 export type HeadingTracker = {
-  /** The section under the reading line, from cached offsets. Re-measures first when something changed. */
+  /**
+   * The section under the reading line, from cached offsets ("Top" above the first heading,
+   * the last section below the content). Re-measures first when something changed.
+   */
   current(): { key: string; label: string } | null;
   /** Mark the cached offsets stale (layout or content changed). */
   invalidate(): void;
@@ -146,8 +173,7 @@ export function createHeadingTracker(win: Window = window, readingLine = READING
   return {
     current() {
       if (dirty) measure();
-      const s = sectionAt(sections, win.scrollY + win.innerHeight * readingLine);
-      return s ? { key: s.key, label: s.label } : null;
+      return locateSection(sections, win.scrollY + win.innerHeight * readingLine);
     },
     invalidate() {
       dirty = true;
