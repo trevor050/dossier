@@ -63,6 +63,8 @@ export type UnitRecord = {
   sendKey: string | null;
   /** Credited through its tracked link while the send has no sent_at: kept out of denominators. */
   inferredSent: boolean;
+  /** For an inferred send: when its link was used. */
+  inferredAt: number | null;
   linkOpened: boolean;
   candidates: Array<{ pid: string; label: string; confidence: number; reasons: string[] }>;
   check: number | null;
@@ -227,7 +229,7 @@ export async function buildOutreachModel({ db, site, now = Date.now() }: BuildIn
       device: session?.device ?? null, pages: v.pages, views: v.views, engaged, score, intent: intentOf(v.pages, converted, rules), conv, converted,
       status, pid: status === 'matched' || status === 'before_send' ? (p?.pid ?? null) : null, confidence: credit.confidence,
       reasons: credit.reasons, tier: credit.tier, sendKey: status === 'matched' && p && credit.send ? sendKey(p, credit.send) : null,
-      inferredSent: credit.inferredSent, linkOpened: credit.linkOpened,
+      inferredSent: credit.inferredSent, inferredAt: credit.inferredAt, linkOpened: credit.linkOpened,
       candidates: credit.candidates.map((c) => ({ pid: c.prospect.pid, label: c.prospect.label(), confidence: c.confidence, reasons: c.reasons })),
       check: all.check, optout: all.optout, scannedOwn,
       last: all.last ? describe(all.last) : '',

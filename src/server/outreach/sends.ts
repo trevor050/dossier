@@ -351,13 +351,20 @@ export async function upsertSends(db: Db, siteId: string, source: string, inputs
     };
     const sendKey = email ? `${email}|${campaignName.toLowerCase()}|${arm.toLowerCase()}` : `token:${token}`;
     // A record with an id in its source system (a CRM entry) is that record, even after its email changes.
-    type Existing = SendRow & { campaign_id: string | number | null; send_key: string };
+    type Existing = SendRow & { campaign_id: string | number | null; send_key: string; superseded_by: string | number | null };
     let existing: Existing | undefined;
     if (fields.external_id) {
-      existing = (await db.query<Existing>(`SELECT * FROM sends WHERE site_id = $1 AND manifest = $2 AND external_id = $3`, [siteId, manifest, fields.external_id]))
-        .rows[0];
+      existing = (
+        await db.query<Existing>(`SELECT * FROM sends WHERE site_id = $1 AND manifest = $2 AND external_id = $3 AND superseded_by IS NULL`, [
+          siteId, manifest, fields.external_id,
+        ])
+      ).rows[0];
     }
     existing ??= (await db.query<Existing>(`SELECT * FROM sends WHERE site_id = $1 AND manifest = $2 AND send_key = $3`, [siteId, manifest, sendKey])).rows[0];
+    // A superseded duplicate stands for the row it was merged into.
+    if (existing?.superseded_by) {
+      existing = (await db.query<Existing>(`SELECT * FROM sends WHERE id = $1`, [existing.superseded_by])).rows[0];
+    }
     if (existing && existing.send_key !== sendKey) {
       const taken = await db.query(`SELECT 1 FROM sends WHERE site_id = $1 AND manifest = $2 AND send_key = $3 AND id <> $4`, [siteId, manifest, sendKey, existing.id]);
       if (taken.rows.length) {
@@ -385,7 +392,7 @@ export async function upsertSends(db: Db, siteId: string, source: string, inputs
       }
       const { rows: others } = await db.query<{ email: string; manifest: string; send_order: string }>(
         `SELECT email, manifest, send_order FROM sends
-          WHERE site_id = $1 AND link_id = $2 AND email <> '' AND lower(email) <> $3 AND id <> $4 LIMIT 1`,
+          WHERE site_id = $1 AND link_id = $2 AND email <> '' AND lower(email) <> $3 AND id <> $4 AND superseded_by IS NULL LIMIT 1`,
         [siteId, linkId, email, existing?.id ?? 0],
       );
       if (others[0]) {
@@ -510,7 +517,7 @@ export async function listSends(db: Db, siteId: string, opts: { campaign?: strin
             s.segment, s.towns, s.domains, s.cc, s.arm, s.sender, s.planned_at, s.sent_at, s.bounced, s.replied, s.reply_type,
             s.call_booked, s.notes, s.door1, s.door2, s.opted_out, s.excluded, s.stage, s.hook, s.external_id
        FROM sends s LEFT JOIN campaigns c ON c.id = s.campaign_id
-      WHERE s.site_id = $1 AND ($2::text IS NULL OR c.name = $2)
+      WHERE s.site_id = $1 AND ($2::text IS NULL OR c.name = $2) AND s.superseded_by IS NULL
       ORDER BY s.manifest, s.send_order, s.id`,
     [siteId, opts.campaign ?? null],
   );
@@ -544,7 +551,7 @@ export async function updateSend(db: Db, siteId: string, id: number, patch: Send
        call_booked = COALESCE($7::boolean, call_booked), reply_type = COALESCE($8, reply_type),
        door1 = COALESCE($9::boolean, door1), door2 = COALESCE($10::boolean, door2), opted_out = COALESCE($11::boolean, opted_out),
        excluded = COALESCE($12::boolean, excluded), stage = COALESCE($13, stage), updated_at = NOW()
-     WHERE id = $1 AND site_id = $2 RETURNING id`,
+     WHERE id = $1 AND site_id = $2 AND superseded_by IS NULL RETURNING id`,
     [id, siteId, sent !== undefined, sent ?? null, bool(patch.bounced), bool(patch.replied), bool(patch.call_booked),
       typeof patch.reply_type === 'string' ? patch.reply_type.slice(0, 100) : null, bool(patch.door1), bool(patch.door2),
       bool(patch.opted_out), bool(patch.excluded), typeof patch.stage === 'string' ? patch.stage.slice(0, 60) : null],
