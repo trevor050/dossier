@@ -80,7 +80,10 @@ function describeSite(s: Site): string {
   // Webhook URLs carry secrets in their path or query: print hosts only.
   const settings = Object.entries(publicSiteSettings(s.settings))
     .filter(([k]) => k !== 'team')
-    .map(([k, v]) => `${k}=${v}`)
+    .map(([k, v]) => {
+      const text = typeof v === 'string' ? v : JSON.stringify(v);
+      return `${k}=${text.length > 80 ? `${text.slice(0, 77)}...` : text}`;
+    })
     .join(' ');
   return [
     `${s.id}${s.settings.team ? '  [team]' : ''}`,
