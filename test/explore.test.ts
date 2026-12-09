@@ -231,3 +231,28 @@ describe('decision-first views', () => {
     expect(target.detail!.count).toBe(2);
   });
 });
+
+describe('actions use one eligible set (review P1 #2)', () => {
+  it('counts only actions the filters allow, and "not tied to a visit" means no session', async () => {
+    await createSite(db, { id: 'act', hosts: ['act.example', 'staff.act.example'], settings: { home_countries: 'US' } });
+    const s = (await getSite(db, 'act'))!;
+    const scan = (at: number) => [{ at, type: 'scan_lookup', data: { grade: 'B' } }];
+    const base = { pages: [{ path: '/', at: 0, active: 20 }] };
+    await writeVisit(db, 'act', { sid: 'act-ok', vid: 'act-v1', start: ago(30), host: 'act.example', org: SCHOOL, ...base, events: scan(5) });
+    await writeVisit(db, 'act', { sid: 'act-staff', vid: 'act-v2', start: ago(31), host: 'act.example', staff: true, ...base, events: scan(5) });
+    await writeVisit(db, 'act', { sid: 'act-bot', vid: 'act-v3', start: ago(32), host: 'act.example', isBot: true, ...base, events: scan(5) });
+    await writeVisit(db, 'act', { sid: 'act-de', vid: 'act-v4', start: ago(33), host: 'act.example', geo: { country: 'DE' }, pages: [{ path: '/', at: 0 }], events: scan(5) });
+    await writeVisit(db, 'act', { sid: 'act-host', vid: 'act-v5', start: ago(34), host: 'staff.act.example', ...base, events: scan(5) });
+    const o = { ...opts(), siteId: 'act', site: s, config: siteConfig(getConfig(), s), host: 'act.example' };
+    const r = await explore.actions(db, o);
+    expect(r.types.find((t) => t.type === 'scan_lookup')).toMatchObject({ count: 1, visits: 1, unattached: 0 });
+    expect(r.detail).toMatchObject({ type: 'scan_lookup', count: 1, attached: 1 });
+    const b = await explore.brief(db, o);
+    const line = b.lines.find((l) => l.id === 'action:scan_lookup')!;
+    expect(line.html).toContain('<b>1 scan lookup</b>');
+    expect(line.html).not.toContain('not tied to a visit');
+    // Everything included: still no "not tied to a visit", since every scan has a session.
+    const all = await explore.actions(db, { ...o, host: null, includeBots: true, includeStaff: true, quality: 'all' });
+    expect(all.types.find((t) => t.type === 'scan_lookup')).toMatchObject({ count: 5, unattached: 0 });
+  });
+});

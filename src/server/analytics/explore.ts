@@ -479,92 +479,149 @@ export async function attention(db: Db, o: ReportOpts & { path?: string | null }
 
 // ---- actions (custom and server events: scans, downloads, bookings, ...) -----------------
 
+type Unattached = { ts: number; type: string; data: Record<string, unknown>; page: string | null; server: boolean; org: string | null };
+type ActionSet = Map<string, { attached: Array<{ v: Visit; e: Visit['events'][number] }>; unattached: Unattached[] }>;
+
+/**
+ * Every action the current filters allow, one set for discovery, totals, details and the
+ * Brief: occurrences on eligible visits (site, host, bots, team, quality, segment already
+ * applied by the loader), plus events that truly have no session (a backend logged them),
+ * which only pass filters they can be judged by (team flag, network segment).
+ */
+async function collectActions(db: Db, o: ReportOpts, w: Window, visits: Visit[], types: string[], targets: ReturnType<typeof targetSegments>): Promise<ActionSet> {
+  const set: ActionSet = new Map(types.map((t) => [t, { attached: [], unattached: [] }]));
+  const from = w.from.getTime();
+  const to = w.to.getTime();
+  for (const v of visits) for (const e of v.events) if (e.ts > from && e.ts <= to) set.get(e.type)?.attached.push({ v, e });
+  if (!types.length || o.host || o.quality === 'engaged') return set;
+  const seg = o.segment ? segmentCatalog(targets).find((x) => x.key === o.segment) : null;
+  if (o.segment && seg?.family !== 'who' && o.segment !== 'target') return set;
+  const { rows } = await db.query<Record<string, unknown>>(
+    `SELECT ts, type, data, page, source, net_org FROM events
+      WHERE site_id = $1 AND sid IS NULL AND type = ANY($2::text[]) AND ts > $3::timestamptz AND ts <= $4::timestamptz
+        AND ($5::boolean OR staff = false)
+      ORDER BY ts DESC LIMIT 20000`,
+    [o.siteId, types, w.from.toISOString(), w.to.toISOString(), o.includeStaff],
+  );
+  for (const r of rows) {
+    const org = (r.net_org as string | null) || null;
+    if (seg && !seg.test({ who: whoSegment(org), how: 'direct', returning: false, converted: false })) continue;
+    set.get(String(r.type))?.unattached.push({
+      ts: (r.ts instanceof Date ? r.ts : new Date(String(r.ts))).getTime(),
+      type: String(r.type),
+      data: (r.data ?? {}) as Record<string, unknown>,
+      page: r.page ? normPath(String(r.page)) : null,
+      server: r.source === 'server',
+      org,
+    });
+  }
+  return set;
+}
+
 export async function actions(db: Db, o: ReportOpts & { type?: string | null }) {
   const { w, first, base, L, targets } = await setup(db, o);
   const goalNames = o.config.goals.map((g) => g.name);
-  const types = await actionTypes(db, o.siteId, w.from, w.to, goalNames);
-  const { visits: all } = await loadSegment(db, o, { ...base, from: new Date(w.from.getTime() - 86_400_000), to: w.to, eventTypes: types.map((t) => t.type) });
-  const bySid = new Map(all.map((v) => [v.sid, v]));
-  const since = await trackingSince(db, o.siteId, types.map((t) => t.type));
-  const list = types.map((t) => {
-    const vs = all.filter((v) => v.events.some((e) => e.type === t.type && e.ts >= w.from.getTime()));
-    return { type: t.type, label: L.event(t.type), count: t.count, visits: vs.length, server: t.server, goal: goalNames.includes(t.type), since: since[t.type] ?? null };
-  });
+  const candidates = await actionTypes(db, o.siteId, w.from, w.to, goalNames);
+  const types = candidates.map((t) => t.type);
+  const { visits: all, truncated } = await loadSegment(db, o, { ...base, from: w.from, to: w.to, eventTypes: types });
+  const set = await collectActions(db, o, w, all, types, targets);
+  const since = await trackingSince(db, o.siteId, types);
+  const list = candidates
+    .map((t) => {
+      const x = set.get(t.type)!;
+      const visitsWith = new Set(x.attached.map((a) => a.v.sid)).size;
+      return {
+        type: t.type,
+        label: L.event(t.type),
+        count: x.attached.length + x.unattached.length,
+        visits: visitsWith,
+        unattached: x.unattached.length,
+        server: t.server,
+        goal: goalNames.includes(t.type),
+        since: since[t.type] ?? null,
+      };
+    })
+    .filter((t) => t.count > 0)
+    .sort((a, b) => b.count - a.count);
   const type = o.type && list.some((t) => t.type === o.type) ? o.type : (list.find((t) => !FORM_TYPES.includes(t.type))?.type ?? list[0]?.type ?? null);
   let detail = null;
   if (type) {
-    const segTest = o.segment ? segmentCatalog(targets).find((s) => s.key === o.segment) : null;
-    const { rows } = await db.query<Record<string, unknown>>(
-      `SELECT e.ts, e.sid, e.data, e.page, e.source, e.net_org, s.net_org AS session_org, s.geo, COALESCE(s.is_bot, false) AS is_bot
-         FROM events e LEFT JOIN sessions s ON s.sid = e.sid
-        WHERE e.site_id = $1 AND e.type = $2 AND e.ts > $3::timestamptz AND e.ts <= $4::timestamptz
-          AND ($5::boolean OR e.staff = false) AND ($6::boolean OR e.sid IS NULL OR COALESCE(s.is_bot, false) = false)
-          AND ($7::text IS NULL OR e.sid IS NULL OR s.host = $7::text)
-        ORDER BY e.ts DESC LIMIT 2000`,
-      [o.siteId, type, w.from.toISOString(), w.to.toISOString(), o.includeStaff, o.includeBots, o.host],
-    );
-    const occurrences = rows
-      .map((r) => {
-        const ts = (r.ts instanceof Date ? r.ts : new Date(String(r.ts))).getTime();
-        const v = r.sid ? bySid.get(String(r.sid)) : undefined;
-        const org = (v?.org ?? (r.net_org as string | null) ?? (r.session_org as string | null)) || null;
-        const who = v?.who ?? whoSegment(org);
-        if (segTest && !segTest.test({ who, how: v?.how ?? 'direct', returning: v?.returning ?? false, converted: (v?.conversions.size ?? 0) > 0 })) return null;
-        if (r.sid && !v && segTest) return null;
-        const data = (r.data ?? {}) as Record<string, unknown>;
-        const i = v ? v.views.findIndex((pv, j) => pv.ts <= ts + 1000 && (v.views[j + 1]?.ts ?? Infinity) > ts + 1000) : -1;
-        const geo = (r.geo ?? {}) as Record<string, unknown>;
+    const x = set.get(type)!;
+    const props = (data: Record<string, unknown>) =>
+      Object.entries(data)
+        .filter(([, v]) => typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean')
+        .slice(0, 8)
+        .map(([k, v]) => ({ key: k, label: humanKey(k), value: typeof v === 'string' ? L.value(v) : String(v), raw: String(v) }));
+    const occurrences = [
+      ...x.attached.map(({ v, e }) => {
+        const i = e.view;
         return {
-          ts: new Date(ts).toISOString(),
-          sid: r.sid ? String(r.sid) : null,
-          attached: Boolean(v),
-          server: r.source === 'server',
-          org,
+          ts: new Date(e.ts).toISOString(),
+          sid: v.sid as string | null,
+          attached: true,
+          server: e.server,
+          org: v.org,
+          segment: v.who,
+          segment_label: WHO_LABELS[v.who],
+          place: [v.geo.city, v.geo.region].filter(Boolean).join(', ') || null,
+          page: L.page(e.page),
+          props: props(e.data ?? {}),
+          before: v.views.slice(Math.max(0, i - 2), i + 1).map((pv) => L.page(pv.path)),
+          after: v.views.slice(i + 1, i + 4).map((pv) => L.page(pv.path)),
+          source: sourceLabel(v) as string | null,
+          converted_after: [...v.conversions.entries()].some(([t, c]) => t !== type && c.ts >= e.ts),
+        };
+      }),
+      ...x.unattached.map((u) => {
+        const who = whoSegment(u.org);
+        return {
+          ts: new Date(u.ts).toISOString(),
+          sid: null as string | null,
+          attached: false,
+          server: u.server,
+          org: u.org,
           segment: who,
           segment_label: WHO_LABELS[who],
-          place: v ? [v.geo.city, v.geo.region].filter(Boolean).join(', ') || null : [geo.city, geo.region].filter(Boolean).join(', ') || null,
-          page: r.page ? L.page(normPath(String(r.page))) : null,
-          props: Object.entries(data)
-            .filter(([, x]) => typeof x === 'string' || typeof x === 'number' || typeof x === 'boolean')
-            .slice(0, 8)
-            .map(([k, x]) => ({ key: k, label: humanKey(k), value: typeof x === 'string' ? L.value(x) : String(x), raw: String(x) })),
-          before: v && i >= 0 ? v.views.slice(Math.max(0, i - 2), i + 1).map((pv) => L.page(pv.path)) : [],
-          after: v && i >= 0 ? v.views.slice(i + 1, i + 4).map((pv) => L.page(pv.path)) : [],
-          source: v ? sourceLabel(v) : null,
-          converted_after: v ? [...v.conversions.entries()].some(([t, c]) => t !== type && c.ts >= ts) : false,
+          place: null as string | null,
+          page: u.page ? L.page(u.page) : null,
+          props: props(u.data),
+          before: [] as string[],
+          after: [] as string[],
+          source: null as string | null,
+          converted_after: false,
         };
-      })
-      .filter((x): x is NonNullable<typeof x> => x != null);
-    const bySegment = [...groupBy(occurrences, (x) => x.segment_label).entries()].map(([label, xs]) => ({ label, count: xs.length })).sort((a, b) => b.count - a.count);
-    const byOrg = [...groupBy(occurrences.filter((x) => x.org), (x) => x.org!).entries()]
+      }),
+    ].sort((a, b) => b.ts.localeCompare(a.ts));
+    const bySegment = [...groupBy(occurrences, (y) => y.segment_label).entries()].map(([label, xs]) => ({ label, count: xs.length })).sort((a, b) => b.count - a.count);
+    const byOrg = [...groupBy(occurrences.filter((y) => y.org), (y) => y.org!).entries()]
       .map(([org, xs]) => ({ org, segment_label: xs[0]!.segment_label, count: xs.length, last: xs[0]!.ts }))
       .sort((a, b) => b.count - a.count)
       .slice(0, 20);
-    const propKeys = [...new Set(occurrences.flatMap((x) => x.props.map((p) => p.key)))];
+    const propKeys = [...new Set(occurrences.flatMap((y) => y.props.map((p) => p.key)))];
     const byProp = propKeys
       .map((key) => {
         const values = groupBy(
-          occurrences.flatMap((x) => x.props.filter((p) => p.key === key)),
+          occurrences.flatMap((y) => y.props.filter((p) => p.key === key)),
           (p) => p.value,
         );
         return { key, label: humanKey(key), values: [...values.entries()].map(([value, ps]) => ({ value, count: ps.length })).sort((a, b) => b.count - a.count) };
       })
       .filter((p) => p.values.length > 1 && p.values.length <= 20);
-    const attached = occurrences.filter((x) => x.attached);
+    const attached = occurrences.filter((y) => y.attached);
     detail = {
       type,
       label: L.event(type),
       count: occurrences.length,
       attached: attached.length,
-      orgs: new Set(occurrences.map((x) => x.org).filter(Boolean)).size,
-      converted_after: attached.filter((x) => x.converted_after).length,
+      orgs: new Set(occurrences.map((y) => y.org).filter(Boolean)).size,
+      converted_after: attached.filter((y) => y.converted_after).length,
       by_segment: bySegment,
       by_org: byOrg,
       by_prop: byProp,
       occurrences: occurrences.slice(0, 150),
     };
   }
-  return { window: windowInfo(w, first), types: list, detail };
+  return { window: windowInfo(w, first, truncated), types: list, detail };
 }
 
 // ---- brief ------------------------------------------------------------------------------
@@ -693,12 +750,19 @@ export async function brief(db: Db, o: ReportOpts) {
   }
 
   // 4. Key actions (custom and server events), who did them and what a value says.
-  // Chat steps belong to the chat funnel, not to "key actions".
-  for (const t of custom.filter((c) => !goalNames.includes(c.type) && !c.type.startsWith('chat_')).slice(0, 2)) {
-    const occ = all.flatMap((v) => v.events.filter((e) => e.type === t.type).map((e) => ({ v, e })));
-    const n = Math.max(occ.length, t.count);
+  // Chat steps belong to the chat funnel, not to "key actions". Counts come from the same
+  // eligible set as the Actions view; "not tied to a visit" means no session at all.
+  const keyTypes = custom.filter((c) => !goalNames.includes(c.type) && !c.type.startsWith('chat_')).map((c) => c.type);
+  const actionSet = await collectActions(db, o, w, all, keyTypes, targets);
+  const ranked = keyTypes
+    .map((type) => ({ type, ...actionSet.get(type)! }))
+    .filter((x) => x.attached.length + x.unattached.length > 0)
+    .sort((a, b) => b.attached.length + b.unattached.length - (a.attached.length + a.unattached.length));
+  for (const t of ranked.slice(0, 2)) {
+    const occ = t.attached;
+    const n = occ.length + t.unattached.length;
     const segs = [...groupBy(occ, (x) => WHO_LABELS[x.v.who]).entries()].sort((a, b) => b[1].length - a[1].length);
-    const prop = bestProp(occ.map((x) => x.e.data ?? {}), L);
+    const prop = bestProp([...occ.map((x) => x.e.data ?? {}), ...t.unattached.map((u) => u.data)], L);
     lines.push({
       id: `action:${t.type}`,
       tone: 'neutral',
@@ -706,7 +770,7 @@ export async function brief(db: Db, o: ReportOpts) {
         `<b>${plural(n, lc(L.event(t.type)))}</b>` +
         (occ.length ? ` from ${plural(new Set(occ.map((x) => x.v.org ?? x.v.vid)).size, 'visitor network')}: ${segs.slice(0, 3).map(([s, xs]) => `${xs.length} ${esc(lc(s))}`).join(', ')}` : '') +
         (prop ? `; ${esc(prop)}` : '') +
-        (n > occ.length ? ` (${n - occ.length} not tied to a visit)` : '') +
+        (t.unattached.length ? ` (${t.unattached.length} not tied to a visit)` : '') +
         '.',
       link: { t: 'actions', ev: t.type },
       link_label: 'Who and what next',
