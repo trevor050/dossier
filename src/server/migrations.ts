@@ -406,11 +406,14 @@ export const MIGRATIONS: Migration[] = [
       ALTER TABLE sessions ADD COLUMN IF NOT EXISTS net_asn INTEGER;
       ALTER TABLE events ADD COLUMN IF NOT EXISTS net_org TEXT;
       ALTER TABLE events ADD COLUMN IF NOT EXISTS net_asn INTEGER;
-      -- Live view: sessions active in the last minutes.
-      CREATE INDEX IF NOT EXISTS idx_sessions_site_updated ON sessions(site_id, updated_at DESC);
-      -- Returning organizations: when a network owner was first seen on the site.
-      CREATE INDEX IF NOT EXISTS idx_sessions_site_org ON sessions(site_id, net_org, started_at) WHERE net_org IS NOT NULL;
     `,
+    // In post so `dossier migrate --concurrently` builds them without locking sessions.
+    post: [
+      // Live view: sessions active in the last minutes.
+      `CREATE INDEX {{CONCURRENTLY}} IF NOT EXISTS idx_sessions_site_updated ON sessions(site_id, updated_at DESC)`,
+      // Returning organizations: when a network owner was first seen on the site.
+      `CREATE INDEX {{CONCURRENTLY}} IF NOT EXISTS idx_sessions_site_org ON sessions(site_id, net_org, started_at) WHERE net_org IS NOT NULL`,
+    ],
   },
 ];
 
