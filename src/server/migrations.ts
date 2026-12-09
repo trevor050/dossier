@@ -466,14 +466,39 @@ export const MIGRATIONS: Migration[] = [
       CREATE INDEX IF NOT EXISTS idx_sends_site_campaign ON sends(site_id, campaign_id);
       CREATE INDEX IF NOT EXISTS idx_sends_link ON sends(link_id) WHERE link_id IS NOT NULL;
       CREATE INDEX IF NOT EXISTS idx_sends_site_email ON sends(site_id, lower(email));
-      -- A CRM record is one send of its source, whatever its email becomes. Rows that already share a
-      -- record id keep it only on the most recently updated one (ties: highest id), so the index builds.
-      UPDATE sends s SET external_id = NULL
-       WHERE s.external_id IS NOT NULL
-         AND EXISTS (SELECT 1 FROM sends o
-                      WHERE o.site_id = s.site_id AND o.manifest = s.manifest AND o.external_id = s.external_id
-                        AND (o.updated_at > s.updated_at OR (o.updated_at = s.updated_at AND o.id > s.id)));
-      CREATE UNIQUE INDEX IF NOT EXISTS idx_sends_external ON sends(site_id, manifest, external_id) WHERE external_id IS NOT NULL;
+      -- A CRM record is one send of its source, whatever its email becomes. Rows of an earlier draft
+      -- that share a record id are merged: the most recently updated row is kept (ties: highest id),
+      -- outcomes and notes it lacks are copied onto it, and the others are marked superseded_by it.
+      -- Superseded rows stay for provenance but are left out of matching and every count.
+      ALTER TABLE sends ADD COLUMN IF NOT EXISTS superseded_by BIGINT;
+      DROP INDEX IF EXISTS idx_sends_external;
+      WITH ranked AS (
+        SELECT id, first_value(id) OVER (PARTITION BY site_id, manifest, external_id ORDER BY updated_at DESC, id DESC) AS keep
+          FROM sends WHERE external_id IS NOT NULL AND superseded_by IS NULL
+      ), merged AS (
+        SELECT r.keep, bool_or(s.bounced) AS bounced, bool_or(s.replied) AS replied, bool_or(s.door1) AS door1, bool_or(s.door2) AS door2,
+               bool_or(s.call_booked) AS call_booked, bool_or(s.opted_out) AS opted_out, min(s.sent_at) AS sent_at, min(s.planned_at) AS planned_at,
+               max(NULLIF(s.notes, '')) AS notes, max(NULLIF(s.reply_type, '')) AS reply_type, max(NULLIF(s.stage, '')) AS stage,
+               max(NULLIF(s.hook, '')) AS hook
+          FROM ranked r JOIN sends s ON s.id = r.id
+         WHERE r.id <> r.keep
+         GROUP BY r.keep
+      )
+      UPDATE sends k SET
+        bounced = k.bounced OR m.bounced, replied = k.replied OR m.replied, door1 = k.door1 OR m.door1, door2 = k.door2 OR m.door2,
+        call_booked = k.call_booked OR m.call_booked, opted_out = k.opted_out OR m.opted_out,
+        sent_at = COALESCE(k.sent_at, m.sent_at), planned_at = COALESCE(k.planned_at, m.planned_at),
+        notes = CASE WHEN k.notes = '' THEN COALESCE(m.notes, '') ELSE k.notes END,
+        reply_type = CASE WHEN k.reply_type = '' THEN COALESCE(m.reply_type, '') ELSE k.reply_type END,
+        stage = CASE WHEN k.stage = '' THEN COALESCE(m.stage, '') ELSE k.stage END,
+        hook = CASE WHEN k.hook = '' THEN COALESCE(m.hook, '') ELSE k.hook END
+        FROM merged m WHERE k.id = m.keep;
+      UPDATE sends s SET superseded_by = r.keep
+        FROM (SELECT id, first_value(id) OVER (PARTITION BY site_id, manifest, external_id ORDER BY updated_at DESC, id DESC) AS keep
+                FROM sends WHERE external_id IS NOT NULL AND superseded_by IS NULL) r
+       WHERE s.id = r.id AND r.id <> r.keep;
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_sends_external ON sends(site_id, manifest, external_id)
+        WHERE external_id IS NOT NULL AND superseded_by IS NULL;
     `,
   },
 ];

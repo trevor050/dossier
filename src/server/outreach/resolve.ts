@@ -49,6 +49,8 @@ export type Credit = {
   send: Send | null;
   /** Credited through its tracked link (or that link's browser) while the send has no sent_at. */
   inferredSent: boolean;
+  /** For an inferred send: when its link was used (the inferred sent time). */
+  inferredAt: number | null;
   /** Events before this time are context only (before outreach). */
   cutoff: number | null;
   linkOpened: boolean;
@@ -59,7 +61,7 @@ export type Credit = {
 export type Recognition = Map<string, Map<string, { prospect: Prospect; token: string; at: number }>>;
 
 const none = (): Credit => ({
-  status: null, prospect: null, confidence: 0, reasons: [], tier: null, send: null, inferredSent: false, cutoff: null, linkOpened: false,
+  status: null, prospect: null, confidence: 0, reasons: [], tier: null, send: null, inferredSent: false, inferredAt: null, cutoff: null, linkOpened: false,
   candidates: [],
 });
 
@@ -71,7 +73,8 @@ function earliestConfirmed(p: Prospect): number | null {
   return t;
 }
 
-type Boundary = { send: Send; inferred: boolean; boundary: number };
+/** clickAt: when the link was used (token and recognized options); an inferred send's inferred sent time. */
+type Boundary = { send: Send; inferred: boolean; boundary: number; clickAt: number | null };
 
 /**
  * The send a link use credits, judged against the link's OWN sends only: one confirmed at or
@@ -81,10 +84,10 @@ export function tokenSend(p: Prospect, token: string, time: number): Boundary | 
   const own = p.sends.filter((s) => s.token === token);
   let confirmed: Send | null = null;
   for (const s of own) if (s.sent && s.sent.getTime() <= time && (!confirmed || s.sent > confirmed.sent!)) confirmed = s;
-  if (confirmed) return { send: confirmed, inferred: false, boundary: confirmed.sent!.getTime() };
+  if (confirmed) return { send: confirmed, inferred: false, boundary: confirmed.sent!.getTime(), clickAt: time };
   let planned: Send | null = null;
   for (const s of own) if (!s.sent && s.planned && s.planned.getTime() <= time && (!planned || s.planned > planned.planned!)) planned = s;
-  return planned ? { send: planned, inferred: true, boundary: time } : null;
+  return planned ? { send: planned, inferred: true, boundary: time, clickAt: time } : null;
 }
 
 type TierEntry = { confidence: number; reason: string };
@@ -170,15 +173,18 @@ export class Resolver {
           });
         }
       }
+      // Weak tiers: per tier, the latest confirmed send with evidence of that tier at or after its
+      // sent_at. A newer send's weaker evidence never hides an older send's stronger tier.
       const confirmed = p.sends.filter((s) => s.sent && s.sent.getTime() <= last).sort((a, b) => b.sent!.getTime() - a.sent!.getTime());
-      for (const send of confirmed) {
-        const weak = suffix(indexAt(send.sent!.getTime())).filter((s) => s.prospect === p && s.tier !== 'token');
-        if (!weak.length) continue;
-        for (const tier of ['scan', 'org', 'town'] as const) {
-          const entries = weak.filter((s) => s.tier === tier).map((s) => ({ confidence: s.confidence, reason: s.reason }));
-          if (entries.length) opts.push({ send, inferred: false, boundary: send.sent!.getTime(), tier, entries });
+      for (const tier of ['scan', 'org', 'town'] as const) {
+        for (const send of confirmed) {
+          const entries = suffix(indexAt(send.sent!.getTime()))
+            .filter((s) => s.prospect === p && s.tier === tier)
+            .map((s) => ({ confidence: s.confidence, reason: s.reason }));
+          if (!entries.length) continue;
+          opts.push({ send, inferred: false, boundary: send.sent!.getTime(), clickAt: null, tier, entries });
+          break;
         }
-        break;
       }
       if (opts.length) {
         options.set(p.pid, { prospect: p, opts });
@@ -238,6 +244,7 @@ export class Resolver {
     for (const o of all) for (const e of o.entries) if (!reasons.includes(e.reason)) reasons.push(e.reason);
     return {
       status: 'matched', prospect: p, confidence, reasons, tier: option.tier, send: option.send, inferredSent: option.inferred,
+      inferredAt: option.inferred ? option.clickAt : null,
       cutoff: option.boundary, linkOpened: all.some((o) => o.tier === 'token'), candidates: [],
     };
   }

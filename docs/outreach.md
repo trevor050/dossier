@@ -127,7 +127,7 @@ interface CrmSync {
 }
 ```
 
-`syncFromCrm` upserts what `pull` returns. A record is matched first on its CRM id (`external_id`, unique per source), so an email change updates the same send; records without an id are keyed by source, email, campaign and arm. Stages map to ground truth:
+`syncFromCrm` upserts what `pull` returns. A record is matched first on its CRM id (`external_id`, unique per source), so an email change updates the same send; records without an id are keyed by source, email, campaign and arm. If several stored sends ever share one CRM id (possible only in data from an early 0.4 build), migration 8 keeps the most recently updated one, copies onto it the outcomes and notes it lacks, and marks the others as superseded: they stay in the table for provenance but count nowhere. Stages map to ground truth:
 
 | Stage | Sets |
 | --- | --- |

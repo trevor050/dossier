@@ -133,7 +133,9 @@ export function prospectDetail(model: OutreachModel, pid: string) {
   const pending = model.records.filter((r) => (r.status === 'ambiguous' || r.status === 'unconfirmed') && r.candidates.some((c) => c.pid === pid));
   const before = model.records.filter((r) => r.status === 'before_send' && r.pid === pid);
   const inferredAt = new Map<string, number>();
-  for (const r of visits) if (r.inferredSent && r.sendKey) inferredAt.set(r.sendKey, Math.min(inferredAt.get(r.sendKey) ?? Infinity, r.t0));
+  for (const r of visits) {
+    if (r.inferredSent && r.sendKey && r.inferredAt !== null) inferredAt.set(r.sendKey, Math.min(inferredAt.get(r.sendKey) ?? Infinity, r.inferredAt));
+  }
   const x = visits.length ? roll(visits) : null;
   const sends = [...model.sendIndex]
     .filter(([, v]) => v.prospect === p)
@@ -441,7 +443,7 @@ export function sendAnalytics(model: OutreachModel): SendAnalytics[] {
         scanned_own_domain: list.some((r) => r.scannedOwn), link_opened: list.some((r) => r.linkOpened),
         match_confidence: list.length ? Math.max(...list.map((r) => r.confidence)) : null,
         send_status: s.sent_at ? 'sent' : list.some((r) => r.inferredSent) ? 'inferred_sent' : 'planned',
-        sent_at_inferred: !s.sent_at && list.some((r) => r.inferredSent) ? iso(Math.min(...list.filter((r) => r.inferredSent).map((r) => r.t0))) : null,
+        sent_at_inferred: !s.sent_at && list.some((r) => r.inferredAt !== null) ? iso(Math.min(...list.filter((r) => r.inferredAt !== null).map((r) => r.inferredAt!))) : null,
       };
     });
 }

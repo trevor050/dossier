@@ -219,26 +219,54 @@ describe('re-check of the rulings', () => {
     return (await getSite(db, id))!;
   }
 
-  test('A: migration 8 drops duplicate CRM ids (keeps the newest) before building its unique index', async () => {
+  test('A: migration 8 merges duplicate CRM records: one kept row, the rest superseded and out of every count', async () => {
     const fresh = await createPgliteDb();
     try {
       await migrate(fresh);
       await fresh.exec(`DROP INDEX idx_sends_external`);
-      await fresh.exec(`INSERT INTO campaigns (site_id, name) VALUES ('default', 'c')`);
-      for (const [key, at] of [['a', '2026-12-01'], ['b', '2026-12-03'], ['c', '2026-12-02']]) {
+      const { rows: c } = await fresh.query<{ id: string }>(`INSERT INTO campaigns (site_id, name) VALUES ('default', 'wave') RETURNING id`);
+      // Three rows of one CRM record (an earlier draft keyed them by email) and one other record, all sent.
+      const rows: Array<[string, string, string, Record<string, unknown>]> = [
+        ['old1', 'dup-1', '2026-12-01', { door2: true, notes: 'asked for the free check' }],
+        ['new', 'dup-1', '2026-12-03', { replied: true }],
+        ['old2', 'dup-1', '2026-12-02', { call_booked: true, hook: 'scan result' }],
+        ['other', 'rec-2', '2026-12-01', {}],
+      ];
+      for (const [key, ext, at, o] of rows) {
         await fresh.query(
-          `INSERT INTO sends (site_id, manifest, send_key, email, external_id, updated_at) VALUES ('default', 'attio:w', $1, $1 || '@x.example', 'dup-1', $2)`,
-          [key, at],
+          `INSERT INTO sends (site_id, campaign_id, manifest, send_key, email, arm, external_id, updated_at, sent_at, door2, replied, call_booked, notes, hook)
+           VALUES ('default', $1, 'attio:w', $2, $2 || '@x.example', 'A', $3, $4, '2026-12-01T10:00:00Z', $5, $6, $7, $8, $9)`,
+          [c[0]!.id, key, ext, at, o.door2 === true, o.replied === true, o.call_booked === true, String(o.notes ?? ''), String(o.hook ?? '')],
         );
       }
       await fresh.exec(`DELETE FROM dossier_migrations WHERE id = 8`);
       expect(await migrate(fresh)).toEqual(['8_outreach-campaigns-sends']);
-      const { rows } = await fresh.query<{ send_key: string; external_id: string | null }>(`SELECT send_key, external_id FROM sends ORDER BY send_key`);
-      expect(rows).toEqual([
-        { send_key: 'a', external_id: null },
-        { send_key: 'b', external_id: 'dup-1' },
-        { send_key: 'c', external_id: null },
+
+      const all = await fresh.query<{ send_key: string; external_id: string; superseded_by: string | null }>(
+        `SELECT send_key, external_id, superseded_by FROM sends ORDER BY send_key`,
+      );
+      const id = async (key: string) => (await fresh.query<{ id: string }>(`SELECT id FROM sends WHERE send_key = $1`, [key])).rows[0]!.id;
+      const keep = await id('new');
+      expect(all.rows).toEqual([
+        { send_key: 'new', external_id: 'dup-1', superseded_by: null },
+        { send_key: 'old1', external_id: 'dup-1', superseded_by: keep },
+        { send_key: 'old2', external_id: 'dup-1', superseded_by: keep },
+        { send_key: 'other', external_id: 'rec-2', superseded_by: null },
       ]);
+      const active = await listSends(fresh, 'default');
+      expect(active.map((s) => s.email).sort()).toEqual(['new@x.example', 'other@x.example']);
+      expect(active.find((s) => s.external_id === 'dup-1')).toMatchObject({
+        replied: true, door2: true, call_booked: true, notes: 'asked for the free check', hook: 'scan result',
+      });
+      const m = await buildOutreachModel({ db: fresh, site: (await getSite(fresh, 'default'))!, now: NOW });
+      expect(campaigns(m, ALL).rollups.campaign).toEqual([expect.objectContaining({ key: 'wave', sent: 2, replied: 1, calls_booked: 1, door2: 1 })]);
+      // The kept row is still found by its record id; a sync updates it, never a superseded copy.
+      const again = await syncFromCrm(fresh, 'default', {
+        source: 'attio:w',
+        pull: async () => [{ externalId: 'dup-1', email: 'new@x.example', campaign: 'wave', arm: 'A', stage: 'Won', sent: new Date('2026-12-01T10:00:00Z') }],
+      });
+      expect(again).toMatchObject({ created: 0, skipped: [] });
+      expect((await listSends(fresh, 'default')).length).toBe(2);
     } finally {
       await fresh.close();
     }
@@ -271,6 +299,48 @@ describe('re-check of the rulings', () => {
     expect(m.sendIndex.get(r.sendKey!)!.send.arm).toBe('B');
     expect(r).toMatchObject({ status: 'matched', converted: false, conv: [], pages: ['/about'] });
     expect(r.timeline!.map(([, text]) => text)).toContain('Submitted a form on /contact (before outreach)');
+  });
+
+  test("G: a newer send's weaker evidence never hides an older send's stronger tier", async () => {
+    const site = await siteWithRegion('r4');
+    await importSends(db, 'r4', {
+      filename: 'w.csv',
+      csv: [
+        'email,name,org,campaign,arm,sent_at,towns,domains',
+        'gus@g.example,Gus,Glenhurst Dental,wave,A,2026-12-08T10:00:00Z,Glenhurst,glen-dental.example',
+        'gus@g.example,Gus,Glenhurst Dental,wave,B,2026-12-09T15:00:00Z,Glenhurst,glen-dental.example',
+      ].join('\n'),
+    });
+    await storeEvents(db, 'r4', [
+      ev('09T14:00:00Z', { k: 'scan', e: 'domain_searched', s: 'two-sends', n: 'nh_g', p: '/offer', d: 'mail.glen-dental.example', city: 'Glenhurst', rg: 'NJ' }),
+      ev('09T16:00:00Z', { s: 'two-sends', n: 'nh_g', p: '/offer', city: 'Glenhurst', rg: 'NJ' }),
+    ]);
+    const m = await buildOutreachModel({ db, site, now: NOW });
+    const r = m.records.find((x) => x.sid === 'two-sends')!;
+    expect(r).toMatchObject({ status: 'matched', tier: 'scan', confidence: 0.95, scannedOwn: true });
+    expect(m.sendIndex.get(r.sendKey!)!.send.arm).toBe('A');
+  });
+
+  test('H: an inferred send time is the link click, not the start of the visit', async () => {
+    await importSends(db, 'r', { filename: 'w.csv', csv: csv(['hal@x.example,Hal,Xylo LLC,wave,A,,2026-12-09T10:00:00Z,linkhhhh,']) });
+    await storeEvents(
+      db,
+      'r',
+      [
+        // The visit starts with a 404, then the tracked page view (the click) 20 minutes later.
+        ev('09T11:00:00Z', { k: 'nf', s: 'late-click', n: 'nh_h', p: '/old-page' }),
+        ev('09T11:20:00Z', { s: 'late-click', n: 'nh_h', p: '/', q: 'o=linkhhhh' }),
+      ],
+      { links: new Set(['linkhhhh']) },
+    );
+    const m = await model();
+    const r = m.records.find((x) => x.sid === 'late-click')!;
+    expect(r).toMatchObject({ status: 'matched', inferredSent: true });
+    expect(r.inferredAt).toBe(Date.parse('2026-12-09T11:20:00Z'));
+    expect(r.t0).toBe(Date.parse('2026-12-09T11:00:00Z'));
+    const pid = m.book.byToken.get('linkhhhh')!.pid;
+    expect(prospectDetail(m, pid)!.sends[0]!.sent_at_inferred).toBe(new Date(r.inferredAt!).toISOString());
+    expect(sendAnalytics(m)[0]!.sent_at_inferred).toBe(new Date(r.inferredAt!).toISOString());
   });
 
   test('D: within the winning tier only its own signals rank; weaker evidence does not break the tie', async () => {
