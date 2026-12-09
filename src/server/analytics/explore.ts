@@ -1,0 +1,808 @@
+import type { Db } from '../db.js';
+import { normPath } from './channel.js';
+import { kpis, loadSegment, pageStats, sectionData, type Kpis, type ReportOpts } from './report.js';
+import { resolveWindow, type Window } from './range.js';
+import { HOW_LABELS, humanize, labeler, lc, segmentCatalog, targetSegments, WHO_LABELS, whoSegment, type Labeler } from './segments.js';
+import { groupBy, median, ratio } from './stats.js';
+import { CONTACT_CONVERSIONS, firstSessionAt, unattachedGoals, type Visit, type VisitQuery } from './visits.js';
+
+/**
+ * Decision-first views: the brief (what happened and what to look at), visits as stories,
+ * segment comparison, flows, attention and the actions explorer. Built on the same visit
+ * facts as report.ts; every number here is reachable from a link to its evidence.
+ */
+
+/** Event types that are plumbing or covered elsewhere, never "actions". */
+const NOISE = /^(pageview|section_view|section_enter|scroll_depth|hover|perf|web_vitals|click_target|click_link|visit_vid|fingerprint_ready|link_pending|dossier_.*)$/;
+const FORM_TYPES = ['form_start', 'form_submit', 'form_invalid'];
+
+async function setup(db: Db, o: ReportOpts) {
+  const now = o.now ?? new Date();
+  const first = await firstSessionAt(db, o.siteId);
+  const w = resolveWindow(o.range, o.site.settings.timezone, now, first);
+  const goalLabels = new Map<string, string>([...o.config.goals.map((g): [string, string] => [g.name, g.label]), ...Object.entries(CONTACT_CONVERSIONS)]);
+  const L = labeler(o.site.settings, goalLabels);
+  const base: Omit<VisitQuery, 'from' | 'to'> = {
+    siteId: o.siteId,
+    includeBots: o.includeBots,
+    includeStaff: o.includeStaff,
+    host: o.host,
+    goals: o.config.goals,
+    ownHosts: o.site.hosts,
+    tz: w.tz,
+  };
+  const targets = targetSegments(o.site.settings);
+  return { w, first, base, L, goalLabels, targets };
+}
+
+function windowInfo(w: Window, first: Date | null) {
+  return {
+    range: w.range,
+    tz: w.tz,
+    from: w.from.toISOString(),
+    to: w.to.toISOString(),
+    hourly: w.hourly,
+    prev: w.prev ? { from: w.prev.from.toISOString(), to: w.prev.to.toISOString() } : null,
+    first_data: first?.toISOString() ?? null,
+  };
+}
+
+/** Custom event types seen in a window (anything a site or its backend sends beyond the built-ins). */
+async function actionTypes(db: Db, siteId: string, from: Date, to: Date, goals: string[]) {
+  const { rows } = await db.query<{ type: string; n: number; server: boolean }>(
+    `SELECT type, COUNT(*)::int AS n, BOOL_OR(source = 'server') AS server FROM events
+      WHERE site_id = $1 AND ts > $2::timestamptz AND ts <= $3::timestamptz
+      GROUP BY type ORDER BY 2 DESC LIMIT 200`,
+    [siteId, from.toISOString(), to.toISOString()],
+  );
+  const types = rows.filter((r) => !NOISE.test(r.type) || goals.includes(r.type));
+  return types.map((r) => ({ type: r.type, count: Number(r.n), server: r.server === true }));
+}
+
+/** When each event type was first recorded on the site ("tracking since"). */
+export async function trackingSince(db: Db, siteId: string, types: string[]): Promise<Record<string, string | null>> {
+  if (!types.length) return {};
+  const out: Record<string, string | null> = Object.fromEntries(types.map((t) => [t, null]));
+  for (const t of types) {
+    const { rows } = await db.query<{ first: Date | string | null }>(`SELECT MIN(ts) AS first FROM events WHERE site_id = $1 AND type = $2`, [siteId, t]);
+    const v = rows[0]?.first;
+    out[t] = v ? new Date(v instanceof Date ? v : String(v)).toISOString() : null;
+  }
+  return out;
+}
+
+const pct = (v: number | null) => (v == null ? '–' : `${Math.round(v * 100)}%`);
+const dur = (s: number | null) => (s == null ? '–' : s < 60 ? `${Math.round(s)}s` : `${Math.floor(s / 60)}m ${String(Math.round(s % 60)).padStart(2, '0')}s`);
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+
+// ---- stories ------------------------------------------------------------------------
+
+export type StoryStep =
+  | { kind: 'page'; ts: string; path: string; label: string; seconds: number | null; scroll: number | null }
+  | { kind: 'event'; ts: string; type: string; label: string; detail: string | null; conversion: boolean };
+
+function sourceLabel(v: Visit): string {
+  const a = v.attribution;
+  switch (a.channel) {
+    case 'Direct':
+      return 'Direct';
+    case 'Search':
+      return `${a.source.charAt(0).toUpperCase()}${a.source.slice(1)} search`;
+    case 'Link':
+      return `Link “${a.source}”`;
+    case 'Internal':
+      return `Own site ${a.source}`;
+    default:
+      return a.campaign && a.campaign.name !== '(none)' ? `${a.channel}: ${a.campaign.name}` : `${a.channel}: ${a.source}`;
+  }
+}
+
+function eventDetail(type: string, data: Record<string, unknown> | null, L: Labeler): string | null {
+  if (!data) return null;
+  if (FORM_TYPES.includes(type)) return typeof data.form === 'string' ? L.value(data.form) : null;
+  const parts = Object.entries(data)
+    .filter(([k, v]) => (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') && !/^(engaged_ms|ts|seq|path)$/.test(k))
+    .slice(0, 3)
+    .map(([k, v]) => `${humanKey(k)}: ${typeof v === 'string' ? L.value(v) : String(v)}`);
+  return parts.length ? parts.join(' · ').slice(0, 140) : null;
+}
+
+const humanKey = (k: string) => humanize(k);
+
+export function story(v: Visit, L: Labeler) {
+  const steps: StoryStep[] = v.views.map((pv) => ({
+    kind: 'page' as const,
+    ts: new Date(pv.ts).toISOString(),
+    path: pv.path,
+    label: L.page(pv.path),
+    seconds: pv.active,
+    scroll: pv.scroll,
+  }));
+  const conversionTypes = new Set(v.conversions.keys());
+  const events: StoryStep[] = [];
+  for (const e of v.events) {
+    if (e.type === 'form_invalid') continue;
+    events.push({ kind: 'event', ts: new Date(e.ts).toISOString(), type: e.type, label: L.event(e.type), detail: eventDetail(e.type, e.data, L), conversion: conversionTypes.has(e.type) });
+  }
+  for (const c of v.clicks) {
+    if (c.type === 'link' || (c.type === 'button' && c.label === '(unnamed)')) continue;
+    const label = c.type === 'phone' ? 'Called' : c.type === 'email' ? 'Emailed' : c.type === 'outbound' ? 'Left for' : 'Clicked';
+    events.push({
+      kind: 'event',
+      ts: new Date(c.ts).toISOString(),
+      type: `click:${c.type}`,
+      label,
+      detail: c.type === 'button' ? L.value(c.label) : c.target.replace(/^(tel|mailto):/, ''),
+      conversion: c.type === 'phone' || c.type === 'email',
+    });
+  }
+  // Goal events the visit reached that were not loaded as separate events (e.g. server goals).
+  for (const [type, c] of v.conversions) {
+    if (type === 'tel' || type === 'mailto') continue;
+    if (!events.some((e) => e.kind === 'event' && e.type === type)) {
+      events.push({ kind: 'event', ts: new Date(c.ts).toISOString(), type, label: L.event(type), detail: null, conversion: true });
+    }
+  }
+  const merged = [...steps, ...events].sort((a, b) => a.ts.localeCompare(b.ts) || (a.kind === 'page' ? -1 : 1));
+  return {
+    sid: v.sid,
+    vid: v.vid,
+    start: new Date(v.start).toISOString(),
+    last: new Date(Math.max(v.last, ...v.views.map((p) => p.ts))).toISOString(),
+    engaged: v.engaged,
+    who: {
+      name: v.linkLabel ?? v.name,
+      org: v.org,
+      segment: v.who,
+      segment_label: WHO_LABELS[v.who],
+      place: [v.geo.city, v.geo.region, v.geo.country].filter(Boolean).join(', ') || null,
+      device: [v.device.type, [v.device.browser, v.device.os].filter((x) => x && x !== 'Other').join(' on ')].filter(Boolean).join(' · '),
+      returning: v.returning,
+      bot: v.isBot,
+      staff: v.staff,
+    },
+    source: { channel: v.attribution.channel, source: v.attribution.source, label: sourceLabel(v) },
+    steps: merged,
+    conversions: [...v.conversions.keys()].map((t) => L.event(t)),
+  };
+}
+
+export type Story = ReturnType<typeof story>;
+
+async function customTypesFor(db: Db, siteId: string, w: Window, goals: string[]) {
+  return (await actionTypes(db, siteId, w.from, w.to, goals)).map((t) => t.type);
+}
+
+export async function visits(
+  db: Db,
+  o: ReportOpts & { q?: string | null; org?: string | null; page?: string | null; channel?: string | null; group?: string | null; offset?: number; sid?: string | null },
+) {
+  const { w, first, base, L } = await setup(db, o);
+  const custom = await customTypesFor(db, o.siteId, w, o.config.goals.map((g) => g.name));
+  const { visits: all, truncated } = await loadSegment(db, o, { ...base, from: w.from, to: w.to, eventTypes: [...FORM_TYPES, ...custom], clicks: true });
+  let list = all;
+  if (o.org) list = list.filter((v) => (v.org ?? '(unknown)') === o.org);
+  if (o.page) {
+    const p = normPath(o.page);
+    list = list.filter((v) => v.views.some((pv) => pv.path === p));
+  }
+  if (o.channel) list = list.filter((v) => v.attribution.channel === o.channel || v.attribution.source === o.channel);
+  if (o.q) {
+    const q = o.q.toLowerCase();
+    list = list.filter((v) =>
+      [v.org, v.name, v.linkLabel, v.geo.city, v.geo.region, v.attribution.source, v.attribution.channel, ...v.views.map((pv) => `${pv.path} ${L.page(pv.path)}`)]
+        .filter(Boolean)
+        .some((x) => String(x).toLowerCase().includes(q)),
+    );
+  }
+  const newest = [...list].sort((a, b) => b.start - a.start);
+  const stat = (vs: Visit[]) => ({
+    visits: vs.length,
+    people: new Set(vs.map((v) => v.vid)).size,
+    median_engaged: median(vs.filter((v) => v.engaged != null).map((v) => v.engaged!)),
+    pages_per_visit: vs.length ? vs.reduce((n, v) => n + v.views.length, 0) / vs.length : null,
+    converted: vs.filter((v) => v.conversions.size).length,
+  });
+  let groups = null;
+  if (o.group && o.group !== 'none') {
+    const key = (v: Visit): string => {
+      switch (o.group) {
+        case 'org':
+          return v.org ?? '(unknown network)';
+        case 'segment':
+          return WHO_LABELS[v.who];
+        case 'source':
+          return sourceLabel(v);
+        case 'landing':
+          return L.page(v.landing);
+        case 'interest':
+          return L.group(v.views.find((pv) => pv.path !== '/')?.path ?? '/');
+        default:
+          return '(all)';
+      }
+    };
+    groups = [...groupBy(newest, key).entries()]
+      .map(([label, vs]) => ({ label, ...stat(vs), last: new Date(vs[0]!.start).toISOString(), stories: vs.slice(0, 3).map((v) => story(v, L)) }))
+      .sort((a, b) => b.visits - a.visits)
+      .slice(0, 60);
+  }
+  const offset = Math.max(0, Math.trunc(o.offset ?? 0));
+  const selected = o.sid ? all.find((v) => v.sid === o.sid) : undefined;
+  return {
+    window: windowInfo(w, first),
+    truncated,
+    total: newest.length,
+    summary: stat(newest),
+    offset,
+    stories: groups ? [] : newest.slice(offset, offset + 40).map((v) => story(v, L)),
+    groups,
+    selected: selected ? story(selected, L) : null,
+  };
+}
+
+// ---- segments --------------------------------------------------------------------------
+
+function segmentMetrics(vs: Visit[], total: number, L: Labeler) {
+  const interests = new Map<string, number>();
+  for (const v of vs) for (const g of new Set(v.views.filter((pv) => pv.path !== '/').map((pv) => L.group(pv.path)))) interests.set(g, (interests.get(g) ?? 0) + 1);
+  const sources = new Map<string, number>();
+  for (const v of vs) sources.set(sourceLabel(v), (sources.get(sourceLabel(v)) ?? 0) + 1);
+  const topOf = (m: Map<string, number>) => [...m.entries()].sort((a, b) => b[1] - a[1])[0] ?? null;
+  const k = kpis(vs);
+  return {
+    visits: vs.length,
+    share: ratio(vs.length, total),
+    people: k.people,
+    engaged_rate: k.engaged_rate,
+    median_engaged: k.median_engaged,
+    pages_per_visit: vs.length ? k.pageviews / vs.length : null,
+    bounce_rate: k.bounce_rate,
+    conversion_rate: k.conversion_rate,
+    top_interest: topOf(interests) ? { label: topOf(interests)![0], visits: topOf(interests)![1] } : null,
+    top_source: topOf(sources) ? { label: topOf(sources)![0], visits: topOf(sources)![1] } : null,
+  };
+}
+
+export async function segments(db: Db, o: ReportOpts & { focus?: string | null }) {
+  const { w, first, base, L, targets } = await setup(db, o);
+  // Segment comparison always starts from everyone; the global segment filter picks the focus instead.
+  const { visits: all, truncated } = await loadSegment(db, { ...o, segment: null }, { ...base, from: w.from, to: w.to });
+  const catalog = segmentCatalog(targets);
+  const facts = (v: Visit) => ({ who: v.who, how: v.how, returning: v.returning, converted: v.conversions.size > 0 });
+  const rows = catalog
+    .map((s) => {
+      const vs = all.filter((v) => s.test(facts(v)));
+      return { key: s.key, label: s.label, family: s.family, ...segmentMetrics(vs, all.length, L) };
+    })
+    .filter((r) => r.visits > 0 || r.key === 'target');
+  const focusKey = o.focus ?? o.segment ?? 'target';
+  const seg = catalog.find((s) => s.key === focusKey);
+  let focus = null;
+  if (seg) {
+    const inSeg = all.filter((v) => seg.test(facts(v)));
+    const rest = all.filter((v) => !seg.test(facts(v)));
+    const share = (vs: Visit[], key: (v: Visit) => string[]) => {
+      const m = new Map<string, number>();
+      for (const v of vs) for (const k of new Set(key(v))) m.set(k, (m.get(k) ?? 0) + 1);
+      return m;
+    };
+    const compare = (key: (v: Visit) => string[], limit = 12) => {
+      const a = share(inSeg, key);
+      const b = share(rest, key);
+      return [...new Set([...a.keys(), ...b.keys()])]
+        .map((k) => {
+          const sa = ratio(a.get(k) ?? 0, inSeg.length);
+          const sb = ratio(b.get(k) ?? 0, rest.length);
+          return { label: k, segment_visits: a.get(k) ?? 0, segment_share: sa, others_share: sb, lift: sa != null && sb ? sa / sb : null };
+        })
+        .filter((r) => r.segment_visits > 0)
+        .sort((x, y) => y.segment_visits - x.segment_visits)
+        .slice(0, limit);
+    };
+    focus = {
+      key: seg.key,
+      label: seg.label,
+      n: inSeg.length,
+      others: rest.length,
+      metrics: segmentMetrics(inSeg, all.length, L),
+      others_metrics: segmentMetrics(rest, all.length, L),
+      interests: compare((v) => v.views.filter((pv) => pv.path !== '/').map((pv) => L.group(pv.path))),
+      pages: compare((v) => v.views.map((pv) => pv.path)).map((r) => ({ ...r, path: r.label, label: L.page(r.label) })),
+      sources: compare((v) => [sourceLabel(v)], 8),
+      devices: compare((v) => [v.device.type], 4),
+      orgs: [...groupBy(inSeg.filter((v) => v.org), (v) => v.org!).entries()]
+        .map(([org, vs]) => ({ org, visits: vs.length, people: new Set(vs.map((v) => v.vid)).size, converted: vs.filter((v) => v.conversions.size).length, last: new Date(Math.max(...vs.map((v) => v.start))).toISOString() }))
+        .sort((a, b) => b.visits - a.visits)
+        .slice(0, 15),
+    };
+  }
+  return { window: windowInfo(w, first), truncated, total: all.length, rows, focus };
+}
+
+// ---- flows ------------------------------------------------------------------------------
+
+export async function flows(db: Db, o: ReportOpts & { path?: string | null; steps?: number }) {
+  const { w, first, base, L } = await setup(db, o);
+  const { visits: all, truncated } = await loadSegment(db, o, { ...base, from: w.from, to: w.to });
+  const depth = Math.min(5, Math.max(2, o.steps ?? 4));
+  const PER = 6;
+  // Column nodes: the most common pages at each step, the rest folded into "Other pages".
+  const columns: Array<Array<{ id: string; path: string | null; label: string; visits: number; exits: number }>> = [];
+  const keep: Array<Set<string>> = [];
+  for (let c = 0; c < depth; c++) {
+    const counts = new Map<string, number>();
+    for (const v of all) {
+      const pv = v.views[c];
+      if (pv) counts.set(pv.path, (counts.get(pv.path) ?? 0) + 1);
+    }
+    const top = [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, PER).map(([p]) => p);
+    keep.push(new Set(top));
+  }
+  const nodeId = (c: number, path: string) => `${c}:${keep[c]!.has(path) ? path : '*'}`;
+  const nodes = new Map<string, { id: string; col: number; path: string | null; label: string; visits: number; exits: number }>();
+  const links = new Map<string, { from: string; to: string; visits: number }>();
+  for (const v of all) {
+    for (let c = 0; c < depth && c < v.views.length; c++) {
+      const id = nodeId(c, v.views[c]!.path);
+      let n = nodes.get(id);
+      if (!n) {
+        const other = id.endsWith(':*');
+        n = { id, col: c, path: other ? null : v.views[c]!.path, label: other ? 'Other pages' : L.page(v.views[c]!.path), visits: 0, exits: 0 };
+        nodes.set(id, n);
+      }
+      n.visits++;
+      const next = v.views[c + 1];
+      if (!next) n.exits++;
+      else if (c + 1 < depth) {
+        const to = nodeId(c + 1, next.path);
+        const key = `${id}>${to}`;
+        const l = links.get(key) ?? { from: id, to, visits: 0 };
+        l.visits++;
+        links.set(key, l);
+      }
+    }
+  }
+  for (let c = 0; c < depth; c++) {
+    columns.push(
+      [...nodes.values()]
+        .filter((n) => n.col === c)
+        .sort((a, b) => (a.path == null ? 1 : 0) - (b.path == null ? 1 : 0) || b.visits - a.visits)
+        .map(({ col: _c, ...n }) => n),
+    );
+  }
+  // Focus: what comes before and after one page, wherever it appears in the visit.
+  let focus = null;
+  const path = o.path ? normPath(o.path) : null;
+  if (path) {
+    const before = new Map<string, number>();
+    const after = new Map<string, number>();
+    let views = 0;
+    const sids = new Set<string>();
+    for (const v of all)
+      v.views.forEach((pv, i) => {
+        if (pv.path !== path) return;
+        views++;
+        sids.add(v.sid);
+        const b = i === 0 ? `Entered from ${sourceLabel(v)}` : L.page(v.views[i - 1]!.path);
+        before.set(b, (before.get(b) ?? 0) + 1);
+        const a = v.views[i + 1] ? L.page(v.views[i + 1]!.path) : 'Left the site';
+        after.set(a, (after.get(a) ?? 0) + 1);
+      });
+    const rows = (m: Map<string, number>) => [...m.entries()].map(([label, n]) => ({ label, views: n, share: ratio(n, views) })).sort((a, b) => b.views - a.views).slice(0, 12);
+    focus = { path, label: L.page(path), views, visits: sids.size, before: rows(before), after: rows(after) };
+  }
+  const journeys = [...groupBy(all, (v) => [...new Set(v.views.map((pv) => pv.path))].slice(0, 3).join('\n')).entries()]
+    .map(([k, vs]) => ({ steps: k.split('\n').map((p) => ({ path: p, label: L.page(p) })), visits: vs.length, converted: vs.filter((v) => v.conversions.size).length }))
+    .sort((a, b) => b.visits - a.visits)
+    .slice(0, 15);
+  return { window: windowInfo(w, first), truncated, total: all.length, columns, links: [...links.values()], focus, journeys };
+}
+
+// ---- attention ---------------------------------------------------------------------------
+
+export async function attention(db: Db, o: ReportOpts & { path?: string | null }) {
+  const { w, first, base, L } = await setup(db, o);
+  const { visits: all, truncated } = await loadSegment(db, o, { ...base, from: w.from, to: w.to });
+  // Content groups ranked by engaged time per visit (from page views whose time is attributable).
+  const groups = new Map<string, { label: string; sids: Set<string>; seconds: Map<string, number>; pages: Map<string, number>; converted: Set<string> }>();
+  let totalSeconds = 0;
+  for (const v of all) {
+    for (const pv of v.views) {
+      const label = L.group(pv.path);
+      let g = groups.get(label);
+      if (!g) {
+        g = { label, sids: new Set(), seconds: new Map(), pages: new Map(), converted: new Set() };
+        groups.set(label, g);
+      }
+      g.sids.add(v.sid);
+      g.pages.set(pv.path, (g.pages.get(pv.path) ?? 0) + 1);
+      if (v.conversions.size) g.converted.add(v.sid);
+      if (pv.active != null) {
+        g.seconds.set(v.sid, (g.seconds.get(v.sid) ?? 0) + pv.active);
+        totalSeconds += pv.active;
+      }
+    }
+  }
+  const groupRows = [...groups.values()]
+    .map((g) => {
+      const secs = [...g.seconds.values()];
+      const sum = secs.reduce((a, b) => a + b, 0);
+      return {
+        label: g.label,
+        visits: g.sids.size,
+        timed_visits: secs.length,
+        median_seconds: median(secs),
+        attention_share: ratio(sum, totalSeconds),
+        conversion_rate: ratio(g.converted.size, g.sids.size),
+        pages: [...g.pages.entries()].sort((a, b) => b[1] - a[1]).slice(0, 6).map(([path, views]) => ({ path, label: L.page(path), views })),
+      };
+    })
+    .sort((a, b) => (b.attention_share ?? 0) - (a.attention_share ?? 0) || b.visits - a.visits);
+
+  const stats = [...pageStats(all).values()];
+  const strips = stats
+    .map((p) => ({ path: p.path, d: sectionData(all, p.path) }))
+    .filter((x) => x.d)
+    .sort((a, b) => b.d!.n - a.d!.n)
+    .slice(0, 12)
+    .map(({ path, d }) => ({
+      path,
+      label: L.page(path),
+      n: d!.n,
+      sections: d!.sections.map((s) => ({ ...s, label: L.section(s.key, s.label) })),
+    }));
+  const pages = stats
+    .filter((p) => p.views)
+    .map((p) => ({
+      path: p.path,
+      label: L.page(p.path),
+      group: L.group(p.path),
+      views: p.views,
+      visits: p.sids.size,
+      entries: p.entries,
+      exits: p.exits,
+      exit_rate: ratio(p.exits, p.views),
+      median_engaged: median(p.active),
+      timed_views: p.active.length,
+      avg_scroll: p.scroll.length ? p.scroll.reduce((a, b) => a + b, 0) / p.scroll.length : null,
+      median_scroll: median(p.scroll),
+      reached_75: ratio(p.scroll.filter((s) => s >= 75).length, p.scroll.length),
+      scroll_views: p.scroll.length,
+      assisted: p.assisted,
+      conversions_here: p.convHere,
+    }))
+    .sort((a, b) => b.views - a.views)
+    .slice(0, 500);
+  const since = await trackingSince(db, o.siteId, ['section_view']);
+  return {
+    window: windowInfo(w, first),
+    truncated,
+    total: all.length,
+    groups: groupRows,
+    strips,
+    pages,
+    sections_since: since.section_view ?? null,
+  };
+}
+
+// ---- actions (custom and server events: scans, downloads, bookings, ...) -----------------
+
+export async function actions(db: Db, o: ReportOpts & { type?: string | null }) {
+  const { w, first, base, L, targets } = await setup(db, o);
+  const goalNames = o.config.goals.map((g) => g.name);
+  const types = await actionTypes(db, o.siteId, w.from, w.to, goalNames);
+  const { visits: all } = await loadSegment(db, o, { ...base, from: new Date(w.from.getTime() - 86_400_000), to: w.to, eventTypes: types.map((t) => t.type) });
+  const bySid = new Map(all.map((v) => [v.sid, v]));
+  const since = await trackingSince(db, o.siteId, types.map((t) => t.type));
+  const list = types.map((t) => {
+    const vs = all.filter((v) => v.events.some((e) => e.type === t.type && e.ts >= w.from.getTime()));
+    return { type: t.type, label: L.event(t.type), count: t.count, visits: vs.length, server: t.server, goal: goalNames.includes(t.type), since: since[t.type] ?? null };
+  });
+  const type = o.type && list.some((t) => t.type === o.type) ? o.type : (list.find((t) => !FORM_TYPES.includes(t.type))?.type ?? list[0]?.type ?? null);
+  let detail = null;
+  if (type) {
+    const segTest = o.segment ? segmentCatalog(targets).find((s) => s.key === o.segment) : null;
+    const { rows } = await db.query<Record<string, unknown>>(
+      `SELECT e.ts, e.sid, e.data, e.page, e.source, e.net_org, s.net_org AS session_org, s.geo, COALESCE(s.is_bot, false) AS is_bot
+         FROM events e LEFT JOIN sessions s ON s.sid = e.sid
+        WHERE e.site_id = $1 AND e.type = $2 AND e.ts > $3::timestamptz AND e.ts <= $4::timestamptz
+          AND ($5::boolean OR e.staff = false) AND ($6::boolean OR e.sid IS NULL OR COALESCE(s.is_bot, false) = false)
+          AND ($7::text IS NULL OR e.sid IS NULL OR s.host = $7::text)
+        ORDER BY e.ts DESC LIMIT 2000`,
+      [o.siteId, type, w.from.toISOString(), w.to.toISOString(), o.includeStaff, o.includeBots, o.host],
+    );
+    const occurrences = rows
+      .map((r) => {
+        const ts = (r.ts instanceof Date ? r.ts : new Date(String(r.ts))).getTime();
+        const v = r.sid ? bySid.get(String(r.sid)) : undefined;
+        const org = (v?.org ?? (r.net_org as string | null) ?? (r.session_org as string | null)) || null;
+        const who = v?.who ?? whoSegment(org);
+        if (segTest && !segTest.test({ who, how: v?.how ?? 'direct', returning: v?.returning ?? false, converted: (v?.conversions.size ?? 0) > 0 })) return null;
+        if (r.sid && !v && segTest) return null;
+        const data = (r.data ?? {}) as Record<string, unknown>;
+        const i = v ? v.views.findIndex((pv, j) => pv.ts <= ts + 1000 && (v.views[j + 1]?.ts ?? Infinity) > ts + 1000) : -1;
+        const geo = (r.geo ?? {}) as Record<string, unknown>;
+        return {
+          ts: new Date(ts).toISOString(),
+          sid: r.sid ? String(r.sid) : null,
+          attached: Boolean(v),
+          server: r.source === 'server',
+          org,
+          segment: who,
+          segment_label: WHO_LABELS[who],
+          place: v ? [v.geo.city, v.geo.region].filter(Boolean).join(', ') || null : [geo.city, geo.region].filter(Boolean).join(', ') || null,
+          page: r.page ? L.page(normPath(String(r.page))) : null,
+          props: Object.entries(data)
+            .filter(([, x]) => typeof x === 'string' || typeof x === 'number' || typeof x === 'boolean')
+            .slice(0, 8)
+            .map(([k, x]) => ({ key: k, label: humanKey(k), value: typeof x === 'string' ? L.value(x) : String(x), raw: String(x) })),
+          before: v && i >= 0 ? v.views.slice(Math.max(0, i - 2), i + 1).map((pv) => L.page(pv.path)) : [],
+          after: v && i >= 0 ? v.views.slice(i + 1, i + 4).map((pv) => L.page(pv.path)) : [],
+          source: v ? sourceLabel(v) : null,
+          converted_after: v ? [...v.conversions.entries()].some(([t, c]) => t !== type && c.ts >= ts) : false,
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => x != null);
+    const bySegment = [...groupBy(occurrences, (x) => x.segment_label).entries()].map(([label, xs]) => ({ label, count: xs.length })).sort((a, b) => b.count - a.count);
+    const byOrg = [...groupBy(occurrences.filter((x) => x.org), (x) => x.org!).entries()]
+      .map(([org, xs]) => ({ org, segment_label: xs[0]!.segment_label, count: xs.length, last: xs[0]!.ts }))
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 20);
+    const propKeys = [...new Set(occurrences.flatMap((x) => x.props.map((p) => p.key)))];
+    const byProp = propKeys
+      .map((key) => {
+        const values = groupBy(
+          occurrences.flatMap((x) => x.props.filter((p) => p.key === key)),
+          (p) => p.value,
+        );
+        return { key, label: humanKey(key), values: [...values.entries()].map(([value, ps]) => ({ value, count: ps.length })).sort((a, b) => b.count - a.count) };
+      })
+      .filter((p) => p.values.length > 1 && p.values.length <= 20);
+    const attached = occurrences.filter((x) => x.attached);
+    detail = {
+      type,
+      label: L.event(type),
+      count: occurrences.length,
+      attached: attached.length,
+      orgs: new Set(occurrences.map((x) => x.org).filter(Boolean)).size,
+      converted_after: attached.filter((x) => x.converted_after).length,
+      by_segment: bySegment,
+      by_org: byOrg,
+      by_prop: byProp,
+      occurrences: occurrences.slice(0, 150),
+    };
+  }
+  return { window: windowInfo(w, first), types: list, detail };
+}
+
+// ---- brief ------------------------------------------------------------------------------
+
+export type BriefLine = {
+  id: string;
+  tone: 'good' | 'bad' | 'neutral';
+  /** HTML with <b> only; every value escaped. */
+  html: string;
+  /** Hash patch for the evidence (e.g. { t: 'visits', seg: 'target' }). */
+  link: Record<string, string> | null;
+  link_label: string | null;
+  items?: Array<{ html: string; link: Record<string, string> | null }>;
+};
+
+export async function brief(db: Db, o: ReportOpts) {
+  const { w, first, base, L, targets, goalLabels } = await setup(db, o);
+  const goalNames = o.config.goals.map((g) => g.name);
+  const custom = (await actionTypes(db, o.siteId, w.from, w.to, goalNames)).filter((t) => !FORM_TYPES.includes(t.type));
+  const { visits: all, truncated } = await loadSegment(db, o, { ...base, from: w.from, to: w.to, eventTypes: custom.map((t) => t.type) });
+  let prev: Visit[] | null = null;
+  if (w.prev) prev = (await loadSegment(db, o, { ...base, from: w.prev.from, to: w.prev.to })).visits;
+  const k = kpis(all);
+  const pk: Kpis | null = prev ? kpis(prev) : null;
+  const lines: BriefLine[] = [];
+  const period = w.range === 'today' ? 'Today' : w.range === 'all' ? 'Since tracking began' : `In the last ${w.range.replace('d', ' days')}`;
+  const isTarget = (v: Visit) => targets.includes(v.who);
+
+  // 1. Who came.
+  const tv = all.filter(isTarget);
+  const targetOrgs = [...groupBy(tv.filter((v) => v.org), (v) => v.org!).entries()].sort((a, b) => b[1].length - a[1].length);
+  const change = pk && pk.visits >= 10 ? (k.visits - pk.visits) / pk.visits : null;
+  lines.push({
+    id: 'visitors',
+    tone: 'neutral',
+    html:
+      `${period}: <b>${plural(k.visits, 'visit')}</b> from about ${plural(k.people, 'person', 'people')}` +
+      (change != null && Math.abs(change) >= 0.1 ? ` (${change > 0 ? 'up' : 'down'} ${pct(Math.abs(change))} on the period before)` : pk ? ` (${pk.visits} the period before)` : '') +
+      (k.visits ? `. <b>${plural(tv.length, 'visit')}</b> came from target organizations (${targets.map((t) => lc(WHO_LABELS[t] ?? t)).join(', ')})${targetOrgs.length ? `, from ${plural(targetOrgs.length, 'organization')}` : ''}.` : '.'),
+    link: { t: 'visits', ...(tv.length ? { seg: 'target' } : {}) },
+    link_label: tv.length ? 'See target visits' : 'See visits',
+    items: targetOrgs.slice(0, 4).map(([org, vs]) => ({
+      html: `<b>${esc(org)}</b> · ${plural(vs.length, 'visit')}${vs.some((v) => v.conversions.size) ? ' · converted' : ''} · read ${esc(L.page(mostRead(vs) ?? vs[0]!.landing))}`,
+      link: { t: 'visits', org },
+    })),
+  });
+
+  // 2. What they came for: content groups by visits, with engaged time.
+  const interest = new Map<string, { visits: Set<string>; secs: number[] }>();
+  for (const v of all) {
+    const per = new Map<string, number>();
+    for (const pv of v.views) {
+      if (pv.path === '/') continue;
+      const g = L.group(pv.path);
+      per.set(g, (per.get(g) ?? 0) + (pv.active ?? 0));
+    }
+    for (const [g, s] of per) {
+      const x = interest.get(g) ?? { visits: new Set(), secs: [] };
+      x.visits.add(v.sid);
+      if (s > 0) x.secs.push(s);
+      interest.set(g, x);
+    }
+  }
+  const interests = [...interest.entries()].sort((a, b) => b[1].visits.size - a[1].visits.size).slice(0, 4);
+  if (interests.length) {
+    lines.push({
+      id: 'interests',
+      tone: 'neutral',
+      html:
+        `Beyond the home page they came for ` +
+        interests.map(([g, x]) => `<b>${esc(g)}</b> (${x.visits.size}${x.secs.length >= 3 ? `, ${dur(median(x.secs))} median` : ''})`).join(', ') +
+        `. ${plural(all.filter((v) => v.views.every((pv) => pv.path === '/')).length, 'visit')} saw only the home page.`,
+      link: { t: 'attention' },
+      link_label: 'Open attention',
+    });
+  }
+
+  // 3. Where attention dropped (needs real samples).
+  const drops = [...pageStats(all).values()]
+    .map((p) => ({ p, d: sectionData(all, p.path) }))
+    .filter((x) => x.d && x.d.n >= 10)
+    .map(({ p, d }) => {
+      let worst: { i: number; change: number } | null = null;
+      d!.sections.forEach((s, i) => {
+        if (s.change != null && (!worst || s.change < worst.change)) worst = { i, change: s.change };
+      });
+      return { p, d: d!, worst: worst as { i: number; change: number } | null };
+    })
+    .filter((x) => x.worst && x.worst.change <= -0.15)
+    .sort((a, b) => a.worst!.change - b.worst!.change);
+  const exits = [...pageStats(all).values()].filter((p) => p.views >= 15).sort((a, b) => b.exits / b.views - a.exits / a.views);
+  if (drops[0]) {
+    const { p, d, worst } = drops[0];
+    const above = d.sections[worst!.i - 1]!;
+    const at = d.sections[worst!.i]!;
+    lines.push({
+      id: 'attention',
+      tone: 'bad',
+      html: `Attention drops on <b>${esc(L.page(p.path))}</b>: ${pct(above.seen_share)} read “${esc(L.section(above.key, above.label))}” but ${pct(at.seen_share)} reach “${esc(L.section(at.key, at.label))}” (${d.n} page views).`,
+      link: { t: 'attention', pg: p.path },
+      link_label: 'See the page',
+    });
+  } else if (exits[0] && exits[0].exits / exits[0].views >= 0.5) {
+    const p = exits[0];
+    lines.push({
+      id: 'attention',
+      tone: 'bad',
+      html: `<b>${esc(L.page(p.path))}</b> ends ${pct(p.exits / p.views)} of the ${p.views} visits that see it${median(p.active) != null ? `, after ${dur(median(p.active))} (median)` : ''}.`,
+      link: { t: 'flows', pg: p.path },
+      link_label: 'See where people go',
+    });
+  } else {
+    const n = Math.max(0, ...[...pageStats(all).values()].map((p) => sectionData(all, p.path)?.n ?? 0));
+    lines.push({
+      id: 'attention',
+      tone: 'neutral',
+      html: n ? `Not enough reading data yet to say where attention drops (the busiest page has ${plural(n, 'report')}; 10 needed).` : `No section reading data in this range.`,
+      link: { t: 'attention' },
+      link_label: 'Open attention',
+    });
+  }
+
+  // 4. Key actions (custom and server events), who did them and what a value says.
+  for (const t of custom.filter((c) => !goalNames.includes(c.type) || c.server).slice(0, 2)) {
+    const occ = all.flatMap((v) => v.events.filter((e) => e.type === t.type).map((e) => ({ v, e })));
+    const n = Math.max(occ.length, t.count);
+    const segs = [...groupBy(occ, (x) => WHO_LABELS[x.v.who]).entries()].sort((a, b) => b[1].length - a[1].length);
+    const prop = bestProp(occ.map((x) => x.e.data ?? {}), L);
+    lines.push({
+      id: `action:${t.type}`,
+      tone: 'neutral',
+      html:
+        `<b>${plural(n, lc(L.event(t.type)))}</b>` +
+        (occ.length ? ` from ${plural(new Set(occ.map((x) => x.v.org ?? x.v.vid)).size, 'visitor network')}: ${segs.slice(0, 3).map(([s, xs]) => `${xs.length} ${esc(lc(s))}`).join(', ')}` : '') +
+        (prop ? `; ${esc(prop)}` : '') +
+        (n > occ.length ? ` (${n - occ.length} not tied to a visit)` : '') +
+        '.',
+      link: { t: 'actions', ev: t.type },
+      link_label: 'Who and what next',
+    });
+  }
+
+  // 5. Conversions and what preceded them.
+  const conv = all.filter((v) => v.conversions.size);
+  const orphans = o.segment ? new Map<string, number>() : await unattachedGoals(db, { ...base, from: w.from, to: w.to });
+  const orphanN = [...orphans.values()].reduce((a, b) => a + b, 0);
+  if (conv.length || orphanN) {
+    const byType = new Map<string, number>();
+    for (const v of conv) for (const t of v.conversions.keys()) byType.set(t, (byType.get(t) ?? 0) + 1);
+    const before = new Map<string, number>();
+    for (const v of conv) {
+      const firstConv = Math.min(...[...v.conversions.values()].map((c) => c.ts));
+      for (const p of new Set(v.views.filter((pv) => pv.ts <= firstConv && pv.path !== '/').map((pv) => L.page(pv.path)))) before.set(p, (before.get(p) ?? 0) + 1);
+    }
+    const topBefore = [...before.entries()].sort((a, b) => b[1] - a[1]).slice(0, 2);
+    const sources = [...groupBy(conv, sourceLabel).entries()].sort((a, b) => b[1].length - a[1].length);
+    lines.push({
+      id: 'conversions',
+      tone: 'good',
+      html:
+        `<b>${plural(conv.length, 'visit')} converted</b>` +
+        ` (${[...byType.entries()].sort((a, b) => b[1] - a[1]).map(([t, n2]) => `${n2} ${esc(lc(goalLabels.get(t) ?? L.event(t)))}`).join(', ')})` +
+        (orphanN ? ` plus ${orphanN} not tied to a visit` : '') +
+        (conv.length >= 3 && topBefore.length ? `. Before converting they most often read ${topBefore.map(([p, n2]) => `<b>${esc(p)}</b> (${n2})`).join(' and ')}` : '') +
+        (conv.length >= 3 && sources[0] ? `, arriving via ${esc(sources[0][0])} (${sources[0][1].length})` : '') +
+        '.',
+      link: { t: 'visits', seg: 'converted' },
+      link_label: 'Read those visits',
+    });
+  } else if (k.visits) {
+    lines.push({ id: 'conversions', tone: 'neutral', html: o.config.goals.length ? 'No conversions in this range.' : 'No conversions: no goals are configured, so only phone and email clicks count.', link: { t: 'actions' }, link_label: 'See actions' });
+  }
+
+  // 6. What changed: segments that moved most (only with real samples on both sides).
+  if (prev && pk) {
+    const catalog = segmentCatalog(targets).filter((s) => s.family === 'who' || s.family === 'how');
+    const facts = (v: Visit) => ({ who: v.who, how: v.how, returning: v.returning, converted: v.conversions.size > 0 });
+    const moves = catalog
+      .map((s) => ({ s, a: all.filter((v) => s.test(facts(v))).length, b: prev!.filter((v) => s.test(facts(v))).length }))
+      .filter((m) => m.a + m.b >= 15 && Math.max(m.a, m.b) >= 10)
+      .map((m) => ({ ...m, change: (m.a - m.b) / Math.max(1, m.b) }))
+      .filter((m) => Math.abs(m.change) >= 0.4)
+      .sort((x, y) => Math.abs(y.change) - Math.abs(x.change))
+      .slice(0, 3);
+    const convChange = pk.conversions !== k.conversions ? `conversions ${k.conversions} vs ${pk.conversions}` : null;
+    if (moves.length || convChange) {
+      lines.push({
+        id: 'changes',
+        tone: 'neutral',
+        html:
+          'Compared with the period before: ' +
+          [...moves.map((m) => `<b>${esc(lc(m.s.label))}</b> ${m.a} vs ${m.b}`), ...(convChange ? [convChange] : [])].join(', ') +
+          '.',
+        link: { t: 'segments' },
+        link_label: 'Compare segments',
+      });
+    }
+  }
+
+  return {
+    window: windowInfo(w, first),
+    truncated,
+    kpis: k,
+    prev: pk,
+    lines,
+    segments: { target: tv.length, returning: all.filter((v) => v.returning).length, by_who: Object.entries(WHO_LABELS).map(([key, label]) => ({ key, label, visits: all.filter((v) => v.who === key).length })).filter((x) => x.visits), by_how: Object.entries(HOW_LABELS).map(([key, label]) => ({ key: `via-${key}`, label, visits: all.filter((v) => v.how === key).length })).filter((x) => x.visits) },
+  };
+}
+
+function mostRead(vs: Visit[]): string | null {
+  const m = new Map<string, number>();
+  for (const v of vs) for (const pv of v.views) if (pv.path !== '/') m.set(pv.path, (m.get(pv.path) ?? 0) + (pv.active ?? 1));
+  return [...m.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
+}
+
+/** A short "grades: 3 C, 2 D" phrase for the property that splits the occurrences into a few values. */
+function bestProp(datas: Array<Record<string, unknown>>, L: Labeler): string | null {
+  if (datas.length < 2) return null;
+  const keys = new Set(datas.flatMap((d) => Object.keys(d)));
+  let best: { key: string; values: Array<[string, number]> } | null = null;
+  for (const key of keys) {
+    const vals = datas.map((d) => d[key]).filter((x): x is string | number => typeof x === 'string' || typeof x === 'number');
+    if (vals.length < datas.length / 2) continue;
+    const counts = new Map<string, number>();
+    for (const x of vals) counts.set(String(x), (counts.get(String(x)) ?? 0) + 1);
+    if (counts.size < 2 || counts.size > 6) continue;
+    const values = [...counts.entries()].sort((a, b) => b[1] - a[1]);
+    if (!best || values.length < best.values.length) best = { key, values };
+  }
+  if (!best) return null;
+  return `${humanKey(best.key)}: ${best.values.map(([v, n]) => `${n} ${L.value(v)}`).join(', ')}`;
+}

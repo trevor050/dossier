@@ -4,6 +4,7 @@ import { HttpError, json, logError, normalizeIp, readJson, text, type RequestCon
 import { joinSession, type JoinRule } from './join.js';
 import { assertSchemaReady, SchemaNotReadyError } from './migrations.js';
 import { isTeamNetwork, networkHashesBetween, networkHashOn } from './network.js';
+import { lookupNetwork } from './asn.js';
 import { RateLimiter } from './security.js';
 import { siteForServerKey, type Site } from './sites.js';
 import { cleanString, type Result } from './validate.js';
@@ -146,11 +147,13 @@ export async function storeServerEvents(db: Db, site: Site, events: ServerEventI
     // Without an IP, an attached event inherits its session's flag.
     const staff = e.staff || site.settings.team === true || (await isTeamNetwork(db, ownHash)) || (!e.ip && sessionStaff);
 
+    // Network owner of the request the backend saw (local ASN table); the IP itself is never stored.
+    const network = e.ip ? lookupNetwork(e.ip) : undefined;
     const { rows } = await db.query<{ id: string | number }>(
-      `INSERT INTO events (sid, vid, ts, type, seq, data, site_id, staff, page, net_hash, source, joined_by)
-       VALUES ($1, $2, $3, $4, NULL, $5::jsonb, $6, $7, $8, $9, 'server', $10)
+      `INSERT INTO events (sid, vid, ts, type, seq, data, site_id, staff, page, net_hash, source, joined_by, net_org, net_asn)
+       VALUES ($1, $2, $3, $4, NULL, $5::jsonb, $6, $7, $8, $9, 'server', $10, $11, $12::int)
        RETURNING id`,
-      [sid, vid, e.ts.toISOString(), e.name, e.props ? JSON.stringify(e.props) : null, site.id, staff, e.page, ownHash, joined],
+      [sid, vid, e.ts.toISOString(), e.name, e.props ? JSON.stringify(e.props) : null, site.id, staff, e.page, ownHash, joined, network?.org ?? null, network?.asn ?? null],
     );
     if (sid) await db.query(`UPDATE sessions SET event_count = event_count + 1 WHERE sid = $1`, [sid]);
     out.push({ id: Number(rows[0]!.id), sid, joined, staff });

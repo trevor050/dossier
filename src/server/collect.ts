@@ -3,6 +3,7 @@ import { computeBotScore } from './bot.js';
 import { getConfig, type DossierConfig } from './config.js';
 import { getDb, type Db } from './db.js';
 import { lookupIp, lookupPtr, type IpDetails } from './enrich.js';
+import { lookupNetwork } from './asn.js';
 import {
   clientIp,
   empty,
@@ -75,6 +76,26 @@ function serveAsset(name: string): Response {
       'cross-origin-resource-policy': 'cross-origin',
     },
   });
+}
+
+/**
+ * Cloudflare's visitor location headers (the "Add visitor location headers" managed transform),
+ * for sites served through Cloudflare or a Cloudflare Tunnel. A client can only fake its own location.
+ */
+function cloudflareGeo(req: Request) {
+  const country = req.headers.get('cf-ipcountry');
+  if (!country || !req.headers.get('cf-ray') || country === 'XX' || country === 'T1') return null;
+  const h = (name: string) => req.headers.get(name) || null;
+  const lat = Number(h('cf-iplatitude'));
+  const lon = Number(h('cf-iplongitude'));
+  return {
+    city: h('cf-ipcity'),
+    region: h('cf-region'),
+    country,
+    lat: h('cf-iplatitude') && Number.isFinite(lat) ? lat : null,
+    lon: h('cf-iplongitude') && Number.isFinite(lon) ? lon : null,
+    source: 'cloudflare',
+  };
 }
 
 function vercelGeo(req: Request) {
@@ -296,9 +317,12 @@ async function ingestEvents(
   const org = details?.org ?? (typeof existing?.ipinfo?.org === 'string' ? existing.ipinfo.org : null);
   const bot = computeBotScore({ ...botBase, org }, config.botThreshold);
 
-  const geo = vercelGeo(req) ?? (details ? { ...details } : null);
+  const geo = vercelGeo(req) ?? cloudflareGeo(req) ?? (details ? { ...details } : null);
   const device = { ...parseUserAgent(userAgent), screen: input.client.screen, tz: input.client.tz, lang: input.client.lang };
   const linkId = await resolveLinkId(db, site.id, input.refTag);
+  // Local ASN lookup (in-process, no third party), once per session, in every privacy mode: only the network owner is stored.
+  const network = !existing && ip ? lookupNetwork(ip) : undefined;
+  const pageHost = hostFromUrl(req.headers.get('origin')) ?? hostFromUrl(req.headers.get('referer'));
   const startedAt = input.events[0]?.ts ?? new Date();
 
   const { rows: ownedVisitor } = await db.query(
@@ -325,11 +349,14 @@ async function ingestEvents(
     db,
     `INSERT INTO sessions (sid, vid, session_cookie_id, fingerprint_id, ref_tag, link_id, started_at, ip, ptr, user_agent,
                            accept_language, referrer, page, is_mobile, orientation, geo, ipinfo, device, bot_score, bot_reasons, is_bot,
-                           cookieless, site_id, net_hash, staff)
+                           cookieless, site_id, net_hash, staff, host, net_org, net_asn)
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16::jsonb, $17::jsonb, $18::jsonb, $19, $20,
-             COALESCE((SELECT bot_override FROM visitors WHERE vid = $2), $21), $22, $23, $24, $25)
+             COALESCE((SELECT bot_override FROM visitors WHERE vid = $2), $21), $22, $23, $24, $25, $26, $27, $28::int)
      ON CONFLICT (sid) DO UPDATE SET
        updated_at = NOW(),
+       host = COALESCE(sessions.host, EXCLUDED.host),
+       net_org = COALESCE(sessions.net_org, EXCLUDED.net_org),
+       net_asn = COALESCE(sessions.net_asn, EXCLUDED.net_asn),
        net_hash = COALESCE(sessions.net_hash, EXCLUDED.net_hash),
        staff = sessions.staff OR EXCLUDED.staff,
        ref_tag = COALESCE(sessions.ref_tag, EXCLUDED.ref_tag),
@@ -369,6 +396,9 @@ async function ingestEvents(
       site.id,
       netHash,
       teamNetwork,
+      pageHost,
+      network?.org ?? null,
+      network?.asn ?? null,
     ],
   );
   const session = sessionRows[0];

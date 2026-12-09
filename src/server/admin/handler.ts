@@ -10,6 +10,9 @@ import { DEFAULT_SITE, loadSites, siteConfig, type Site } from '../sites.js';
 import { deleteVisitors, getSettings, pruneExpired, updateSettings } from '../retention.js';
 import { RateLimiter, readCookie, safeEqual, SESSION_COOKIE, SESSION_TTL_SECONDS, signSession, verifySession } from '../security.js';
 import * as api from './api.js';
+import * as analytics from '../analytics/report.js';
+import * as explore from '../analytics/explore.js';
+import { parseRange } from '../analytics/range.js';
 
 export type AdminOptions = {
   db?: Db;
@@ -254,6 +257,67 @@ export function createAdminHandler(options: AdminOptions = {}): Handler {
 
       if (req.method === 'GET') {
         const includeBots = url.searchParams.get('bots') === '1';
+        if (route.startsWith('analytics.')) {
+          const host = q(url, 'host');
+          const opts: analytics.ReportOpts = {
+            siteId,
+            site,
+            config,
+            range: parseRange(url.searchParams.get('range'), url.searchParams.has('days') ? days(url) : null),
+            host: host && site.hosts.includes(host.toLowerCase()) ? host.toLowerCase() : null,
+            includeBots,
+            includeStaff: scope.includeStaff,
+            segment: q(url, 'seg'),
+          };
+          switch (route) {
+            case 'analytics.brief':
+              return json(await explore.brief(db, opts));
+            case 'analytics.visits':
+              return json(
+                await explore.visits(db, {
+                  ...opts,
+                  q: q(url, 'q'),
+                  org: q(url, 'org'),
+                  page: q(url, 'pg'),
+                  channel: q(url, 'src'),
+                  group: q(url, 'group'),
+                  offset: Number(url.searchParams.get('offset') ?? 0) || 0,
+                  sid: q(url, 'sid'),
+                }),
+              );
+            case 'analytics.segments':
+              return json(await explore.segments(db, { ...opts, focus: q(url, 'focus') }));
+            case 'analytics.flows':
+              return json(await explore.flows(db, { ...opts, path: q(url, 'pg') }));
+            case 'analytics.attention':
+              return json(await explore.attention(db, { ...opts, path: q(url, 'pg') }));
+            case 'analytics.actions':
+              return json(await explore.actions(db, { ...opts, type: q(url, 'ev') }));
+            case 'analytics.overview':
+              return json(await analytics.overview(db, opts));
+            case 'analytics.acquisition':
+              return json(await analytics.acquisition(db, opts));
+            case 'analytics.content':
+              return json(await analytics.content(db, { ...opts, sectionPage: q(url, 'sp') }));
+            case 'analytics.page': {
+              const path = q(url, 'path');
+              if (!path) return json({ error: 'missing path' }, { status: 400 });
+              return json(await analytics.page(db, { ...opts, path }));
+            }
+            case 'analytics.behavior':
+              return json(await analytics.behavior(db, opts));
+            case 'analytics.funnels':
+              return json(await analytics.funnels(db, opts));
+            case 'analytics.audience':
+              return json(await analytics.audience(db, opts));
+            case 'analytics.quality':
+              return json(await analytics.quality(db, opts));
+            case 'analytics.live':
+              return json(await analytics.live(db, opts));
+            default:
+              return json({ error: 'unknown route' }, { status: 404 });
+          }
+        }
         switch (route) {
           case 'overview':
             return json(await api.overview(db, config, { ...scope, days: days(url), includeBots }));

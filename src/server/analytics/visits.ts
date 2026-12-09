@@ -1,0 +1,364 @@
+import type { Goal } from '../config.js';
+import type { Db } from '../db.js';
+import type { Dwell } from '../../protocol.js';
+import { sessionScope } from '../scope.js';
+import { attribute, normPath, ownHostMatcher, stripHost, type Attribution } from './channel.js';
+import { dayKey, dayStart } from './range.js';
+import { howSegment, whoSegment, type HowSegment, type WhoSegment } from './segments.js';
+
+/**
+ * Visit facts
+ * -----------
+ * The site-wide views are computed from one compact record per visit (session): where it
+ * came from, its page sequence with per-page engaged time and scroll, its conversions and,
+ * on request, other events placed on the page they happened on. Three indexed queries
+ * build them (sessions by site and start, their page loads, their events); everything
+ * else is arithmetic in `report.ts`.
+ *
+ * Page views: one per page load (session_pages) plus one per in-app navigation
+ * (`pageview` events). Engaged time and scroll belong to a page load, so they are
+ * attributed to a page view only when the load showed a single page.
+ */
+
+export type PageView = {
+  path: string;
+  ts: number;
+  /** Engaged seconds for this page view (null when the load showed several pages or never reported). */
+  active: number | null;
+  scroll: number | null;
+  sections: Dwell[] | null;
+};
+
+export type VisitEvent = { ts: number; type: string; page: string; data: Record<string, unknown> | null; server: boolean };
+
+export type Click = { ts: number; page: string; label: string; target: string; type: 'phone' | 'email' | 'outbound' | 'link' | 'button' };
+
+export type Visit = {
+  sid: string;
+  vid: string;
+  start: number;
+  last: number;
+  host: string | null;
+  landing: string;
+  landingRaw: string | null;
+  referrer: string | null;
+  attribution: Attribution;
+  device: { type: string; browser: string; os: string; width: number | null };
+  geo: { country: string | null; region: string | null; city: string | null };
+  org: string | null;
+  asn: number | null;
+  isBot: boolean;
+  staff: boolean;
+  views: PageView[];
+  /** Engaged seconds over the whole visit; null when no page load reported timing. */
+  engaged: number | null;
+  /** Conversion type -> first time and page. Types: goal names, `tel`, `mailto`. */
+  conversions: Map<string, { ts: number; page: string }>;
+  events: VisitEvent[];
+  clicks: Click[];
+  name: string | null;
+  linkLabel: string | null;
+  who: WhoSegment;
+  how: HowSegment;
+  /** The visitor (or, for cookieless visits, a named organization's network) was seen on an earlier day. */
+  returning: boolean;
+};
+
+export type VisitQuery = {
+  siteId: string;
+  from: Date;
+  to: Date;
+  includeBots: boolean;
+  includeStaff: boolean;
+  host: string | null;
+  goals: Goal[];
+  ownHosts: string[];
+  /** Extra event types to attach to each visit (with their page). */
+  eventTypes?: string[];
+  clicks?: boolean;
+  /** Time zone for "seen on an earlier day". Default UTC. */
+  tz?: string;
+};
+
+export const CONTACT_CONVERSIONS = { tel: 'Phone clicks', mailto: 'Email clicks' } as const;
+
+const MAX_SESSIONS = 100_000;
+
+const num = (v: unknown): number | null => {
+  const n = typeof v === 'number' ? v : typeof v === 'string' && v !== '' ? Number(v) : NaN;
+  return Number.isFinite(n) ? n : null;
+};
+const str = (v: unknown): string | null => (typeof v === 'string' && v ? v : null);
+const ms = (v: unknown): number => (v instanceof Date ? v.getTime() : Date.parse(String(v)));
+
+function screenWidth(screen: unknown): number | null {
+  const m = typeof screen === 'string' ? /^(\d{2,5})x\d{2,5}$/.exec(screen) : null;
+  return m ? Number(m[1]) : null;
+}
+
+export function clickOf(data: Record<string, unknown> | null, isOwn: (h: string) => boolean): Omit<Click, 'ts' | 'page'> {
+  const host = str(data?.host);
+  const path = str(data?.path) ?? '';
+  const named = str(data?.target);
+  let type: Click['type'];
+  let target: string;
+  if (host === 'tel') {
+    type = 'phone';
+    target = `tel:${path.replace(/[^\d+]/g, '')}`;
+  } else if (host === 'mailto') {
+    type = 'email';
+    target = `mailto:${safeDecode(path).toLowerCase()}`;
+  } else if (host) {
+    type = isOwn(host) ? 'link' : 'outbound';
+    target = type === 'link' ? normPath(path) : `${stripHost(host)}${path === '/' ? '' : path}`.slice(0, 120);
+  } else {
+    type = 'button';
+    target = '(button)';
+  }
+  return { type, target, label: (named ?? (type === 'link' ? target : type === 'button' ? '(unnamed)' : target)).slice(0, 80) };
+}
+
+function safeDecode(s: string): string {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return s;
+  }
+}
+
+/** Index of the page view showing at `ts` (the last one that started at or before it). */
+export function viewAt(views: PageView[], ts: number): number {
+  let i = 0;
+  for (let j = 0; j < views.length; j++) if (views[j]!.ts <= ts + 1000) i = j;
+  return i;
+}
+
+export async function loadVisits(db: Db, q: VisitQuery): Promise<{ visits: Visit[]; truncated: boolean }> {
+  const scope = sessionScope({ siteId: q.siteId, from: q.from, to: q.to, includeBots: q.includeBots, includeStaff: q.includeStaff }, 's');
+  const hostParam = scope.params.length + 1;
+  const where = `${scope.where} AND ($${hostParam}::text IS NULL OR s.host = $${hostParam}::text)`;
+  const params = [...scope.params, q.host];
+  const isOwn = ownHostMatcher(q.ownHosts);
+
+  const { rows: sessions } = await db.query<Record<string, unknown>>(
+    `SELECT s.sid, s.vid, s.started_at, s.updated_at, s.page, s.referrer, s.device, s.geo, s.ipinfo, s.net_org, s.net_asn,
+            s.host, COALESCE(s.is_bot, false) AS is_bot, s.staff, l.label AS link_label,
+            COALESCE(v.label, v.display_name) AS name
+       FROM sessions s
+       LEFT JOIN links l ON l.id = s.link_id
+       LEFT JOIN visitors v ON v.vid = s.vid
+      WHERE ${where}
+      ORDER BY s.started_at
+      LIMIT ${MAX_SESSIONS + 1}`,
+    params,
+  );
+  const truncated = sessions.length > MAX_SESSIONS;
+  if (truncated) sessions.length = MAX_SESSIONS;
+  if (!sessions.length) return { visits: [], truncated };
+
+  const { rows: loads } = await db.query<Record<string, unknown>>(
+    `SELECT sp.sid, sp.started_at, sp.page,
+            sp.summary->'active_seconds' AS active, sp.summary->'max_scroll_pct' AS scroll, sp.summary->'sections' AS sections
+       FROM session_pages sp JOIN sessions s ON s.sid = sp.sid
+      WHERE ${where}
+      ORDER BY sp.sid, sp.started_at`,
+    params,
+  );
+
+  const goalNames = q.goals.map((g) => g.name);
+  const extra = [...new Set([...(q.eventTypes ?? []), ...(q.clicks ? ['click_target', 'click_link'] : [])])];
+  const typeParam = params.length + 1;
+  const { rows: events } = await db.query<Record<string, unknown>>(
+    `SELECT e.sid, e.ts, e.type, e.data, e.page, e.source
+       FROM events e JOIN sessions s ON s.sid = e.sid
+      WHERE ${where}
+        AND (e.type = ANY($${typeParam}::text[])
+             OR (e.type IN ('click_link', 'click_target') AND e.data->>'host' IN ('tel', 'mailto')))
+      ORDER BY e.ts
+      LIMIT 500000`,
+    [...params, ['pageview', ...goalNames, ...extra]],
+  );
+
+  const loadsBySid = new Map<string, Record<string, unknown>[]>();
+  for (const r of loads) {
+    const list = loadsBySid.get(String(r.sid));
+    if (list) list.push(r);
+    else loadsBySid.set(String(r.sid), [r]);
+  }
+  const eventsBySid = new Map<string, Record<string, unknown>[]>();
+  for (const r of events) {
+    const list = eventsBySid.get(String(r.sid));
+    if (list) list.push(r);
+    else eventsBySid.set(String(r.sid), [r]);
+  }
+
+  const visits: Visit[] = [];
+  const goalSet = new Set(goalNames);
+  const extraSet = new Set(extra);
+  for (const s of sessions) {
+    const sid = String(s.sid);
+    const start = ms(s.started_at);
+    const device = (s.device ?? {}) as Record<string, unknown>;
+    const geo = (s.geo ?? {}) as Record<string, unknown>;
+    const ipinfo = (s.ipinfo ?? {}) as Record<string, unknown>;
+    const sLoads = loadsBySid.get(sid) ?? [];
+    const sEvents = eventsBySid.get(sid) ?? [];
+
+    // Page timeline: page loads plus in-app navigations, in time order.
+    type Entry = { ts: number; path: string; load: Record<string, unknown> | null };
+    const entries: Entry[] = sLoads.map((l) => ({ ts: ms(l.started_at), path: normPath(str(l.page) ?? str(s.page)), load: l }));
+    for (const e of sEvents) {
+      if (e.type !== 'pageview') continue;
+      const d = (e.data ?? {}) as Record<string, unknown>;
+      entries.push({ ts: ms(e.ts), path: normPath(str(d.path) ?? str(e.page)), load: null });
+    }
+    if (!entries.length) entries.push({ ts: start, path: normPath(str(s.page)), load: null });
+    entries.sort((a, b) => a.ts - b.ts || (a.load ? -1 : 1));
+    // How many pages each load showed decides whether its timing belongs to one page.
+    const pagesPerLoad = new Map<Record<string, unknown>, number>();
+    let current: Record<string, unknown> | null = null;
+    const views: PageView[] = [];
+    const owners: Array<Record<string, unknown> | null> = [];
+    for (const e of entries) {
+      if (e.load) current = e.load;
+      const prev = views[views.length - 1];
+      if (prev && prev.path === e.path && (!e.load || owners[owners.length - 1] === e.load || !owners[owners.length - 1])) {
+        // The same page again (a stripped query string, a duplicate report): one view.
+        if (e.load && !owners[owners.length - 1]) {
+          owners[owners.length - 1] = e.load;
+          pagesPerLoad.set(e.load, (pagesPerLoad.get(e.load) ?? 0) + 1);
+        }
+        continue;
+      }
+      views.push({ path: e.path, ts: e.ts, active: null, scroll: null, sections: null });
+      owners.push(e.load ?? current);
+      if (current) pagesPerLoad.set(current, (pagesPerLoad.get(current) ?? 0) + 1);
+    }
+    let engaged: number | null = null;
+    for (const l of sLoads) {
+      const a = num(l.active);
+      if (a != null) engaged = (engaged ?? 0) + a;
+    }
+    views.forEach((v, i) => {
+      const l = owners[i];
+      if (!l || pagesPerLoad.get(l) !== 1) return;
+      v.active = num(l.active);
+      v.scroll = num(l.scroll);
+      v.sections = Array.isArray(l.sections) ? (l.sections as Dwell[]) : null;
+    });
+
+    const pageOf = (e: Record<string, unknown>): string => {
+      if (e.source === 'server' && str(e.page)) return normPath(str(e.page));
+      return views[viewAt(views, ms(e.ts))]?.path ?? normPath(str(s.page));
+    };
+    const conversions = new Map<string, { ts: number; page: string }>();
+    const visitEvents: VisitEvent[] = [];
+    const clicks: Click[] = [];
+    for (const e of sEvents) {
+      const type = String(e.type);
+      if (type === 'pageview') continue;
+      const ts = ms(e.ts);
+      const data = (e.data ?? null) as Record<string, unknown> | null;
+      if (goalSet.has(type) && !conversions.has(type)) conversions.set(type, { ts, page: pageOf(e) });
+      if (type === 'click_link' || type === 'click_target') {
+        const host = str(data?.host);
+        if ((host === 'tel' || host === 'mailto') && !conversions.has(host)) conversions.set(host, { ts, page: pageOf(e) });
+        if (q.clicks) clicks.push({ ts, page: pageOf(e), ...clickOf(data, isOwn) });
+        continue;
+      }
+      if (extraSet.has(type)) visitEvents.push({ ts, type, page: pageOf(e), data, server: e.source === 'server' });
+    }
+
+    visits.push({
+      sid,
+      vid: String(s.vid),
+      start,
+      last: ms(s.updated_at),
+      host: str(s.host),
+      landing: views[0]?.path ?? normPath(str(s.page)),
+      landingRaw: str(s.page),
+      referrer: str(s.referrer),
+      attribution: attribute({ page: str(s.page), referrer: str(s.referrer), linkLabel: str(s.link_label), isOwnHost: isOwn }),
+      device: {
+        type: str(device.type) ?? 'unknown',
+        browser: str(device.browser) ?? 'Other',
+        os: str(device.os) ?? 'Other',
+        width: screenWidth(device.screen),
+      },
+      geo: { country: str(geo.country), region: str(geo.region), city: str(geo.city) },
+      org: str(s.net_org) ?? str(ipinfo.org),
+      asn: num(s.net_asn),
+      isBot: s.is_bot === true,
+      staff: s.staff === true,
+      views,
+      engaged,
+      conversions,
+      events: visitEvents,
+      clicks,
+      name: str(s.name),
+      linkLabel: str(s.link_label),
+      who: whoSegment(str(s.net_org) ?? str(ipinfo.org)),
+      how: 'direct',
+      returning: false,
+    });
+  }
+  for (const v of visits) v.how = howSegment(v.attribution.channel);
+  await markReturning(db, q.siteId, visits, q.tz ?? 'UTC');
+  return { visits, truncated };
+}
+
+const NAMED_ORG: ReadonlySet<WhoSegment> = new Set(['k12', 'gov', 'higher-ed', 'business']);
+
+async function markReturning(db: Db, siteId: string, visits: Visit[], tz: string): Promise<void> {
+  if (!visits.length) return;
+  const vids = [...new Set(visits.map((v) => v.vid))];
+  const orgs = [...new Set(visits.filter((v) => v.org && NAMED_ORG.has(v.who)).map((v) => v.org!))];
+  const firstVid = new Map<string, number>();
+  const firstOrg = new Map<string, number>();
+  for (let i = 0; i < vids.length; i += 5000) {
+    const { rows } = await db.query<{ vid: string; first: Date | string }>(
+      `SELECT vid, MIN(started_at) AS first FROM sessions WHERE site_id = $1 AND vid = ANY($2::text[]) GROUP BY vid`,
+      [siteId, vids.slice(i, i + 5000)],
+    );
+    for (const r of rows) firstVid.set(r.vid, ms(r.first));
+  }
+  if (orgs.length) {
+    const { rows } = await db.query<{ net_org: string; first: Date | string }>(
+      `SELECT net_org, MIN(started_at) AS first FROM sessions WHERE site_id = $1 AND net_org = ANY($2::text[]) GROUP BY net_org`,
+      [siteId, orgs],
+    );
+    for (const r of rows) firstOrg.set(r.net_org, ms(r.first));
+  }
+  const dayStarts = new Map<string, number>();
+  for (const v of visits) {
+    const key = dayKey(v.start, tz);
+    let start = dayStarts.get(key);
+    if (start === undefined) {
+      start = dayStart(key, tz).getTime();
+      dayStarts.set(key, start);
+    }
+    const fv = firstVid.get(v.vid);
+    const fo = v.org && NAMED_ORG.has(v.who) ? firstOrg.get(v.org) : undefined;
+    v.returning = (fv !== undefined && fv < start) || (fo !== undefined && fo < start);
+  }
+}
+
+/** Server events with a goal name that matched no visit (e.g. a contact form the backend accepted). */
+export async function unattachedGoals(db: Db, q: Pick<VisitQuery, 'siteId' | 'from' | 'to' | 'includeStaff' | 'goals'>) {
+  if (!q.goals.length) return new Map<string, number>();
+  const { rows } = await db.query<{ type: string; n: number }>(
+    `SELECT type, COUNT(*)::int AS n FROM events
+      WHERE site_id = $1 AND sid IS NULL AND ts > $2::timestamptz AND ts <= $3::timestamptz
+        AND ($4::boolean OR staff = false) AND type = ANY($5::text[])
+      GROUP BY type`,
+    [q.siteId, q.from.toISOString(), q.to.toISOString(), q.includeStaff, q.goals.map((g) => g.name)],
+  );
+  return new Map(rows.map((r) => [r.type, Number(r.n)]));
+}
+
+/** When the site's data starts (first session), for "all" ranges and comparison gating. */
+export async function firstSessionAt(db: Db, siteId: string): Promise<Date | null> {
+  const { rows } = await db.query<{ first: Date | string | null }>(`SELECT MIN(started_at) AS first FROM sessions WHERE site_id = $1`, [siteId]);
+  const v = rows[0]?.first;
+  return v ? new Date(v instanceof Date ? v : String(v)) : null;
+}
