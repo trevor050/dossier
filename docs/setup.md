@@ -14,6 +14,7 @@ The short version is in the [README](../README.md#set-it-up-for-real-about-ten-m
 - [Environment variables](#environment-variables)
 - [The script tag](#the-script-tag)
 - [Client options](#client-options)
+- [Sections](#sections)
 - [Limits and abuse handling](#limits-and-abuse-handling)
 - [Troubleshooting](#troubleshooting)
 
@@ -318,7 +319,7 @@ The collector serves its own tracker on `GET`, so the script always matches the 
 | `data-persist` | `link` | `localStorage` (default), `cookie`, `none` or `link`. See [Privacy modes](#privacy-modes). |
 | `data-replay` | `0.25` | Record this fraction of sessions. |
 | `data-fingerprint` | `true` | Turn on FingerprintJS (open source) visitor ids. |
-| `data-sections` | `.panel` | CSS selector for sections to time, or `false`. |
+| `data-sections` | `.panel` | CSS selector for sections to time, `headings`, or `false`. See [Sections](#sections). |
 | `data-link-param` | `to,ref` | Query parameters that carry link tags. |
 | `data-respect-privacy-signals` | `false` | Track browsers that send GPC/DNT. Think twice. |
 
@@ -336,7 +337,7 @@ initDossier({
   respectPrivacySignals: true,         // skip GPC / DNT browsers
   linkParam: ['to', 'ref'],            // link tag parameters
   stripParams: true,                   // remove ?to= and ?dossier= from the address bar
-  sections: '[data-section], section[id]', // or false
+  sections: '[data-section], section[id]', // or 'headings', or false
   replay: { sampleRate: 0.25, maskAllInputs: true, maskTextSelector: '[data-dossier-mask]', blockSelector: '[data-dossier-block]', recordCanvas: false },
   fingerprint: false,
   idleAfterMs: 30_000,
@@ -367,6 +368,17 @@ Plus a summary (active, idle and total seconds, interactions, time per section, 
 If your app reports one user action as two events (say `click_target` and `open_overlay` for the same key), the dashboard counts it once.
 
 A session ends after 30 minutes without activity or when the tab is closed (in cookieless modes, after 30 minutes without activity).
+
+## Sections
+
+"What they looked at" is active time per section of the page. Dossier finds sections in one of two ways:
+
+1. **Explicit sections**: elements matching `sections` (default `[data-section], section[id]`). The key is `data-section`, else the element's `id`. The one covering most of the middle of the viewport gets the time. Use this when your markup has meaningful blocks, or for anything you want named precisely.
+2. **Headings**: used when `sections: 'headings'`, and automatically whenever the selector matches nothing on the page, which is the case for most sites that do not wrap content in id'd sections. The page is split at the `h1`, `h2` and `h3` headings inside `main` (or `body` when there is no `main`); each heading starts a section that runs until the next heading of the same or a higher level, so an `h3` is a subsection of the `h2` above it. Time goes to the innermost section holding the reading line, 40% of the way down the viewport.
+
+For headings, the key is the heading's `id` if it has one, otherwise a slug of its text (`"What I'm working on"` becomes `what-i-m-working-on`, at most 60 characters; repeated headings get `-2`, `-3`). The dashboard shows the heading's text as the label. Headings inside an element with `data-dossier-ignore` (or carrying it themselves) are skipped, as are hidden ones. Headings added after load are picked up within a quarter of a second, and offsets are cached and measured again only after a resize, a DOM change, the `load` event, or a scroll that comes more than two seconds after the last measurement, so long pages cost nothing per frame.
+
+`dossier.enter(key)` overrides both while it is open (modals, overlays, canvas scenes). `sections: false` turns section timing off.
 
 ## Limits and abuse handling
 

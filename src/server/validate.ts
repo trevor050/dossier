@@ -106,7 +106,8 @@ function dwellList(v: unknown): Dwell[] | null {
     if (!isObject(item)) continue;
     const key = cleanString(item.key, 80);
     const seconds = int(item.seconds, 0, LIMITS.maxSeconds);
-    if (key && seconds != null) out.push({ key, seconds });
+    const label = cleanString(item.label, 80);
+    if (key && seconds != null) out.push(label && label !== key ? { key, seconds, label } : { key, seconds });
   }
   return out;
 }

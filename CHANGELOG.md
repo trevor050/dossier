@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.1
+
+No migration.
+
+- **Heading-based sections.** When the `sections` selector matches nothing on the page (most sites that do not wrap content in id'd `<section>`s), the page is split at the `h1`/`h2`/`h3` headings inside `main` (or `body`), and time goes to the section holding the reading line, 40% down the viewport. Each heading's section runs until the next heading of the same or higher level. `sections: 'headings'` (`data-sections="headings"`) forces this mode. Keys are the heading's `id` or a slug of its text; `data-dossier-ignore` excludes a heading or a whole region. Headings added after load are picked up (debounced), and offsets are cached and measured only after a resize, a DOM change or a scroll more than two seconds after the last measurement. Pages whose selector matches something behave exactly as before.
+- **Section labels.** Sections can carry a `label` (the heading's text) next to their key, in summaries and in `section_view` events. The dashboard shows the label wherever it has one.
+- The tracker is 16 KB (6.5 KB gzipped), up from 13 KB.
+
 ## 0.3.0
 
 Run `npx dossier migrate` after upgrading (adds migration 4). Nothing changes for existing setups until you opt in: the default mode, IP storage and every existing option behave as before.

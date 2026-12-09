@@ -27,7 +27,7 @@ With the script tag it is `data-persist="link"`. The first two modes write nothi
 ## How it works
 
 1. **You make a link per person.** In the dashboard, "New link" → `Admissions office` gives you `yoursite.com/?to=admissions-office` (or `?to=k7m2xq4` if you'd rather the URL not say who it's for). The tag is removed from their address bar as soon as the page loads.
-2. **They open it.** A small first-party script (13 KB) records the visit: which sections were on screen while they were actually active, clicks, scroll depth, custom events you send, and optionally a session replay.
+2. **They open it.** A small first-party script (16 KB, 6.5 KB gzipped) records the visit: which sections were on screen while they were actually active, clicks, scroll depth, custom events you send, and optionally a session replay.
 3. **You get told**, if you want: a push notification (ntfy), a Discord or Slack message, or a webhook the first time each link is opened and whenever its recipient comes back after a quiet spell.
 4. **You check the dashboard**, probably from your phone, probably more often than is healthy. Each link shows opened or not, first and last visit, active time, top sections, the goals they reached ("Reached out", "Got the resume"), and a 14-day strip of the days they came back.
 
@@ -114,7 +114,7 @@ You get one notification the first time each named link is opened, and another w
 
 ## Telling it what to measure
 
-Time is attributed to whatever is on screen while the visitor is present (tab visible, some sign of life in the last 30 seconds):
+Time is attributed to whatever is on screen while the visitor is present (tab visible, some sign of life in the last 30 seconds). With no markup at all, the page is split at its `h1`/`h2`/`h3` headings and each heading's text is what you see in the dashboard. To name sections yourself:
 
 ```html
 <section id="projects">…</section>          <!-- any section with an id -->

@@ -89,7 +89,7 @@ export function MapView({ bots }: { bots: boolean }) {
 type ContentData = {
   days: number;
   sessions: number;
-  sections: Array<{ key: string; seconds: number; visitors: number }>;
+  sections: Array<{ key: string; label?: string; seconds: number; visitors: number }>;
   pages: Array<{ path: string; visitors: number }>;
   referrers: Array<{ host: string; visits: number }>;
 };
@@ -118,7 +118,7 @@ export function ContentView({ days }: { days: number }) {
             <tbody>
               {data.sections.map((s) => (
                 <tr>
-                  <td>{s.key}</td>
+                  <td title={s.key}>{s.label ?? s.key}</td>
                   <td class="num">{duration(s.seconds)}</td>
                   <td class="num">{s.visitors}</td>
                   <td class="num">{duration(s.seconds / Math.max(1, s.visitors))}</td>

@@ -105,3 +105,32 @@ describe('parseReplay', () => {
     expect(parseReplay({ ...base, events }).ok).toBe(false);
   });
 });
+
+describe('section labels', () => {
+  it('keeps a label that differs from the key, through validation and roll-up', async () => {
+    const { mergeDwell } = await import('../src/server/rollup.js');
+    const parsed = parseCollect({
+      vid: 'visitor-123',
+      sid: 'session-123',
+      summary: {
+        sections: [
+          { key: 'what-i-am-working-on', seconds: 20, label: 'What I am working on' },
+          { key: 'hero', seconds: 5, label: 'hero' },
+          { key: 'about', seconds: 3, label: 42 },
+        ],
+      },
+    });
+    if (!parsed.ok) throw new Error(parsed.error);
+    const sections = parsed.value.summary!.sections!;
+    expect(sections).toEqual([
+      { key: 'what-i-am-working-on', seconds: 20, label: 'What I am working on' },
+      { key: 'hero', seconds: 5 },
+      { key: 'about', seconds: 3 },
+    ]);
+    expect(mergeDwell([sections, [{ key: 'what-i-am-working-on', seconds: 10 }]])[0]).toEqual({
+      key: 'what-i-am-working-on',
+      seconds: 30,
+      label: 'What I am working on',
+    });
+  });
+});

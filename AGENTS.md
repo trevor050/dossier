@@ -3,6 +3,7 @@
 Self-hosted person-level analytics. Package `@trevor050/dossier` (not yet on npm). Canonical consumer: `trevor050/colgate-room-portfolio` (pixi canvas site; uses `enter/leave` for overlays, `sections: false`).
 
 ## Layout
+- `src/client/headings.ts`: heading sections (pure `splitSections`/`sectionAt`/`headingKey`, tested; `createHeadingTracker` caches offsets, measures only when dirty). Used for `sections: 'headings'` and whenever the explicit selector matches 0 elements (`explicitCount`, updated by the MutationObserver). `Dwell` has optional `label` (validate keeps it only when != key; `mergeDwell` keeps the latest).
 - `src/client/` tracker (`initDossier`), `clock.ts` (ActivityClock, DwellCounter: pure, tested), `privacy.ts`. `persist`: localStorage|cookie|none|link (`resolvePersist`); `stores=false` gates every write.
 - `src/server/cookieless.ts` (daily salt in `dossier_salts`, `cl_` vids, `cs_` sids), `ipstore.ts` (truncate /24 /48, `storedIp`), `notify.ts` (claim in `link_notices`, formats, `inBackground` with Vercel waitUntil via `Symbol.for('@vercel/request-context')`).
 - `src/chunks/` esbuild-only entries (tracker IIFE, rrweb recorder, fingerprint). Excluded from tsc build.

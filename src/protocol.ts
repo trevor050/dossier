@@ -7,7 +7,8 @@ export type WireEvent = {
   data?: Record<string, unknown>;
 };
 
-export type Dwell = { key: string; seconds: number };
+/** Time spent on one section. `label` is the visible name (a heading's text) when it differs from the key. */
+export type Dwell = { key: string; seconds: number; label?: string };
 
 export type WireSummary = {
   /** Random id for this page load. Summaries are cumulative per page load. */
