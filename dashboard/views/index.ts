@@ -13,3 +13,4 @@ import './actions.js';
 import './quality.js';
 import './live.js';
 import './settings.js';
+import './inbox.js';
