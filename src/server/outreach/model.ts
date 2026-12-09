@@ -64,6 +64,8 @@ export type UnitRecord = {
   candidates: Array<{ pid: string; label: string; confidence: number; reasons: string[] }>;
   check: number | null;
   optout: boolean;
+  /** A matched visit that scanned one of the prospect's own domains. */
+  scannedOwn: boolean;
   last: string;
   timeline: Array<[number, string]> | null;
 };
@@ -195,6 +197,7 @@ export async function buildOutreachModel({ db, site, now = Date.now() }: BuildIn
       let check: number | null = null;
       let optout = false;
       let norg: string | null = null;
+      const scanned = new Set<string>();
       for (const e of list) {
         if (e._t < t0) t0 = e._t;
         if (e._t >= t1) {
@@ -218,6 +221,7 @@ export async function buildOutreachModel({ db, site, now = Date.now() }: BuildIn
         else if (e.k === 'chat' && (e.e === 'start' || e.e === 'vmsg')) chat = true;
         else if (e.k === 'scan' || e.k === 'lookup') {
           scan = true;
+          if (e.d) scanned.add(String(e.d));
           if (e.k === 'lookup' && typeof e.norg === 'string') norg ??= e.norg;
         }
       }
@@ -249,6 +253,8 @@ export async function buildOutreachModel({ db, site, now = Date.now() }: BuildIn
           candidates = [{ pid: pending.prospect.pid, label: pending.prospect.label(), confidence: pending.confidence, reasons: pending.reasons }];
         }
       }
+      const matchedProspect = resolution.status === 'matched' ? resolution.prospect : null;
+      const scannedOwn = matchedProspect !== null && [...scanned].some((d) => book.domainMatch(d).includes(matchedProspect));
       const isAccount = kind !== null && ACCOUNT_KINDS.has(kind);
       if (!status && !isAccount && check === null) return;
 
@@ -264,7 +270,7 @@ export async function buildOutreachModel({ db, site, now = Date.now() }: BuildIn
         unit, sid, t0, t1, day: new Date(t0).toISOString().slice(0, 10), org, asn, kind,
         place: [session?.city, session?.region, session?.country].filter(Boolean).join(', '),
         device: session?.device ?? null, pages, views, engaged, score, intent: intentOf(pages, converted, rules), conv, converted,
-        status, pid, confidence, reasons, sendKey: key, linkOpened, candidates, check, optout,
+        status, pid, confidence, reasons, sendKey: key, linkOpened, candidates, check, optout, scannedOwn,
         last: lastEvent ? describe(lastEvent) : '',
         timeline: status === 'matched' ? list.slice(0, TIMELINE_LIMIT).map((e) => [e._t, describe(e)] as [number, string]) : null,
       });

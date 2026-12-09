@@ -1,5 +1,6 @@
 import { Book, Prospect } from '../../outreach/index.js';
 import type { BookOptions } from '../../outreach/index.js';
+import { normalizeSegment } from '../../outreach/links.js';
 import {
   allowedDomain,
   domainOf,
@@ -13,7 +14,6 @@ import {
   placeKey,
   splitList,
 } from '../../outreach/manifest.js';
-import { normalizeSegment } from '../../outreach/links.js';
 import type { CsvRow } from '../../outreach/manifest.js';
 import type { Db } from '../db.js';
 import { makeCode } from '../links.js';
@@ -23,11 +23,94 @@ import { makeCode } from '../links.js';
  * --------------
  * A campaign groups sends. A send is one email to one person; the person's tracked link
  * is an ordinary Dossier link whose code is the outreach token (`?o=<code>` when the site's
- * `link_params` include `o`). Imports are idempotent: a row is keyed by (manifest, email, arm),
- * or by its token when it has no email, and re-importing a manifest only updates what changed.
+ * `link_params` include `o`).
+ *
+ * Every source (a CSV manifest, a CRM sync) writes through `upsertSends`. A send is keyed
+ * by (source, email, campaign, arm), or by its token when it has no email, so re-importing
+ * a manifest or re-running a sync only updates what changed. `source` is the manifest file
+ * name or `<crm>:<list>`.
+ *
+ * Ground truth columns: sent_at (a blank one means planned, not sent), bounced, replied,
+ * door1, door2, call_booked, opted_out, excluded, stage. They never mix with inferred numbers.
  */
 
-export type SendRow = {
+export type SendOutcomes = {
+  bounced: boolean;
+  replied: boolean;
+  /** Replied asking for the fix or checklist (AenTech "Door 1"). */
+  door1: boolean;
+  /** Replied asking for the free check (AenTech "Door 2"). */
+  door2: boolean;
+  call_booked: boolean;
+  opted_out: boolean;
+  /** Taken out of the campaign before sending: never counts as sent. */
+  excluded: boolean;
+};
+
+const OUTCOME_KEYS: Array<keyof SendOutcomes> = ['bounced', 'replied', 'door1', 'door2', 'call_booked', 'opted_out', 'excluded'];
+const noOutcomes = (): SendOutcomes => ({ bounced: false, replied: false, door1: false, door2: false, call_booked: false, opted_out: false, excluded: false });
+
+/**
+ * Pipeline stages (case and punctuation ignored) and the ground truth each one implies.
+ * A stage never implies a send time: a send counts as sent only with sent_at.
+ */
+export const STAGE_OUTCOMES: Record<string, Partial<SendOutcomes>> = {
+  drafted: {},
+  scheduled: {},
+  sent: {},
+  noreply: {},
+  replied: { replied: true },
+  door1: { replied: true, door1: true },
+  door2: { replied: true, door2: true },
+  callbooked: { replied: true, call_booked: true },
+  proposal: { replied: true },
+  won: { replied: true },
+  notinterested: { replied: true },
+  optout: { opted_out: true },
+  optedout: { opted_out: true },
+  unsubscribed: { opted_out: true },
+  bounced: { bounced: true },
+  excluded: { excluded: true },
+};
+
+const stageKey = (stage: string) => stage.toLowerCase().replace(/\(.*?\)/g, '').replace(/[^a-z0-9]/g, '');
+
+export function stageOutcomes(stage: string | null | undefined): Partial<SendOutcomes> {
+  return stage ? (STAGE_OUTCOMES[stageKey(stage)] ?? {}) : {};
+}
+
+/** One send from any source, before it is stored. */
+export type SendInput = {
+  /** Line number in the source file, for error messages. */
+  line?: number;
+  email: string;
+  token?: string | null;
+  name?: string;
+  title?: string;
+  org?: string;
+  county?: string;
+  segment?: string | null;
+  towns?: string[];
+  domains?: string[];
+  cc?: string[];
+  campaign: string;
+  arm?: string;
+  sender?: string;
+  order?: string;
+  planned?: Date | null;
+  sent?: Date | null;
+  stage?: string;
+  outcomes?: Partial<SendOutcomes>;
+  replyType?: string;
+  notes?: string;
+  hook?: string;
+  /** The record's id in the source system (a CRM list entry). */
+  externalId?: string | null;
+  /** Landing path for a new link. */
+  page?: string;
+};
+
+export type SendRow = SendOutcomes & {
   id: number;
   site_id: string;
   campaign: string | null;
@@ -47,27 +130,45 @@ export type SendRow = {
   sender: string;
   planned_at: string | null;
   sent_at: string | null;
-  bounced: boolean;
-  replied: boolean;
+  stage: string;
   reply_type: string;
-  call_booked: boolean;
   notes: string;
+  hook: string;
+  external_id: string | null;
+};
+
+export type ImportResult = {
+  rows: number;
+  created: number;
+  updated: number;
+  unchanged: number;
+  skipped: Array<{ row: number; reason: string }>;
+  /** Rows stored with a caveat, e.g. a "sent" stage without sent_at. */
+  warnings: Array<{ row: number; reason: string }>;
+  campaigns: string[];
+  links: Array<{ email: string; name: string; org: string; campaign: string; token: string; path: string }>;
 };
 
 const TOKEN_RE = /^[0-9a-z]{4,32}$/;
+const SENT_STAGES = new Set(['sent', 'noreply', 'replied', 'door1', 'door2', 'callbooked', 'proposal', 'won', 'notinterested', 'optout', 'optedout', 'bounced']);
+
+// ---- CSV ------------------------------------------------------------------------
 
 /** Columns read on top of the manifest aliases in `parseManifest`. */
 const EXTRA_ALIASES: Record<string, string> = {
-  campaign: 'campaign', campaignname: 'campaign', sequence: 'campaign',
+  campaign: 'campaign', campaignname: 'campaign', sequence: 'campaign', list: 'campaign',
   segment: 'segment', orgtype: 'segment', vertical: 'segment', sector: 'segment',
   token: 'token', code: 'token', linkcode: 'token', o: 'token',
   page: 'page', landingpage: 'page', path: 'page',
-  plannedat: 'planned_at', planned: 'planned_at',
+  plannedat: 'planned_at', planned: 'planned_at', scheduledsend: 'planned_at', scheduledat: 'planned_at', scheduled: 'planned_at',
   company: 'org_name', account: 'org_name', district: 'org_name', companyname: 'org_name',
   first: 'first_name', firstname: 'first_name', givenname: 'first_name',
   last: 'last_name', lastname: 'last_name', surname: 'last_name',
   sender: 'sender_mailbox', from: 'sender_mailbox', mailbox: 'sender_mailbox',
   workemail: 'contact_email', mail: 'contact_email',
+  stage: 'stage', status: 'stage',
+  door1: 'door1', door2: 'door2', optedout: 'opted_out', optout: 'opted_out', unsubscribed: 'opted_out', excluded: 'excluded',
+  hook: 'hook', leadnumber: 'send_order', lead: 'send_order', externalid: 'external_id', recordid: 'external_id',
 };
 
 function canonical(row: CsvRow): CsvRow {
@@ -92,61 +193,125 @@ export type ImportOptions = {
   assumeSent?: boolean;
 };
 
-export type ImportResult = {
-  rows: number;
-  created: number;
-  updated: number;
-  unchanged: number;
-  skipped: Array<{ row: number; reason: string }>;
-  campaigns: string[];
-  links: Array<{ email: string; name: string; org: string; campaign: string; token: string; path: string }>;
-};
-
-const iso = (d: Date | null) => (d ? d.toISOString() : null);
-const sameDay = (a: string | Date | null, b: string | Date | null) =>
-  (a ? new Date(a).getTime() : null) === (b ? new Date(b).getTime() : null);
-
-/** Import one manifest or prospect CSV into a site's campaigns and sends. */
-export async function importSends(db: Db, siteId: string, opts: ImportOptions): Promise<ImportResult> {
+/** Read a manifest or prospect CSV into send inputs. Rows that cannot be read are reported, not guessed. */
+export function parseSendsCsv(opts: ImportOptions): { stem: string; inputs: SendInput[]; skipped: ImportResult['skipped'] } {
   const manifest = parseManifest(opts.filename, opts.csv);
-  const result: ImportResult = { rows: 0, created: 0, updated: 0, unchanged: 0, skipped: [], campaigns: [], links: [] };
-  const campaignIds = new Map<string, number>();
-
+  const inputs: SendInput[] = [];
+  const skipped: ImportResult['skipped'] = [];
   for (const [i, raw] of manifest.rows.entries()) {
-    result.rows++;
-    const rowNo = i + 2; // header is line 1
+    const line = i + 2; // the header is line 1
     const row = canonical(raw);
-    const email = (row.contact_email ?? '').trim().toLowerCase();
-    const token = (row.token ?? '').trim().toLowerCase();
-    if (email && !email.includes('@')) {
-      result.skipped.push({ row: rowNo, reason: `not an email address: ${email}` });
-      continue;
-    }
-    if (!email && !token) {
-      result.skipped.push({ row: rowNo, reason: 'no email and no token' });
-      continue;
-    }
-    if (token && !TOKEN_RE.test(token)) {
-      result.skipped.push({ row: rowNo, reason: `token must be 4-32 lowercase letters and digits: ${token}` });
-      continue;
-    }
     const arm = (row.arm ?? '').trim();
-    const campaignName = (opts.campaign || row.campaign || arm || manifest.stem).trim().slice(0, 120);
-
     let planned: Date | null = null;
     let sent: Date | null = null;
     try {
       planned = row.planned_at ? parseWhen(row.planned_at) : manifest.date ? parseWhen('', manifest.date, row.send_window_et) : null;
       sent = row.sent_at ? parseWhen(row.sent_at) : null;
     } catch {
-      result.skipped.push({ row: rowNo, reason: 'invalid send window' });
+      skipped.push({ row: line, reason: 'invalid send window' });
       continue;
     }
     if (row.sent_at && !sent) {
-      result.skipped.push({ row: rowNo, reason: `invalid sent_at: ${row.sent_at}` });
+      skipped.push({ row: line, reason: `invalid sent_at: ${row.sent_at}` });
+      continue;
+    }
+    if (row.planned_at && !planned) {
+      skipped.push({ row: line, reason: `invalid planned time: ${row.planned_at}` });
       continue;
     }
     if (!sent && opts.assumeSent) sent = planned;
+    const { county, towns } = manifestLocation(row);
+    const outcomes: Partial<SendOutcomes> = {};
+    for (const k of OUTCOME_KEYS) if (row[k] !== undefined) outcomes[k] = isChecked(row[k]);
+    inputs.push({
+      line,
+      email: row.contact_email ?? '',
+      token: row.token ?? null,
+      name: row.contact_name,
+      title: row.contact_title,
+      org: row.org_name,
+      county,
+      segment: row.segment ? normalizeSegment(row.segment) : null,
+      towns,
+      domains: splitList(`${row.website ?? ''} ${row.domains ?? ''}`),
+      cc: splitList(row.cc_emails),
+      campaign: (opts.campaign || row.campaign || arm || manifest.stem).trim(),
+      arm,
+      sender: row.sender_mailbox,
+      order: row.send_order,
+      planned,
+      sent,
+      stage: row.stage,
+      outcomes,
+      replyType: row.reply_type,
+      notes: row.notes,
+      hook: row.hook,
+      externalId: row.external_id || null,
+      page: row.page,
+    });
+  }
+  return { stem: manifest.stem, inputs, skipped };
+}
+
+/** Import one manifest or prospect CSV. Outcome columns follow the file (a cleared cell clears). */
+export async function importSends(db: Db, siteId: string, opts: ImportOptions): Promise<ImportResult> {
+  const { stem, inputs, skipped } = parseSendsCsv(opts);
+  const result = await upsertSends(db, siteId, stem, inputs, { outcomes: 'replace', page: opts.page });
+  result.rows += skipped.length;
+  result.skipped.unshift(...skipped);
+  result.skipped.sort((a, b) => a.row - b.row);
+  return result;
+}
+
+// ---- storage --------------------------------------------------------------------
+
+export type UpsertOptions = {
+  /**
+   * `replace`: outcome columns take the source's values (manifests, which are edited by hand).
+   * `sticky`: outcomes only ever turn on (CRM stages move forward and drop earlier ones:
+   * a contact at "Call booked" was at "Door 2" before).
+   */
+  outcomes: 'replace' | 'sticky';
+  /** Landing path for new links when the input has none (default `/`). */
+  page?: string;
+};
+
+const iso = (d: Date | null | undefined) => (d ? d.toISOString() : null);
+const sameTime = (a: string | Date | null, b: string | Date | null) =>
+  (a ? new Date(a).getTime() : null) === (b ? new Date(b).getTime() : null);
+const clean = (s: string | undefined | null, max: number) => (s ?? '').trim().slice(0, max);
+
+/** Store sends from one source. Shared by CSV imports and CRM syncs. */
+export async function upsertSends(db: Db, siteId: string, source: string, inputs: readonly SendInput[], opts: UpsertOptions): Promise<ImportResult> {
+  const result: ImportResult = { rows: 0, created: 0, updated: 0, unchanged: 0, skipped: [], warnings: [], campaigns: [], links: [] };
+  const campaignIds = new Map<string, number>();
+  const manifest = clean(source, 200);
+
+  for (const [i, input] of inputs.entries()) {
+    result.rows++;
+    const line = input.line ?? i + 1;
+    const email = clean(input.email, 320).toLowerCase();
+    const token = clean(input.token, 64).toLowerCase();
+    if (email && !email.includes('@')) {
+      result.skipped.push({ row: line, reason: `not an email address: ${email}` });
+      continue;
+    }
+    if (!email && !token) {
+      result.skipped.push({ row: line, reason: 'no email and no token' });
+      continue;
+    }
+    if (token && !TOKEN_RE.test(token)) {
+      result.skipped.push({ row: line, reason: `token must be 4-32 lowercase letters and digits: ${token}` });
+      continue;
+    }
+    const arm = clean(input.arm, 120);
+    const campaignName = clean(input.campaign, 120) || arm || manifest;
+    const stage = clean(input.stage, 60);
+    const outcomes: SendOutcomes = { ...noOutcomes(), ...stageOutcomes(stage) };
+    for (const k of OUTCOME_KEYS) if (input.outcomes?.[k]) outcomes[k] = true;
+    if (!input.sent && SENT_STAGES.has(stageKey(stage))) {
+      result.warnings.push({ row: line, reason: `stage "${stage}" but no sent time: counted as planned, not sent` });
+    }
 
     let campaignId = campaignIds.get(campaignName);
     if (campaignId === undefined) {
@@ -156,44 +321,42 @@ export async function importSends(db: Db, siteId: string, opts: ImportOptions): 
            arm = COALESCE(campaigns.arm, EXCLUDED.arm), sender = COALESCE(campaigns.sender, EXCLUDED.sender),
            segment = COALESCE(campaigns.segment, EXCLUDED.segment), updated_at = NOW()
          RETURNING id`,
-        [siteId, campaignName, arm, row.sender_mailbox ?? '', row.segment ? normalizeSegment(row.segment) : ''],
+        [siteId, campaignName, arm, clean(input.sender, 320).toLowerCase(), input.segment ?? ''],
       );
       campaignId = Number(rows[0]!.id);
       campaignIds.set(campaignName, campaignId);
       result.campaigns.push(campaignName);
     }
 
-    const { county, towns } = manifestLocation(row);
     const fields = {
-      send_order: row.send_order ?? '',
-      name: (row.contact_name ?? '').slice(0, 200),
-      title: (row.contact_title ?? '').slice(0, 200),
-      org: (row.org_name ?? '').slice(0, 200),
-      county: county.replace(/\s*county$/i, '').slice(0, 100),
-      segment: row.segment ? normalizeSegment(row.segment) : null,
-      towns: towns.slice(0, 50),
-      domains: splitList(`${row.website ?? ''} ${row.domains ?? ''}`)
-        .map((d) => d.toLowerCase().replace(/^https?:\/\/|\/.*$|^www\./g, ''))
+      send_order: clean(input.order, 40),
+      name: clean(input.name, 200),
+      title: clean(input.title, 200),
+      org: clean(input.org, 200),
+      county: clean(input.county, 100).replace(/\s*county$/i, ''),
+      segment: input.segment ? clean(input.segment, 40) : null,
+      towns: (input.towns ?? []).map((t) => clean(t, 100)).filter(Boolean).slice(0, 50),
+      domains: (input.domains ?? [])
+        .map((d) => d.trim().toLowerCase().replace(/^https?:\/\/|\/.*$|^www\./g, ''))
         .filter(Boolean)
         .slice(0, 50),
-      cc: splitList(row.cc_emails).map((c) => c.toLowerCase()).filter((c) => c.includes('@')).slice(0, 20),
-      arm,
-      sender: (row.sender_mailbox ?? '').trim().toLowerCase(),
-      bounced: isChecked(row.bounced),
-      replied: isChecked(row.replied),
-      reply_type: row.reply_type ?? '',
-      call_booked: isChecked(row.call_booked),
-      notes: (row.notes ?? '').slice(0, 2000),
+      cc: (input.cc ?? []).map((c) => c.trim().toLowerCase()).filter((c) => c.includes('@')).slice(0, 20),
+      sender: clean(input.sender, 320).toLowerCase(),
+      reply_type: clean(input.replyType, 100),
+      notes: clean(input.notes, 2000),
+      hook: clean(input.hook, 500),
+      stage,
+      external_id: clean(input.externalId, 200) || null,
     };
-    const sendKey = email ? `${email}|${arm}` : `token:${token}`;
-    const { rows: existingRows } = await db.query<SendRow & { campaign_id: number | null }>(
+    const sendKey = email ? `${email}|${campaignName.toLowerCase()}|${arm.toLowerCase()}` : `token:${token}`;
+    const { rows: existingRows } = await db.query<SendRow & { campaign_id: string | number | null }>(
       `SELECT * FROM sends WHERE site_id = $1 AND manifest = $2 AND send_key = $3`,
-      [siteId, manifest.stem, sendKey],
+      [siteId, manifest, sendKey],
     );
     const existing = existingRows[0];
 
-    // The person's link: their own token, the link this send already has, the link they got for the
-    // same campaign in another manifest, or a new opaque code.
+    // The person's link: their own token, the link this send already has, the link they got for
+    // the same campaign from another source, or a new opaque code.
     let linkId = token || existing?.link_id || null;
     if (!linkId && email) {
       const { rows } = await db.query<{ link_id: string }>(
@@ -202,62 +365,73 @@ export async function importSends(db: Db, siteId: string, opts: ImportOptions): 
       );
       linkId = rows[0]?.link_id ?? null;
     }
-    const path = normalizePath(row.page || opts.page || '/');
+    const path = normalizePath(input.page || opts.page || '/');
     const label = [fields.name, fields.org].filter(Boolean).join(', ') || email || token;
     try {
       linkId = await ensureLink(db, siteId, linkId, label, path, campaignName);
     } catch (err) {
-      result.skipped.push({ row: rowNo, reason: err instanceof Error ? err.message : String(err) });
+      result.skipped.push({ row: line, reason: err instanceof Error ? err.message : String(err) });
       continue;
     }
 
+    const prev = existing ? Object.fromEntries(OUTCOME_KEYS.map((k) => [k, existing[k] === true])) as SendOutcomes : noOutcomes();
+    const finalOutcomes: SendOutcomes = opts.outcomes === 'sticky' ? Object.fromEntries(OUTCOME_KEYS.map((k) => [k, outcomes[k] || prev[k]])) as SendOutcomes : outcomes;
+    // Empty values keep what is stored.
+    const merged = {
+      name: fields.name || existing?.name || '', title: fields.title || existing?.title || '', org: fields.org || existing?.org || '',
+      county: fields.county || existing?.county || '', segment: fields.segment ?? existing?.segment ?? null,
+      towns: fields.towns.length ? fields.towns : (existing?.towns ?? []), domains: fields.domains.length ? fields.domains : (existing?.domains ?? []),
+      cc: fields.cc.length ? fields.cc : (existing?.cc ?? []), sender: fields.sender || existing?.sender || '',
+      send_order: fields.send_order || existing?.send_order || '', notes: fields.notes || existing?.notes || '',
+      reply_type: fields.reply_type || existing?.reply_type || '', hook: fields.hook || existing?.hook || '',
+      stage: fields.stage || existing?.stage || '', external_id: fields.external_id ?? existing?.external_id ?? null,
+      planned_at: input.planned ? iso(input.planned) : (existing?.planned_at ?? null),
+      sent_at: input.sent ? iso(input.sent) : (existing?.sent_at ?? null),
+    };
     const params = [
-      siteId, campaignId, linkId, manifest.stem, sendKey, fields.send_order, email, fields.name, fields.title, fields.org,
-      fields.county, fields.segment, fields.towns, fields.domains, fields.cc, fields.arm, fields.sender, iso(planned), iso(sent),
-      fields.bounced, fields.replied, fields.reply_type, fields.call_booked, fields.notes,
+      siteId, campaignId, linkId, manifest, sendKey, merged.send_order, email, merged.name, merged.title, merged.org, merged.county,
+      merged.segment, merged.towns, merged.domains, merged.cc, arm, merged.sender, merged.planned_at, merged.sent_at,
+      finalOutcomes.bounced, finalOutcomes.replied, merged.reply_type, finalOutcomes.call_booked, merged.notes, finalOutcomes.door1,
+      finalOutcomes.door2, finalOutcomes.opted_out, finalOutcomes.excluded, merged.stage, merged.hook, merged.external_id,
     ];
     if (!existing) {
       await db.query(
         `INSERT INTO sends (site_id, campaign_id, link_id, manifest, send_key, send_order, email, name, title, org, county, segment,
-                            towns, domains, cc, arm, sender, planned_at, sent_at, bounced, replied, reply_type, call_booked, notes)
+                            towns, domains, cc, arm, sender, planned_at, sent_at, bounced, replied, reply_type, call_booked, notes,
+                            door1, door2, opted_out, excluded, stage, hook, external_id)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::text[], $14::text[], $15::text[], $16, $17,
-                 $18::timestamptz, $19::timestamptz, $20, $21, $22, $23, $24)`,
+                 $18::timestamptz, $19::timestamptz, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31)`,
         params,
       );
       result.created++;
     } else {
-      // Empty cells keep what is stored; outcome columns always follow the file.
-      const merged = {
-        name: fields.name || existing.name, title: fields.title || existing.title, org: fields.org || existing.org,
-        county: fields.county || existing.county, segment: fields.segment ?? existing.segment,
-        towns: fields.towns.length ? fields.towns : existing.towns, domains: fields.domains.length ? fields.domains : existing.domains,
-        cc: fields.cc.length ? fields.cc : existing.cc, sender: fields.sender || existing.sender,
-        send_order: fields.send_order || existing.send_order, notes: fields.notes || existing.notes,
-        reply_type: fields.reply_type || existing.reply_type,
-        planned_at: planned ? iso(planned) : existing.planned_at, sent_at: sent ? iso(sent) : existing.sent_at,
-      };
       const changed =
         Number(existing.campaign_id) !== campaignId || existing.link_id !== linkId ||
-        (['name', 'title', 'org', 'county', 'segment', 'sender', 'send_order', 'notes', 'reply_type'] as const).some(
+        (['name', 'title', 'org', 'county', 'segment', 'sender', 'send_order', 'notes', 'reply_type', 'hook', 'stage', 'external_id'] as const).some(
           (k) => (merged[k] ?? null) !== (existing[k] ?? null),
         ) ||
         (['towns', 'domains', 'cc'] as const).some((k) => merged[k].join('\n') !== (existing[k] ?? []).join('\n')) ||
-        !sameDay(merged.planned_at, existing.planned_at) || !sameDay(merged.sent_at, existing.sent_at) ||
-        fields.bounced !== existing.bounced || fields.replied !== existing.replied || fields.call_booked !== existing.call_booked;
+        !sameTime(merged.planned_at, existing.planned_at) || !sameTime(merged.sent_at, existing.sent_at) ||
+        OUTCOME_KEYS.some((k) => finalOutcomes[k] !== prev[k]);
       if (changed) {
+        const update = [
+          existing.id, campaignId, linkId, merged.send_order, merged.name, merged.title, merged.org, merged.county, merged.segment,
+          merged.towns, merged.domains, merged.cc, merged.sender, merged.planned_at, merged.sent_at, finalOutcomes.bounced,
+          finalOutcomes.replied, merged.reply_type, finalOutcomes.call_booked, merged.notes, finalOutcomes.door1, finalOutcomes.door2,
+          finalOutcomes.opted_out, finalOutcomes.excluded, merged.stage, merged.hook, merged.external_id,
+        ];
         await db.query(
-          `UPDATE sends SET campaign_id = $2, link_id = $3, name = $4, title = $5, org = $6, county = $7, segment = $8,
-             towns = $9::text[], domains = $10::text[], cc = $11::text[], sender = $12, send_order = $13, notes = $14, reply_type = $15,
-             planned_at = $16::timestamptz, sent_at = $17::timestamptz, bounced = $18, replied = $19, call_booked = $20, updated_at = NOW()
+          `UPDATE sends SET campaign_id = $2, link_id = $3, send_order = $4, name = $5, title = $6, org = $7, county = $8, segment = $9,
+             towns = $10::text[], domains = $11::text[], cc = $12::text[], sender = $13, planned_at = $14::timestamptz,
+             sent_at = $15::timestamptz, bounced = $16, replied = $17, reply_type = $18, call_booked = $19, notes = $20, door1 = $21,
+             door2 = $22, opted_out = $23, excluded = $24, stage = $25, hook = $26, external_id = $27, updated_at = NOW()
            WHERE id = $1`,
-          [existing.id, campaignId, linkId, merged.name, merged.title, merged.org, merged.county, merged.segment, merged.towns,
-            merged.domains, merged.cc, merged.sender, merged.send_order, merged.notes, merged.reply_type, merged.planned_at,
-            merged.sent_at, fields.bounced, fields.replied, fields.call_booked],
+          update,
         );
         result.updated++;
       } else result.unchanged++;
     }
-    result.links.push({ email, name: fields.name, org: fields.org, campaign: campaignName, token: linkId, path });
+    result.links.push({ email, name: merged.name, org: merged.org, campaign: campaignName, token: linkId, path });
   }
   return result;
 }
@@ -285,10 +459,13 @@ async function ensureLink(db: Db, siteId: string, id: string | null, label: stri
       id = makeCode();
     }
   }
-  await db.query(
-    `INSERT INTO links (id, slug, label, path, note, site_id) VALUES ($1, $1, $2, $3, $4, $5)`,
-    [id, label.slice(0, 80), path, `Outreach: ${campaign}`.slice(0, 500), siteId],
-  );
+  await db.query(`INSERT INTO links (id, slug, label, path, note, site_id) VALUES ($1, $1, $2, $3, $4, $5)`, [
+    id,
+    label.slice(0, 80),
+    path,
+    `Outreach: ${campaign}`.slice(0, 500),
+    siteId,
+  ]);
   // Visits that already used the code before it was imported.
   await db.query(`UPDATE sessions SET link_id = $1 WHERE site_id = $2 AND link_id IS NULL AND lower(ref_tag) = $1`, [id, siteId]);
   return id;
@@ -298,7 +475,7 @@ export async function listSends(db: Db, siteId: string, opts: { campaign?: strin
   const { rows } = await db.query<SendRow & { id: string | number }>(
     `SELECT s.id, s.site_id, c.name AS campaign, s.link_id, s.manifest, s.send_order, s.email, s.name, s.title, s.org, s.county,
             s.segment, s.towns, s.domains, s.cc, s.arm, s.sender, s.planned_at, s.sent_at, s.bounced, s.replied, s.reply_type,
-            s.call_booked, s.notes
+            s.call_booked, s.notes, s.door1, s.door2, s.opted_out, s.excluded, s.stage, s.hook, s.external_id
        FROM sends s LEFT JOIN campaigns c ON c.id = s.campaign_id
       WHERE s.site_id = $1 AND ($2::text IS NULL OR c.name = $2)
       ORDER BY s.manifest, s.send_order, s.id`,
@@ -315,9 +492,9 @@ export async function listSends(db: Db, siteId: string, opts: { campaign?: strin
   }));
 }
 
-export type SendPatch = { sent_at?: string | null; bounced?: boolean; replied?: boolean; call_booked?: boolean; reply_type?: string };
+export type SendPatch = Partial<SendOutcomes> & { sent_at?: string | null; reply_type?: string; stage?: string };
 
-/** Record what happened to one send (sent, bounced, replied, call booked). */
+/** Record what happened to one send. Only the given fields change. */
 export async function updateSend(db: Db, siteId: string, id: number, patch: SendPatch): Promise<boolean> {
   let sent: string | null | undefined;
   if (patch.sent_at === null) sent = null;
@@ -331,10 +508,13 @@ export async function updateSend(db: Db, siteId: string, id: number, patch: Send
     `UPDATE sends SET
        sent_at = CASE WHEN $3::boolean THEN $4::timestamptz ELSE sent_at END,
        bounced = COALESCE($5::boolean, bounced), replied = COALESCE($6::boolean, replied),
-       call_booked = COALESCE($7::boolean, call_booked), reply_type = COALESCE($8, reply_type), updated_at = NOW()
+       call_booked = COALESCE($7::boolean, call_booked), reply_type = COALESCE($8, reply_type),
+       door1 = COALESCE($9::boolean, door1), door2 = COALESCE($10::boolean, door2), opted_out = COALESCE($11::boolean, opted_out),
+       excluded = COALESCE($12::boolean, excluded), stage = COALESCE($13, stage), updated_at = NOW()
      WHERE id = $1 AND site_id = $2 RETURNING id`,
     [id, siteId, sent !== undefined, sent ?? null, bool(patch.bounced), bool(patch.replied), bool(patch.call_booked),
-      typeof patch.reply_type === 'string' ? patch.reply_type.slice(0, 100) : null],
+      typeof patch.reply_type === 'string' ? patch.reply_type.slice(0, 100) : null, bool(patch.door1), bool(patch.door2),
+      bool(patch.opted_out), bool(patch.excluded), typeof patch.stage === 'string' ? patch.stage.slice(0, 60) : null],
   );
   return rows.length > 0;
 }
@@ -342,7 +522,7 @@ export async function updateSend(db: Db, siteId: string, id: number, patch: Send
 /**
  * Build the matcher's prospect book from stored sends, with the same merge rules as the
  * reference loader: one prospect per email, later rows fill fields, each row is one send,
- * and each send's link code is one of the prospect's tokens.
+ * and each send's link code is one of the prospect's tokens. Excluded sends are left out.
  */
 export function bookFromSends(sends: readonly SendRow[], options: BookOptions & { ownDomains?: Iterable<string> } = {}): Book {
   const own = new Set([...(options.ownDomains ?? [])].map((d) => d.toLowerCase()));
@@ -351,6 +531,7 @@ export function bookFromSends(sends: readonly SendRow[], options: BookOptions & 
   const byToken = new Map<string, Prospect>();
   const order: Prospect[] = [];
   for (const r of sends) {
+    if (r.excluded) continue;
     const email = r.email.toLowerCase();
     let p = (email && byEmail.get(email)) || (r.link_id ? byToken.get(r.link_id) : undefined);
     if (!p) {

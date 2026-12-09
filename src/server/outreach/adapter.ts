@@ -140,7 +140,8 @@ export async function loadOutreachEvents(
   const base = (r: EventRow, s: SessionInfo | undefined): DossierEvent => {
     const t = ms(r.ts);
     return {
-      _t: t, ts: iso(t), s: s?.sid ?? null, n: s ? s.net : r.net_hash, org: s?.org ?? null, asn: s?.asn ?? null,
+      // The request's own network hash when the collector stored one, else the session's.
+      _t: t, ts: iso(t), s: s?.sid ?? null, n: r.net_hash ?? s?.net ?? null, org: s?.org ?? null, asn: s?.asn ?? null,
       city: s?.city ?? null, rg: s?.region ?? null, c: s?.country ?? null, bot: false,
     };
   };
