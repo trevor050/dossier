@@ -16,7 +16,7 @@ import {
   post,
   useApi,
 } from './lib.js';
-import { Dots, PersonRow } from './rows.js';
+import { Dots, Goals, PersonRow } from './rows.js';
 
 type PersonData = {
   person: PersonSummary;
@@ -269,6 +269,17 @@ export function PersonView({ id, embedded = false }: { id: string; embedded?: bo
             {dateTime(p.first_seen)} · last seen {ago(p.last_seen)} <Dots days={p.visit_days} />
           </p>
         )}
+        {p.goals.length > 0 && (
+          <p class="facts">
+            <Goals goals={p.goals} />
+          </p>
+        )}
+        {p.cookieless && (
+          <p class="muted small">
+            Cookieless visitor: no ids were stored in the browser, so visits are grouped per day by a salted hash of the network and
+            browser. The same person on another day appears as someone new.
+          </p>
+        )}
         {p.is_bot && <p class="flag">Flagged as a bot: {p.bot_reasons ?? 'manual'}</p>}
         <div class="actions">
           {p.is_bot ? (
@@ -405,6 +416,9 @@ function VisitRow({ s, linkLabel, viaLink }: { s: Session; linkLabel: string | n
               .join(' · ')}
           </span>
         </span>
+        {s.goals.map((g) => (
+          <span class="tag goal-tag">{g.label}</span>
+        ))}
         {s.has_replay && <span class="tag">Replay</span>}
       </a>
     </li>
@@ -423,10 +437,19 @@ type SessionData = {
   session: Session;
   events: Array<TimelineEvent>;
   replay: { chunks: number; bytes: number };
+  goals: Array<{ name: string; label: string }>;
 };
 
-function describe(e: SessionData['events'][number]): string {
+function describe(e: SessionData['events'][number], goals: SessionData['goals'] = []): string {
   const d = e.data ?? {};
+  const goal = goals.find((g) => g.name === e.type);
+  if (goal) {
+    const keys = Object.entries(d)
+      .slice(0, 3)
+      .map(([k, v]) => `${k}: ${typeof v === 'object' ? JSON.stringify(v) : String(v)}`)
+      .join(', ');
+    return `${goal.label}${keys ? ` (${keys})` : ''}`;
+  }
   const s = (k: string) => (typeof d[k] === 'string' || typeof d[k] === 'number' ? String(d[k]) : '');
   switch (e.type) {
     case 'visit':
@@ -507,7 +530,7 @@ export function SessionView({ sid }: { sid: string }) {
                   <button class="t" onClick={() => setSeek(offset)} disabled={!data.replay.chunks} title={clock(e.ts)}>
                     {duration(offset / 1000)}
                   </button>
-                  <span class={`ev ${e.type}`}>{describe(e)}</span>
+                  <span class={`ev ${e.type}${data.goals?.some((g) => g.name === e.type) ? ' goal' : ''}`}>{describe(e, data.goals)}</span>
                 </li>
               );
             })}

@@ -13,6 +13,15 @@ import {
   summarizePerson,
 } from './people.js';
 
+/** Notification URLs can contain secrets (topics, webhook tokens): only the host is shown. */
+function safeHost(url: string): string {
+  try {
+    return new URL(url).host;
+  } catch {
+    return 'invalid URL';
+  }
+}
+
 const iso = (v: unknown): string | null => (v == null ? null : v instanceof Date ? v.toISOString() : String(v));
 
 /** Home screen: every named link (opened or not), then everyone who arrived without one. */
@@ -20,7 +29,7 @@ export async function overview(db: Db, config: DossierConfig, opts: { days: numb
   const links = await loadLinks(db);
   const labels = new Map(links.map((l) => [l.id, l.label]));
   // Links need full history so "opened 4 months ago" still shows.
-  const sessions = await loadSessions(db, { days: Math.max(opts.days, 3650), includeBots: opts.includeBots });
+  const sessions = await loadSessions(db, { days: Math.max(opts.days, 3650), includeBots: opts.includeBots, goals: config.goals });
   const index = await buildPeople(db, sessions, config.linkThreshold, labels);
   const since = Date.now() - opts.days * 86_400_000;
   const others = index.people.filter((p) => !p.link_ids.length && Date.parse(p.last_seen) >= since);
@@ -39,7 +48,7 @@ export async function overview(db: Db, config: DossierConfig, opts: { days: numb
 export async function person(db: Db, config: DossierConfig, id: string, days: number) {
   const links = await loadLinks(db);
   const labels = new Map(links.map((l) => [l.id, l.label]));
-  const sessions = await loadSessions(db, { days, includeBots: true });
+  const sessions = await loadSessions(db, { days, includeBots: true, goals: config.goals });
   const index = await buildPeople(db, sessions, config.linkThreshold, labels);
   const pid = index.personOfVid.get(id) ?? id;
   const list = index.sessionsByPerson.get(pid);
@@ -90,11 +99,11 @@ export async function person(db: Db, config: DossierConfig, id: string, days: nu
   };
 }
 
-export async function session(db: Db, sid: string) {
+export async function session(db: Db, config: DossierConfig, sid: string) {
   const sessions = await db.query<{ vid: string }>(`SELECT vid FROM sessions WHERE sid = $1`, [sid]);
   const vid = sessions.rows[0]?.vid;
   if (!vid) return null;
-  const all = await loadSessions(db, { days: 3650, includeBots: true, vids: [vid] });
+  const all = await loadSessions(db, { days: 3650, includeBots: true, vids: [vid], goals: config.goals });
   const s = all.find((x) => x.sid === sid);
   if (!s) return null;
   const { rows: events } = await db.query<Record<string, unknown>>(
@@ -111,6 +120,7 @@ export async function session(db: Db, sid: string) {
       events.map((e) => ({ sid, ts: iso(e.ts) ?? '', type: String(e.type), data: (e.data ?? null) as Record<string, unknown> | null })),
     ).map(({ sid: _sid, also, ...e }) => (also ? { ...e, also: also.map(({ sid: _s, ...a }) => a) } : e)),
     replay: { chunks: Number(replay[0]?.chunks ?? 0), bytes: Number(replay[0]?.bytes ?? 0) },
+    goals: config.goals,
   };
 }
 
@@ -234,5 +244,10 @@ export async function settings(db: Db, config: DossierConfig) {
     },
     bot_threshold: config.botThreshold,
     link_threshold: config.linkThreshold,
+    ip_storage: config.ipStorage,
+    goals: config.goals,
+    notifications: config.notifyUrls.length
+      ? { targets: config.notifyUrls.map((u) => safeHost(u)), return_hours: config.notifyReturnHours }
+      : null,
   };
 }

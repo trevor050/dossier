@@ -231,6 +231,9 @@ type SettingsData = {
   enrichment: { ipinfo: string | null; ipwhois: boolean; ptr: boolean };
   bot_threshold: number;
   link_threshold: number;
+  ip_storage: 'full' | 'truncated' | 'none';
+  goals: Array<{ name: string; label: string }>;
+  notifications: { targets: string[]; return_hours: number } | null;
 };
 
 export function SettingsView({ demo }: { demo: boolean }) {
@@ -305,6 +308,22 @@ export function SettingsView({ demo }: { demo: boolean }) {
         <p class="muted small">
           Enrichment sends visitor IP addresses to the provider. Everything works without it; you just get less location detail off Vercel.
         </p>
+        <h2>Privacy and alerts</h2>
+        <ul class="plain">
+          <li>
+            IP addresses stored: {data.ip_storage === 'full' ? 'in full' : data.ip_storage === 'truncated' ? 'truncated (/24, /48)' : 'not at all'}{' '}
+            <span class="muted">(DOSSIER_IP_STORAGE; cookieless visits are always truncated at most)</span>
+          </li>
+          <li>
+            Notifications:{' '}
+            {data.notifications
+              ? `on, to ${data.notifications.targets.join(', ')}${data.notifications.return_hours ? `; returns after ${data.notifications.return_hours} h quiet` : '; first opens only'}`
+              : 'off (set DOSSIER_NOTIFY_URL)'}
+          </li>
+          <li>
+            Goals: {data.goals.length ? data.goals.map((g) => (g.label === g.name ? g.name : `${g.label} (${g.name})`)).join(', ') : 'none (set DOSSIER_GOALS)'}
+          </li>
+        </ul>
         <h2>Install snippet</h2>
         <pre>{`<script defer src="${origin}/api/collect"></script>`}</pre>
         <p class="muted small">
