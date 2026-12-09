@@ -13,6 +13,7 @@ import { getSettings, pruneExpired } from '../server/retention.js';
 import { startServer, type RunningServer } from '../server/serve.js';
 import { linksCommand, siteCommand } from './admin-commands.js';
 import { inboxCommand } from './inbox-command.js';
+import { importCommand } from './import-command.js';
 import { sampleSite } from '../demo/sample-site.js';
 import { DEMO_GOALS, seedDemo } from '../demo/seed.js';
 import { seedAnalyticsDemo } from '../demo/analytics-seed.js';
@@ -34,6 +35,7 @@ Commands
   links              Manage named links: add | list | rm     (dossier links --help)
   inbox              Form submissions and chats: list | show | rm (dossier inbox --help)
   outreach           Outreach sends: import | list           (dossier outreach --help)
+  import aentech     Import AenTech's visits.jsonl / inbox.jsonl history (dossier import --help)
   prune              Delete data older than your retention settings
   notify-test        Send a sample "link opened" notification to DOSSIER_NOTIFY_URL
   token              Print a random admin token
@@ -225,6 +227,9 @@ Next:
       return;
     case 'inbox':
       await inboxCommand(process.argv.slice(3));
+      return;
+    case 'import':
+      await importCommand(process.argv.slice(3));
       return;
     case 'outreach':
       await outreachCommand(process.argv.slice(3));
