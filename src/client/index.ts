@@ -1,6 +1,7 @@
 import type { CollectBody, WireEvent, WireSummary } from '../protocol.js';
 import { VERSION } from '../version.js';
 import { ActivityClock, DwellCounter } from './clock.js';
+import { createHeadingTracker, type HeadingTracker } from './headings.js';
 import { applyOptParam, isOptedOut, OPT_PARAM, optOut, privacySignal } from './privacy.js';
 
 export { optIn, optOut, isOptedOut } from './privacy.js';
@@ -29,8 +30,12 @@ export type DossierOptions = {
   linkParam?: string | string[];
   /** Remove the link tag (and `?dossier=`) from the address bar after reading it. Default true. */
   stripParams?: boolean;
-  /** Elements whose on-screen time is measured. Default `[data-section], section[id]`. `false` disables. */
-  sections?: string | false;
+  /**
+   * Elements whose on-screen time is measured. Default `[data-section], section[id]`.
+   * `'headings'` splits the page at its h1/h2/h3 headings instead, which is also what
+   * happens automatically when the selector matches nothing. `false` disables both.
+   */
+  sections?: 'headings' | (string & {}) | false;
   /** Session replay. Off unless a sample rate is given. */
   replay?: number | ReplayOptions | false;
   /** FingerprintJS (open source) visitor id, used to link visits across cleared storage. Default false. */
@@ -290,7 +295,10 @@ function start(options: DossierOptions): Dossier {
       seq: ++summarySeq,
       started_at: pageviewStartedAt,
       ...clock.snapshot(now()),
-      sections: dwell.list(),
+      sections: dwell.list().map((d) => {
+        const label = sectionLabels.get(d.key);
+        return label ? { ...d, label } : d;
+      }),
       pages: [...pages].slice(0, 50),
       ...(maxScroll > 0 ? { max_scroll_pct: Math.round(maxScroll) } : {}),
     };
@@ -348,10 +356,24 @@ function start(options: DossierOptions): Dossier {
   }
 
   // ---- sections -----------------------------------------------------------
+  // Explicit sections (the selector) win when the page has any; otherwise the page is
+  // split at its headings. The heading tracker is only created when it is needed.
+  const headingsOnly = sectionSelector === 'headings';
+  const explicitSelector = headingsOnly ? null : sectionSelector;
+  let explicitCount = 0;
+  let headings: HeadingTracker | null = null;
+  const sectionLabels = new Map<string, string>();
   const visible = new Map<Element, IntersectionObserverEntry>();
   const seenSections = new Set<string>();
   const sectionKey = (el: Element) => (el.getAttribute('data-section') || el.id || '').slice(0, 80) || null;
   function domFocus(): string | null {
+    if (sectionSelector && (headingsOnly || explicitCount === 0)) {
+      headings ??= createHeadingTracker();
+      const h = headings.current();
+      if (!h) return null;
+      if (h.label !== h.key) sectionLabels.set(h.key, h.label);
+      return h.key;
+    }
     // The visible section covering the most of the viewport's middle band.
     let best: { key: string; score: number } | null = null;
     const mid = innerHeight / 2;
@@ -365,24 +387,45 @@ function start(options: DossierOptions): Dossier {
     }
     return best?.key ?? null;
   }
-  if (sectionSelector && typeof IntersectionObserver === 'function') {
-    const io = new IntersectionObserver(
-      (entries) => {
-        for (const e of entries) {
-          if (e.isIntersecting) visible.set(e.target, e);
-          else visible.delete(e.target);
-        }
-      },
-      { threshold: [0, 0.25, 0.5] },
-    );
-    const observe = () => document.querySelectorAll(sectionSelector).forEach((el) => io.observe(el));
+  if (sectionSelector) {
+    const io =
+      explicitSelector && typeof IntersectionObserver === 'function'
+        ? new IntersectionObserver(
+            (entries) => {
+              for (const e of entries) {
+                if (e.isIntersecting) visible.set(e.target, e);
+                else visible.delete(e.target);
+              }
+            },
+            { threshold: [0, 0.25, 0.5] },
+          )
+        : null;
+    const observe = () => {
+      if (!explicitSelector) return;
+      const els = safe(() => document.querySelectorAll(explicitSelector), null);
+      explicitCount = els?.length ?? 0;
+      if (io) els?.forEach((el) => io.observe(el));
+    };
     observe();
-    if (document.readyState === 'loading') on(document, 'DOMContentLoaded', observe);
-    const mo = new MutationObserver(() => observe());
-    safe(() => mo.observe(document.body, { childList: true, subtree: true }), undefined);
+    // Headings added or moved later (client rendering, lazy content) are measured again, at most every 250 ms.
+    let remeasure: ReturnType<typeof setTimeout> | null = null;
+    const changed = () => {
+      observe();
+      if (headings && !remeasure) {
+        remeasure = setTimeout(() => {
+          remeasure = null;
+          headings?.invalidate();
+        }, 250);
+      }
+    };
+    if (document.readyState === 'loading') on(document, 'DOMContentLoaded', changed);
+    const mo = new MutationObserver(changed);
+    safe(() => mo.observe(document.body, { childList: true, subtree: true, characterData: true }), undefined);
     cleanups.push(() => {
-      io.disconnect();
+      io?.disconnect();
       mo.disconnect();
+      if (remeasure) clearTimeout(remeasure);
+      headings?.stop();
     });
   }
 
@@ -392,7 +435,8 @@ function start(options: DossierOptions): Dossier {
     dwell.credit(clock.activeMsAt(t), domFocus());
     if (focus && !seenSections.has(focus) && !clock.isIdle(t)) {
       seenSections.add(focus);
-      track('section_view', { section: focus });
+      const label = sectionLabels.get(focus);
+      track('section_view', label ? { section: focus, label } : { section: focus });
     }
   }
   const ticker = setInterval(tick, 1000);

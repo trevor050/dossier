@@ -114,8 +114,8 @@ const str = (v: unknown): string | null => (typeof v === 'string' && v ? v : nul
 function dwell(v: unknown): Dwell[] {
   if (!Array.isArray(v)) return [];
   return v
-    .filter((d): d is { key: string; seconds: number } => !!d && typeof d.key === 'string')
-    .map((d) => ({ key: d.key, seconds: num(d.seconds) }));
+    .filter((d): d is { key: string; seconds: number; label?: unknown } => !!d && typeof d.key === 'string')
+    .map((d): Dwell => (typeof d.label === 'string' && d.label ? { key: d.key, seconds: num(d.seconds), label: d.label } : { key: d.key, seconds: num(d.seconds) }));
 }
 
 function place(geo: unknown): Place | null {
