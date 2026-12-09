@@ -10,8 +10,8 @@ type MapData = {
 // Same projection the build step used for WORLD_PATH (equirectangular, 1000x500).
 const project = (lat: number, lon: number) => ({ x: ((lon + 180) / 360) * 1000, y: ((90 - lat) / 180) * 500 });
 
-export function MapView({ bots }: { bots: boolean }) {
-  const { data, error } = useApi<MapData>('map', { bots, days: 365 });
+export function MapView({ bots, staff }: { bots: boolean; staff: boolean }) {
+  const { data, error } = useApi<MapData>('map', { bots, staff, days: 365 });
   const [hover, setHover] = useState<string | null>(null);
   if (error) return <p class="error">{error.message}</p>;
   if (!data) return <p class="muted">Loading…</p>;
@@ -94,8 +94,8 @@ type ContentData = {
   referrers: Array<{ host: string; visits: number }>;
 };
 
-export function ContentView({ days }: { days: number }) {
-  const { data, error } = useApi<ContentData>('content', { days });
+export function ContentView({ days, staff }: { days: number; staff: boolean }) {
+  const { data, error } = useApi<ContentData>('content', { days, staff });
   if (error) return <p class="error">{error.message}</p>;
   if (!data) return <p class="muted">Loading…</p>;
   return (
@@ -234,6 +234,7 @@ type SettingsData = {
   ip_storage: 'full' | 'truncated' | 'none';
   goals: Array<{ name: string; label: string }>;
   notifications: { targets: string[]; return_hours: number } | null;
+  retention_scope?: 'instance';
 };
 
 export function SettingsView({ demo }: { demo: boolean }) {
@@ -266,6 +267,7 @@ export function SettingsView({ demo }: { demo: boolean }) {
     <div class="columns">
       <section class="block">
         <h2>Retention</h2>
+        <p class="muted small">Applies to every site in this Dossier instance, as does cleanup.</p>
         <form class="settings" onSubmit={save}>
           <label>
             Keep human visits for

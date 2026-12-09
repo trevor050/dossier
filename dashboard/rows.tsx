@@ -56,6 +56,7 @@ export function LinkRow({ link }: { link: LinkSummary }) {
         <span class="who">
           <strong>
             <span class="name">{link.label}</span>
+            {link.test && <span class="tag">Test</span>}
             <Goals goals={link.goals} />
           </strong>
           <span class="sub">

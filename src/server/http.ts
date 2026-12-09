@@ -1,3 +1,5 @@
+import { log } from './log.js';
+
 /** Context the hosting adapter can pass alongside the Web `Request`. */
 export type RequestContext = {
   /** Client IP as determined by the host (the Node adapter sets this; Vercel uses headers). */
@@ -116,5 +118,5 @@ export function logError(key: string, err: unknown): void {
   if (lastLogged.size > 200) lastLogged = new Map();
   lastLogged.set(key, now);
   const message = err instanceof Error ? err.message : String(err);
-  console.error(`[dossier] ${key}: ${message}`);
+  log('error', message, { scope: key });
 }

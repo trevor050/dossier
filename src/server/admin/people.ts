@@ -4,6 +4,7 @@ import type { Db } from '../db.js';
 import { clusterVisitors, loadEdges, resolveLinks, type Link } from '../identity.js';
 import { makeDisplayName } from '../names.js';
 import { mergeDwell, rollupPageViews, type PageViewRow } from '../rollup.js';
+import { sessionScope } from '../scope.js';
 
 export { mergeDwell };
 
@@ -36,6 +37,8 @@ export type SessionView = {
   cookieless: boolean;
   /** Goal events reached in this visit. */
   goals: GoalHit[];
+  /** From a team network (staff); left out of views unless asked for. */
+  staff: boolean;
 };
 
 /** A configured goal event and how often it happened. */
@@ -68,6 +71,7 @@ export type PersonSummary = {
   referrer_host: string | null;
   cookieless: boolean;
   goals: GoalHit[];
+  staff: boolean;
 };
 
 export type LinkSummary = {
@@ -90,6 +94,7 @@ export type LinkSummary = {
   location: Place | null;
   device: Device | null;
   goals: GoalHit[];
+  test: boolean;
 };
 
 type SessionRecord = SessionView & {
@@ -144,24 +149,37 @@ export function dayKey(ts: string): string {
   return ts.slice(0, 10);
 }
 
-/** Load sessions in the window, oldest first. */
-export async function loadSessions(
-  db: Db,
-  opts: { days: number; includeBots: boolean; vids?: string[]; limit?: number; goals?: Goal[] },
-): Promise<SessionRecord[]> {
+export type LoadSessionsOptions = {
+  siteId?: string;
+  days: number;
+  includeBots: boolean;
+  includeStaff?: boolean;
+  /** Count goal events flagged staff (team networks, `staff: true` server events). Default: `includeStaff`. */
+  includeStaffEvents?: boolean;
+  vids?: string[];
+  limit?: number;
+  goals?: Goal[];
+};
+
+/** Load one site's sessions in the window, oldest first. */
+export async function loadSessions(db: Db, opts: LoadSessionsOptions): Promise<SessionRecord[]> {
+  const scope = sessionScope(
+    { siteId: opts.siteId ?? 'default', days: opts.days, includeBots: opts.includeBots, includeStaff: opts.includeStaff ?? false },
+    's',
+    2,
+  );
   const { rows } = await db.query<Record<string, unknown>>(
     `SELECT s.sid, s.vid, s.started_at, s.ended_at, s.active_seconds, s.session_seconds, s.interactions, s.page, s.pages,
             s.sections, s.overlays, s.max_scroll_pct, s.referrer, s.ref_tag, s.link_id, s.geo, s.ipinfo, s.ptr, s.ip,
             s.device, s.user_agent, s.is_mobile, COALESCE(s.is_bot, false) AS is_bot, COALESCE(s.bot_score, 0) AS bot_score,
             s.bot_reasons, COALESCE(s.cookieless, false) AS cookieless, (s.replay_bytes > 0 OR EXISTS (SELECT 1 FROM replay_events r WHERE r.sid = s.sid)) AS has_replay,
-            v.label, v.display_name
+            s.staff, v.label, v.display_name
        FROM sessions s JOIN visitors v ON v.vid = s.vid
-      WHERE s.started_at > NOW() - ($1::int * INTERVAL '1 day')
-        AND ($2::boolean OR COALESCE(s.is_bot, false) = false)
-        AND ($3::text[] IS NULL OR s.vid = ANY($3::text[]))
+      WHERE ${scope.where}
+        AND ($1::text[] IS NULL OR s.vid = ANY($1::text[]))
       ORDER BY s.started_at DESC
-      LIMIT $4`,
-    [opts.days, opts.includeBots, opts.vids ?? null, opts.limit ?? 5000],
+      LIMIT $2`,
+    [opts.vids ?? null, opts.limit ?? 5000, ...scope.params],
   );
   const records: SessionRecord[] = rows.reverse().map((r) => {
     const device = (r.device ?? {}) as Record<string, unknown>;
@@ -199,24 +217,25 @@ export async function loadSessions(
       has_replay: r.has_replay === true,
       cookieless: r.cookieless === true,
       goals: [],
+      staff: r.staff === true,
       label: str(r.label),
       display_name: str(r.display_name),
       sections_raw: r.sections,
       overlays_raw: r.overlays,
     };
   });
-  await applyGoals(db, records, opts.goals ?? []);
+  await applyGoals(db, records, opts.goals ?? [], opts.includeStaffEvents ?? opts.includeStaff ?? false);
   return applyPageViews(db, records);
 }
 
 /** Attach the configured goal events each session reached. */
-async function applyGoals(db: Db, records: SessionRecord[], goals: Goal[]): Promise<void> {
+async function applyGoals(db: Db, records: SessionRecord[], goals: Goal[], includeStaffEvents: boolean): Promise<void> {
   if (!records.length || !goals.length) return;
   const { rows } = await db.query<{ sid: string; type: string; n: number; last_at: Date | string }>(
     `SELECT sid, type, COUNT(*)::int AS n, MAX(ts) AS last_at FROM events
-      WHERE sid = ANY($1::text[]) AND type = ANY($2::text[])
+      WHERE sid = ANY($1::text[]) AND type = ANY($2::text[]) AND ($3::boolean OR staff = false)
       GROUP BY sid, type`,
-    [records.map((r) => r.sid), goals.map((g) => g.name)],
+    [records.map((r) => r.sid), goals.map((g) => g.name), includeStaffEvents],
   );
   const bySid = new Map(records.map((r) => [r.sid, r]));
   for (const row of rows) {
@@ -291,9 +310,10 @@ export async function buildPeople(
   sessions: SessionRecord[],
   linkThreshold: number,
   linkLabels: Map<string, string>,
+  siteId = 'default',
 ): Promise<PeopleIndex> {
   const vids = [...new Set(sessions.map((s) => s.vid))];
-  const edges = vids.length ? await loadEdges(db) : [];
+  const edges = vids.length ? await loadEdges(db, siteId) : [];
   const personOfVid = clusterVisitors(vids, edges, { threshold: linkThreshold });
 
   const sessionsByPerson = new Map<string, SessionRecord[]>();
@@ -350,12 +370,14 @@ export function summarizePerson(id: string, list: SessionRecord[], linkLabels: M
     referrer_host: list.find((s) => s.referrer_host)?.referrer_host ?? null,
     cookieless: list.every((s) => s.cookieless),
     goals: mergeGoals(list.map((s) => s.goals)),
+    staff: list.every((s) => s.staff),
   };
 }
 
-export async function loadLinks(db: Db) {
+export async function loadLinks(db: Db, siteId = 'default') {
   const { rows } = await db.query<Record<string, unknown>>(
-    `SELECT id, slug, label, path, note, created_at, archived_at FROM links ORDER BY created_at DESC`,
+    `SELECT id, slug, label, path, note, created_at, archived_at, test FROM links WHERE site_id = $1 ORDER BY created_at DESC`,
+    [siteId],
   );
   return rows.map((r) => ({
     id: String(r.id),
@@ -365,6 +387,7 @@ export async function loadLinks(db: Db) {
     note: str(r.note),
     created_at: iso(r.created_at),
     archived: r.archived_at != null,
+    test: r.test === true,
   }));
 }
 
@@ -398,9 +421,9 @@ export function summarizeLinks(
 }
 
 /** Pairwise evidence between the visitor ids that make up one person. */
-export async function personEvidence(db: Db, vids: string[], threshold: number): Promise<Array<Link & { from: string }>> {
+export async function personEvidence(db: Db, vids: string[], threshold: number, siteId = 'default'): Promise<Array<Link & { from: string }>> {
   if (vids.length < 2) return [];
-  const edges = await loadEdges(db);
+  const edges = await loadEdges(db, siteId);
   const out: Array<Link & { from: string }> = [];
   for (const vid of vids) {
     for (const link of resolveLinks(vid, edges, { threshold: Math.min(threshold, 0.3) })) {
