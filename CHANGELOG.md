@@ -2,6 +2,37 @@
 
 ## 0.4.0 (unreleased)
 
+Run `npx dossier migrate` after upgrading (adds migration 5). A 0.3 install keeps working with no configuration change: its data becomes the `default` site, `DOSSIER_ALLOWED_HOSTS` stays that site's host list, and token sign-in stays the default.
+
+### Sites
+
+- **Multi-site.** One instance collects for several sites (`dossier site add|list|set|key`). Every data table gains `site_id` (existing rows: `default`), with indexes that lead with it. The collector picks the site from the page's `Origin` (or `Referer`) against each site's hosts (exact or `*.domain`), and falls back to the 0.3 rules for the `default` site. Visitor and session ids, identity edges, link slugs and cookieless salts are per site, so people never merge across sites, and an id that belongs to one site is never reused by another.
+- **Per-site settings** (`ip_storage`, `goals`, notification URL and format, thresholds, `team`, plus reference values for the tracker) override the environment for that site.
+- **Dashboard**: a site switcher when there is more than one site; every admin API route takes `?site=`. Notification links carry the site.
+
+### Server events
+
+- `POST <collector>?kind=server` with a per-site bearer server key (stored hashed; `dossier site key <site> [--rotate]`) accepts `{events: [{name, ts?, sid?, vid?, page?, props?, ip?, staff?}]}` from a site's backend. An event without a known `sid` joins at most one session of the same site: one that submitted a form within 120 s before it, else one on the same page within 30 minutes, on the same network when an IP is given, never one that started after the event, and only an unambiguous match without a network. Otherwise it is stored without a session. The IP is only hashed, never stored. `joinSession` is exported for reuse.
+
+### Team exclusion
+
+- A site marked `team` (a staff or demo host) and a dashboard sign-in through Cloudflare Access mark the client's network as a team network for that UTC day, compared as a salted daily hash (full IPv4, IPv6 /64). Its visits and events on every site, including earlier that day, are flagged and left out of views by default (dashboard "Team" toggle, `?staff=1`). Server events can also carry `staff: true`.
+
+### Self-hosting and auth
+
+- **`dossier serve` is production grade**: graceful shutdown (finishes in-flight requests and notifications; a second signal exits), `/api/health` on any prefix, JSON logs off a TTY, `--trust-proxy <header>` / `DOSSIER_TRUST_PROXY` (e.g. `cf-connecting-ip`), a retention job every `DOSSIER_RETENTION_INTERVAL_MIN` minutes, `--migrate` and `--host`. Routes work under any path prefix, so a site can proxy `/a/*` to Dossier and keep `script-src 'self'`.
+- **Docker**: a non-root image that runs with a read-only root filesystem, and a `docker-compose.yml` with Postgres 17. See `docs/self-host.md`.
+- **Cloudflare Access**: `DOSSIER_AUTH=cloudflare-access` (or `token,cloudflare-access`) verifies `Cf-Access-Jwt-Assertion` (RS256 against the team's JWKS, issuer, audience, expiry; keys cached and refreshed on rotation), with an optional `DOSSIER_ADMIN_EMAILS` allowlist.
+
+### Links
+
+- `dossier links add|list|rm` (`--site`), using the database or the admin API (`DOSSIER_PUBLIC_URL` + `DOSSIER_ADMIN_TOKEN`). Links can be marked `test` (badged; notifications say `[test link]`), and `rm --purge` (or "Delete with visits") also deletes the visits that came through a link.
+- Notifications for visits from team networks start with `[team]`.
+
+### Docs
+
+- Installing from a GitHub release tarball without npm, migrating a Vercel + Neon production database with `vercel env pull`, sites, server events, team exclusion, dashboard sign-in, and a self-hosting guide. `privacy.md` explains what multi-site and team exclusion store.
+
 ### Tracker
 
 - **Web vitals.** `vitals: true` (`data-vitals`) measures LCP, INP, CLS, FCP and TTFB with `PerformanceObserver` (no library) and sends one `web_vitals` event per page load, when the page is first hidden or closed. CLS is reported as `0` when the browser supports it and nothing shifted.
@@ -17,7 +48,7 @@
 ### Collector
 
 - `POST ?kind=chat` accepts chat lines (validated, then dropped until the inbox lands).
-- Requests with `link_pending` get `200 {"link": true|false}`; unregistered tags are stored as cookieless visits.
+- Requests with `link_pending` get `200 {"link": true|false}` (checked against the request's site's links); unregistered tags are stored as cookieless visits.
 
 ### Docs
 
