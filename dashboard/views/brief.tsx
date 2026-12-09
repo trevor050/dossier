@@ -89,7 +89,7 @@ function BriefView({ ctx }: { ctx: ViewContext }) {
               label={(r) => r.label}
               value={(r) => r.visits}
               href={(r) => link({ t: 'visits', seg: r.key })}
-              sub={(r) => pct(r.visits / k.visits)}
+              sub={(r) => `${pct(r.visits / k.visits)} of visits`}
             />
           </Section>
           <Section title="How they arrived" caption={`${N(data.segments.returning)} of ${N(k.visits)} visits were from someone seen on an earlier day.`}>
@@ -98,7 +98,7 @@ function BriefView({ ctx }: { ctx: ViewContext }) {
               label={(r) => r.label}
               value={(r) => r.visits}
               href={(r) => link({ t: 'visits', seg: r.key })}
-              sub={(r) => pct(r.visits / k.visits)}
+              sub={(r) => `${pct(r.visits / k.visits)} of visits`}
             />
           </Section>
         </div>
@@ -116,6 +116,7 @@ function BriefView({ ctx }: { ctx: ViewContext }) {
             ]}
             labelOf={(pt) => (w.hourly ? `${String(pt.key).slice(11, 13)}:00` : dayLabel(`${pt.key}T12:00:00Z`, 'UTC'))}
             partialLast
+            labelUnit={w.hourly ? 'hour' : 'day'}
           />
         </Section>
       )}

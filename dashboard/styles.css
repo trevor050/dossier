@@ -2496,3 +2496,15 @@ table.t td a:hover {
   text-overflow: ellipsis;
   vertical-align: bottom;
 }
+@media (max-width: 860px) {
+  .ctl {
+    min-width: 0;
+    max-width: 100%;
+  }
+  .ctl > * {
+    min-width: 0;
+  }
+  .ctl .pick {
+    width: 0;
+  }
+}
