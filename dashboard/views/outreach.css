@@ -1,0 +1,344 @@
+/* Outreach views: Prospects, Campaigns, Accounts and the "Hot right now" strip. */
+
+.ox-cap {
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.5;
+  max-width: 76ch;
+  margin: 2px 0 12px;
+}
+.ox-cap code {
+  font-size: 12px;
+}
+.ox-note {
+  border: 1px solid color-mix(in srgb, var(--warn, #e7b04f) 35%, transparent);
+  background: color-mix(in srgb, var(--warn, #e7b04f) 8%, transparent);
+  padding: 8px 12px;
+  margin: 0 0 14px;
+  font-size: 13px;
+  line-height: 1.5;
+  max-width: 90ch;
+  border-radius: 6px;
+}
+.ox-note.danger {
+  border-color: color-mix(in srgb, var(--danger) 35%, transparent);
+  background: color-mix(in srgb, var(--danger) 8%, transparent);
+}
+
+/* Inline stats: label then value, wrapping on small screens. */
+.ox-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 22px;
+  margin: 0 0 14px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.ox-stats b {
+  color: var(--ink);
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  margin-left: 5px;
+}
+.ox-stats .pct {
+  color: var(--faint, var(--muted));
+  margin-left: 4px;
+}
+.ox-stats [title] {
+  cursor: help;
+}
+
+/* Tables */
+.ox-scroll {
+  overflow-x: auto;
+  margin: 0 0 6px;
+  -webkit-overflow-scrolling: touch;
+}
+.ox-t {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  margin: 0;
+}
+.ox-t th,
+.ox-t td {
+  padding: 7px 10px 7px 0;
+  border-bottom: 1px solid var(--rule);
+  vertical-align: top;
+  text-align: left;
+}
+.ox-t th {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  white-space: nowrap;
+  user-select: none;
+}
+.ox-t th.sortable {
+  cursor: pointer;
+}
+.ox-t th.sortable:hover,
+.ox-t th.on {
+  color: var(--ink);
+}
+.ox-t th[title] {
+  text-decoration: underline dotted color-mix(in srgb, var(--muted) 60%, transparent);
+  text-underline-offset: 3px;
+}
+.ox-t .n {
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.ox-t td.nw {
+  white-space: nowrap;
+}
+.ox-t tbody tr.click {
+  cursor: pointer;
+}
+.ox-t tbody tr.click:hover td {
+  background: color-mix(in srgb, var(--ink) 3%, transparent);
+}
+.ox-t tbody tr.sel td {
+  background: var(--accent-soft);
+}
+.ox-t .grp th {
+  border-bottom: 0;
+  padding-bottom: 0;
+  font-size: 11px;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  color: var(--faint, var(--muted));
+}
+.ox-t .g-inferred {
+  border-left: 1px solid var(--rule-strong);
+  padding-left: 10px;
+}
+.ox-t td.g-inferred,
+.ox-t th.g-inferred {
+  background: color-mix(in srgb, var(--accent-2, #e8d27f) 4%, transparent);
+}
+.ox-t td .ox-who {
+  display: block;
+  min-width: 10em;
+}
+.ox-who b {
+  font-weight: 620;
+  color: var(--ink);
+}
+.ox-sub {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+  margin-top: 1px;
+}
+.ox-faint {
+  color: var(--faint, var(--muted));
+}
+.ox-more {
+  all: unset;
+  cursor: pointer;
+  color: var(--accent);
+  font-size: 13px;
+  padding: 6px 0 14px;
+}
+.ox-more:hover {
+  text-decoration: underline;
+}
+
+/* Badges */
+.ox-b {
+  display: inline-block;
+  font-size: 10.5px;
+  font-weight: 650;
+  line-height: 15px;
+  padding: 0 5px;
+  border-radius: 4px;
+  margin-left: 6px;
+  vertical-align: 1px;
+  white-space: nowrap;
+}
+.ox-b.now {
+  background: var(--accent);
+  color: var(--bg);
+}
+.ox-b.day {
+  border: 1px solid color-mix(in srgb, var(--warn, #e7b04f) 70%, transparent);
+  color: var(--warn, #e7b04f);
+  line-height: 13px;
+}
+.ox-b.target {
+  background: color-mix(in srgb, var(--accent-2, #e8d27f) 18%, transparent);
+  color: var(--accent-2, #e8d27f);
+}
+.ox-b.small {
+  color: var(--faint, var(--muted));
+  font-weight: 500;
+  padding: 0;
+}
+.ox-warn {
+  color: var(--danger);
+  font-size: 12px;
+}
+.ox-ok {
+  color: var(--good);
+}
+
+/* Drill-down panel */
+.ox-drill {
+  border: 1px solid var(--rule-strong);
+  border-radius: 10px;
+  padding: 14px 16px 6px;
+  margin: 0 0 22px;
+  background: var(--surface);
+}
+.ox-drill-head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.ox-drill-head h3 {
+  margin: 0;
+  font-size: 17px;
+}
+.ox-drill-head .ox-close {
+  margin-left: auto;
+}
+.ox-close {
+  all: unset;
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 13px;
+  padding: 2px 6px;
+  border-radius: 5px;
+}
+.ox-close:hover {
+  color: var(--ink);
+  background: var(--surface-2, transparent);
+}
+.ox-meta {
+  color: var(--muted);
+  font-size: 13px;
+  margin: 4px 0 12px;
+  line-height: 1.6;
+}
+.ox-meta a {
+  color: inherit;
+}
+.ox-evidence {
+  margin: 0 0 12px;
+  padding-left: 18px;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--ink-2, var(--ink));
+}
+.ox-tl {
+  list-style: none;
+  margin: 0 0 14px;
+  padding: 0;
+  font-size: 13px;
+}
+.ox-tl li {
+  display: grid;
+  grid-template-columns: 9.5em 1fr;
+  gap: 10px;
+  padding: 3px 0;
+}
+.ox-tl li.visit {
+  display: block;
+  padding: 10px 0 4px;
+  margin-top: 6px;
+  border-top: 1px solid var(--rule);
+  color: var(--ink-2, var(--ink));
+  font-weight: 550;
+}
+.ox-tl li.visit:first-child {
+  border-top: 0;
+  margin-top: 0;
+}
+.ox-tl li.visit .ox-sub {
+  font-weight: 400;
+}
+.ox-evidence li {
+  display: list-item;
+  padding: 0;
+}
+.ox-tl time {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Chips (All / Targets only) */
+.ox-chips {
+  display: flex;
+  gap: 6px;
+  margin: 0 0 10px;
+}
+.ox-chips a {
+  font-size: 12.5px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--rule-strong);
+  color: var(--ink-2, var(--ink));
+  text-decoration: none;
+}
+.ox-chips a[aria-current='true'] {
+  border-color: var(--accent);
+  color: var(--ink);
+}
+
+/* Hot right now strip */
+.ox-hot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 18px;
+  padding: 8px 28px;
+  border-bottom: 1px solid var(--rule);
+  font-size: 13px;
+  background: var(--bg);
+}
+.ox-hot > strong {
+  color: var(--accent);
+  font-weight: 650;
+  white-space: nowrap;
+}
+.ox-hot a {
+  color: var(--ink-2, var(--ink));
+  text-decoration: none;
+  max-width: 100%;
+}
+.ox-hot a b {
+  color: var(--ink);
+  font-weight: 600;
+}
+.ox-hot a:hover b {
+  text-decoration: underline;
+}
+.ox-hot a span {
+  color: var(--muted);
+}
+.ox-hot .ox-more-hot {
+  color: var(--muted);
+}
+
+@media (max-width: 720px) {
+  .ox-t .sm-hide {
+    display: none;
+  }
+  .ox-hot {
+    padding: 8px 16px;
+  }
+  /* Keep the strip short on phones: the first three items and the sender checks. */
+  .ox-hot .ox-hot-item:nth-of-type(n + 4) {
+    display: none;
+  }
+  .ox-tl li {
+    grid-template-columns: 1fr;
+    gap: 0;
+  }
+  .ox-drill {
+    padding: 12px 12px 4px;
+  }
+}

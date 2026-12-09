@@ -16,6 +16,8 @@ import { inboxCommand } from './inbox-command.js';
 import { sampleSite } from '../demo/sample-site.js';
 import { DEMO_GOALS, seedDemo } from '../demo/seed.js';
 import { seedAnalyticsDemo } from '../demo/analytics-seed.js';
+import { outreachCommand } from './outreach.js';
+import { seedDemoOutreach } from '../demo/outreach-seed.js';
 import { VERSION } from '../version.js';
 
 const HELP = `dossier ${VERSION}
@@ -31,6 +33,7 @@ Commands
   site               Manage sites: add | list | set | key   (dossier site --help)
   links              Manage named links: add | list | rm     (dossier links --help)
   inbox              Form submissions and chats: list | show | rm (dossier inbox --help)
+  outreach           Outreach sends: import | list           (dossier outreach --help)
   prune              Delete data older than your retention settings
   notify-test        Send a sample "link opened" notification to DOSSIER_NOTIFY_URL
   token              Print a random admin token
@@ -166,6 +169,7 @@ Next:
       await migrate(db);
       await seedDemo(db);
       await seedAnalyticsDemo(db);
+      await seedDemoOutreach(db);
       await serveUntilSignal({ db, port, demo: true, sampleHtml: sampleSite({ replay: 1 }), retentionMinutes: 0 }, (base) => {
         console.log(`\n  Dashboard  ${base}/api/admin`);
         console.log(`  Sample     ${base}/   (try ${base}/?to=admissions-office)`);
@@ -221,6 +225,9 @@ Next:
       return;
     case 'inbox':
       await inboxCommand(process.argv.slice(3));
+      return;
+    case 'outreach':
+      await outreachCommand(process.argv.slice(3));
       return;
     case 'notify-test': {
       const config = getConfig();
