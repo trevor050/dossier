@@ -184,6 +184,13 @@ export async function deleteVisitors(db: Db, vids: string[]): Promise<{ visitors
   ]);
   // Inbox messages joined to these visitors go too (subject requests), with the rest of their chat
   // conversations. Messages never joined to a visitor are deleted by id or email (`dossier inbox rm`).
+  // Owner records of their conversations first (the threads are found through the messages).
+  await db.query(
+    `DELETE FROM message_threads t
+      WHERE t.owner_vid = ANY($1::text[])
+         OR (t.site_id, t.thread) IN (SELECT site_id, thread FROM messages WHERE visitor_id = ANY($1::text[]) AND kind = 'chat' AND thread IS NOT NULL)`,
+    [vids],
+  );
   const messages = await count(
     db,
     `WITH hit AS (SELECT site_id, thread FROM messages WHERE visitor_id = ANY($1::text[]) AND kind = 'chat' AND thread IS NOT NULL)

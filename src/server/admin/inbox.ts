@@ -235,12 +235,13 @@ export async function inboxList(db: Db, siteId: string, f: InboxFilter = {}): Pr
   const limit = Math.max(1, Math.min(f.all ? INBOX_MAX_PAGE : (f.limit ?? INBOX_PAGE), INBOX_MAX_PAGE));
   const cursor = decodeCursor(f.cursor);
 
-  const { rows: page } = await db.query<{ k: string; at_us: string; s: string }>(
+  const { rows: page } = await db.query<{ k: string; cursor_us: string; cursor_s: string }>(
     `WITH ${ITEMS_CTE}
-     SELECT k, at_us::text AS at_us, s::text AS s FROM visible
+     SELECT k, visible.at_us::text AS cursor_us, visible.s::text AS cursor_s FROM visible
       WHERE ${MATCH_SQL}
-        AND ($9::bigint IS NULL OR (at_us, s) < ($9::bigint, $10::bigint))
-      ORDER BY at_us DESC, s DESC
+        AND ($9::bigint IS NULL OR (visible.at_us, visible.s) < ($9::bigint, $10::bigint))
+      -- Numeric columns, qualified: the text aliases above must never decide the order.
+      ORDER BY visible.at_us DESC, visible.s DESC
       LIMIT $11::int`,
     [...params, cursor?.[0] ?? null, cursor?.[1] ?? null, limit + 1],
   );
@@ -275,7 +276,7 @@ export async function inboxList(db: Db, siteId: string, f: InboxFilter = {}): Pr
   return {
     items,
     matching: Number(sm.matching ?? 0),
-    next: more && last ? encodeCursor(last.at_us, last.s) : null,
+    next: more && last ? encodeCursor(last.cursor_us, last.cursor_s) : null,
     stats: {
       total,
       new_24h: Number(sm.new_24h ?? 0),
@@ -498,7 +499,10 @@ export function deleteSql(match: string): string {
                  WHERE m.site_id = $1
                    AND (m.id IN (SELECT id FROM hit)
                         OR (m.kind = 'chat' AND m.thread IN (SELECT thread FROM hit WHERE kind = 'chat' AND thread IS NOT NULL)))
-                RETURNING m.kind, m.thread)
+                RETURNING m.kind, m.thread),
+          -- A conversation's owner record goes with it (every line of a matched thread is deleted above).
+          owners AS (DELETE FROM message_threads t
+                      WHERE t.site_id = $1 AND t.thread IN (SELECT thread FROM d WHERE kind = 'chat' AND thread IS NOT NULL))
      SELECT COUNT(*)::int AS messages,
             COUNT(*) FILTER (WHERE NOT (kind = 'chat' AND thread IS NOT NULL))::int AS forms,
             COUNT(DISTINCT thread) FILTER (WHERE kind = 'chat')::int AS chats

@@ -1,8 +1,8 @@
 // @vitest-environment happy-dom
 import { h, render, type VNode } from 'preact';
-import { afterEach, describe, expect, it } from 'vitest';
-import { InboxDetailPanel, InboxRow, mailto, openKey, tel } from '../dashboard/views/inbox.js';
-import type { InboxDetail, InboxItem } from '../src/server/admin/inbox.js';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { InboxDetailPanel, InboxRow, InboxView, mailto, mergePages, openKey, tel } from '../dashboard/views/inbox.js';
+import type { InboxDetail, InboxItem, InboxList } from '../src/server/admin/inbox.js';
 import type { InboxMessage } from '../src/server/messages.js';
 
 const EVIL = '<img src=x onerror="window.__pwned=1">';
@@ -147,7 +147,7 @@ describe('chat provenance', () => {
     const el = mount(h(InboxDetailPanel, { detail, times }));
     const who = [...el.querySelectorAll('.ib-chat-who')].map((n) => n.textContent ?? '');
     expect(who.map((w) => w.includes('via browser'))).toEqual([false, true, true, false]);
-    expect(who[1]).toMatch(/^Team · via browser/);
+    expect(who[1]).toMatch(/^Team · via browser, unverified/);
     expect(el.querySelector('.ib-via')!.getAttribute('title')).toContain('cannot be verified');
   });
 });
@@ -168,5 +168,51 @@ describe('inbox view helpers', () => {
     expect(openKey({ cid: 'conv-9' })).toBe('t:conv-9');
     expect(openKey({ cid: 'conv-9', id: 'msg_1' })).toBe('t:conv-9');
     expect(openKey({})).toBeNull();
+  });
+});
+
+describe('loading older pages', () => {
+  const at = (n: number) => new Date(Date.UTC(2026, 11, 1, 0, 0, 100 - n)).toISOString();
+  const row = (n: number): InboxItem => ({ ...item, key: `m:msg_${n}`, id: `msg_${n}`, at: at(n), subject: `Message ${n}`, name: `Person ${n}`, staff: false, new: false });
+  const list = (items: InboxItem[], next: string | null): InboxList => ({
+    items,
+    matching: 7,
+    next,
+    stats: { total: 7, new_24h: 0, not_emailed: 0, staff: 0, chats: 0, forms: 7 },
+    topics: [],
+    focus: null,
+  });
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('follows the next cursor until the last page, appending each page', async () => {
+    const calls: string[] = [];
+    vi.stubGlobal('fetch', async (url: string) => {
+      calls.push(url);
+      const cursor = new URL(url, 'http://x').searchParams.get('cursor');
+      const body = cursor === null ? list([1, 2, 3].map(row), 'c1') : cursor === 'c1' ? list([4, 5, 6].map(row), 'c2') : list([7].map(row), null);
+      return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
+    });
+    const ctx = { hash: {}, staff: false, site: { timezone: null }, query: { refresh: 1 } } as unknown as Parameters<typeof InboxView>[0]['ctx'];
+    const el = mount(h(InboxView, { ctx }));
+    const settle = () => new Promise((r) => setTimeout(r, 20));
+    const subjects = () => [...el.querySelectorAll('.ib-text b')].map((b) => b.textContent);
+    await settle();
+    expect(subjects()).toEqual(['Message 1', 'Message 2', 'Message 3']);
+    (el.querySelector('button.more') as HTMLButtonElement).click();
+    await settle();
+    expect(subjects()).toEqual(['Message 1', 'Message 2', 'Message 3', 'Message 4', 'Message 5', 'Message 6']);
+    (el.querySelector('button.more') as HTMLButtonElement).click();
+    await settle();
+    expect(subjects()).toHaveLength(7);
+    expect(el.querySelector('button.more')).toBeNull();
+    expect(calls.filter((c) => c.includes('cursor=c1'))).toHaveLength(1);
+    expect(calls.filter((c) => c.includes('cursor=c2'))).toHaveLength(1);
+  });
+
+  it('keeps older pages in order and without duplicates when the first page shifts', () => {
+    const first = [0, 1, 2].map(row); // a refresh: message 0 arrived, message 3 left the first page
+    const older = [1, 2, 3, 4, 5, 6].map(row);
+    expect(mergePages(first, older).map((i) => i.key)).toEqual([0, 1, 2, 3, 4, 5, 6].map((n) => `m:msg_${n}`));
   });
 });

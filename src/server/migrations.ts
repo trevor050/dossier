@@ -465,6 +465,21 @@ export const MIGRATIONS: Migration[] = [
       CREATE INDEX IF NOT EXISTS idx_messages_visitor ON messages(visitor_id) WHERE visitor_id IS NOT NULL;
       CREATE INDEX IF NOT EXISTS idx_messages_site_email ON messages(site_id, lower(email)) WHERE email IS NOT NULL;
       CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_site_external ON messages(site_id, external_id) WHERE external_id IS NOT NULL;
+
+      -- Who a chat conversation belongs to, claimed atomically by its first line (INSERT ... ON CONFLICT
+      -- DO NOTHING). Browser-captured lines may only start or continue conversations whose owner is
+      -- their own session (owner_sid, as claimed) or visitor (owner_vid, filled once the session exists).
+      -- Deleted with the conversation.
+      CREATE TABLE IF NOT EXISTS message_threads (
+        site_id TEXT NOT NULL REFERENCES sites(id),
+        thread TEXT NOT NULL,
+        owner_sid TEXT,
+        owner_vid TEXT,
+        source TEXT NOT NULL CHECK (source IN ('server', 'browser')),
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (site_id, thread)
+      );
+      CREATE INDEX IF NOT EXISTS idx_message_threads_owner_vid ON message_threads(owner_vid) WHERE owner_vid IS NOT NULL;
     `,
   },
 ];
