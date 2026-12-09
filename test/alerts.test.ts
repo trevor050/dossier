@@ -1,12 +1,12 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'vitest';
 import { createAdminHandler } from '../src/server/admin/handler.js';
-import { buildPayload, sendPayload, type FetchFn } from '../src/server/alerts/channels.js';
+import { buildPayload, redact, secretParts, sendPayload, type FetchFn } from '../src/server/alerts/channels.js';
 import { installPreset, presetRules } from '../src/server/alerts/defaults.js';
 import { detectMoments } from '../src/server/alerts/detect.js';
 import { listDeliveries, runAlerts, saveRule, testRule, type DeliveryRow } from '../src/server/alerts/engine.js';
 import { chunks, clean, md, ntfyCap } from '../src/server/alerts/escape.js';
 import { parseSpec, SpecError, type RuleSpec } from '../src/server/alerts/spec.js';
-import { createPgliteDb, type Db } from '../src/server/db.js';
+import { createPgDb, createPgliteDb, type Db } from '../src/server/db.js';
 import { storeMessage, parseMessage } from '../src/server/messages.js';
 import { migrate } from '../src/server/migrations.js';
 import { invalidateOutreach } from '../src/server/outreach/model.js';
@@ -30,6 +30,7 @@ beforeAll(async () => {
     hosts: ['acme.example', 'demo.acme.example'],
     settings: { timezone: 'America/New_York', sender_check_page: '/contacted', home_countries: 'US', target_segments: 'k12,gov' },
   });
+  await createSite(db, { id: 'other', hosts: ['other.example'] });
 });
 
 afterAll(() => db.close());
@@ -377,7 +378,7 @@ describe('delivery', () => {
     await run({ fetch: fetchFn });
     let ds = await deliveries();
     expect(ds.map((d) => [d.channel, d.status, d.attempts])).toEqual([['discord', 'sent', 1], ['ntfy', 'failed', 1]]);
-    expect(ds[1]!.last_error).toBe('HTTP 502 bad gateway');
+    expect(ds[1]!.last_error).toBe('HTTP 502: bad gateway');
     expect(calls.map((c) => c.url)).toEqual(['https://discord.com/api/webhooks/1/secret-hook', 'https://ntfy.sh/']);
     expect(calls[1]!.body.topic).toBe('secret-topic');
 
@@ -476,5 +477,197 @@ describe('admin API and presets', () => {
     const r = await testRule(db, await site(), 'leads', { now: NOW, env: ENV });
     expect(r.sample).toBe(true);
     expect(r.deliveries[0]!.body).toMatch(/Nothing in the last 24 h matched it yet/);
+  });
+});
+
+// ---- review fixes (PR #12) -----------------------------------------------------------------
+
+const failing = (status = 502, body = 'bad gateway'): FetchFn => async () => ({ ok: false, status, headers: { get: () => null }, text: async () => body });
+const okFetch: FetchFn = async () => ({ ok: true, status: 204, headers: { get: () => null }, text: async () => '' });
+
+describe('review fixes', () => {
+  const T = (min: number) => new Date(NOW - min * 60_000);
+
+  test('P1-1: a queued retry follows the rule as it is now: shadowed becomes a shadow entry, disabled is cancelled, global shadow wins', async () => {
+    await rule('forms', { triggers: [{ type: 'inbox_form' }], throttle_minutes: 0, hold_seconds: 0, actions: [CHANNELS[0]!] }, { shadow: false });
+    await form({ name: 'A', body: 'one', id: 'r1-a' });
+    await run({ fetch: failing() });
+    expect((await deliveries()).map((d) => d.status)).toEqual(['failed']);
+    await saveRule(db, 'acme', { id: 'forms', shadow: true });
+    let calls = 0;
+    const counting: FetchFn = async (...a) => (calls++, okFetch(...a));
+    await run({ now: NOW + 2 * 60_000, fetch: counting });
+    expect(calls).toBe(0);
+    expect((await deliveries()).map((d) => [d.status, d.mode])).toEqual([['shadow', 'shadow']]);
+
+    await saveRule(db, 'acme', { id: 'forms', shadow: false });
+    await form({ name: 'B', body: 'two', id: 'r1-b' }, NOW + 3 * 60_000);
+    await run({ now: NOW + 3 * 60_000, fetch: failing() });
+    await saveRule(db, 'acme', { id: 'forms', enabled: false });
+    await run({ now: NOW + 6 * 60_000, fetch: counting });
+    expect(calls).toBe(0);
+    const ds = await deliveries();
+    expect(ds[1]).toMatchObject({ status: 'cancelled', last_error: 'rule disabled before sending', next_attempt_at: null });
+
+    await saveRule(db, 'acme', { id: 'forms', enabled: true });
+    await form({ name: 'C', body: 'three', id: 'r1-c' }, NOW + 7 * 60_000);
+    await run({ now: NOW + 7 * 60_000, fetch: failing() });
+    await run({ now: NOW + 10 * 60_000, fetch: counting, env: { DOSSIER_ALERTS: 'shadow' } });
+    expect(calls).toBe(0);
+    expect((await deliveries())[2]).toMatchObject({ status: 'shadow', mode: 'shadow' });
+  });
+
+  test('P1-2: secrets echoed by the server (topic, webhook id and token, bearer token) never reach the stored error, even across the length cut', async () => {
+    const env = { DOSSIER_ALERT_NTFY_URL: 'https://ntfy.example/alerts-topic-7f3a9', DOSSIER_ALERT_NTFY_TOKEN: 'tk_supersecrettoken', DOSSIER_ALERT_DISCORD_URL: 'https://discord.com/api/webhooks/123456789/AbCdEfGhIjKlMnOp' };
+    const ntfy = { id: 'n', type: 'ntfy' as const, url_env: 'DOSSIER_ALERT_NTFY_URL', token_env: 'DOSSIER_ALERT_NTFY_TOKEN' };
+    const payload = { type: 'ntfy' as const, detail: 'full' as const, done: 0, bodies: [{ message: 'x' }] };
+    const echo = `${'x'.repeat(110)} unknown topic ALERTS-TOPIC-7F3A9 for token tk_supersecrettoken (${'y'.repeat(50)})`;
+    const r = await sendPayload(ntfy, payload, env, failing(400, echo));
+    expect(r.ok).toBe(false);
+    const err = (r as { error: string }).error;
+    expect(err.startsWith('HTTP 400: ')).toBe(true);
+    expect(err.length).toBeLessThanOrEqual(140);
+    for (const part of ['alerts-topic', 'ALERTS-TOPIC', 'supersecret', 'tk_super', '7f3a9', '7F3A9']) expect(err).not.toContain(part);
+
+    const discord = { id: 'd', type: 'discord' as const, url_env: 'DOSSIER_ALERT_DISCORD_URL' };
+    const thrown: FetchFn = async () => {
+      throw new Error('connect ECONNREFUSED discord.com/api/webhooks/123456789/AbCdEfGhIjKlMnOp and token AbCdEfGhIjKlMnOp');
+    };
+    const r2 = await sendPayload(discord, { ...payload, type: 'discord' }, env, thrown);
+    const err2 = (r2 as { error: string }).error;
+    expect(err2.startsWith('network error: ')).toBe(true);
+    expect(err2).not.toMatch(/123456789|AbCdEf/);
+    // A secret cut in half by truncation is redacted first, then cut.
+    const parts = secretParts(env.DOSSIER_ALERT_NTFY_URL, env.DOSSIER_ALERT_NTFY_TOKEN);
+    expect(redact(`${'z'.repeat(150)}alerts-topic-7f3a9`, parts, 160)).not.toContain('alerts-t');
+  });
+
+  test('P1-3: a run scoped to one site never touches another site\'s retries', async () => {
+    await saveRule(db, 'other', { id: 'other-forms', shadow: false, spec: { triggers: [{ type: 'inbox_form' }], throttle_minutes: 0, hold_seconds: 0, actions: [CHANNELS[0]!] } });
+    await db.query(`UPDATE alert_rules SET started_at = $1 WHERE site_id = 'other'`, [new Date(NOW - 24 * H).toISOString()]);
+    invalidateSites(db);
+    const other = (await getSite(db, 'other'))!;
+    const r = parseMessage({ kind: 'form', ts: new Date(NOW - 60_000).toISOString(), name: 'O', body: 'other site', id: 'other-1' }, NOW);
+    if (!r.ok) throw new Error(r.error);
+    await storeMessage(db, other, r.value, { source: 'server' });
+    await runAlerts(db, { now: NOW, env: ENV, fetch: failing(), siteId: 'other', dashboard: '' });
+    const before = (await listDeliveries(db, 'other'))[0]!;
+    expect(before).toMatchObject({ status: 'failed', attempts: 1 });
+    await rule('forms', { triggers: [{ type: 'inbox_form' }], throttle_minutes: 0, hold_seconds: 0 });
+    await runAlerts(db, { now: NOW + 5 * 60_000, env: ENV, fetch: okFetch, siteId: 'acme', dashboard: '' });
+    expect((await listDeliveries(db, 'other'))[0]).toMatchObject({ status: 'failed', attempts: 1 });
+    await runAlerts(db, { now: NOW + 5 * 60_000, env: ENV, fetch: okFetch, siteId: 'other', dashboard: '' });
+    expect((await listDeliveries(db, 'other'))[0]).toMatchObject({ status: 'sent', attempts: 2 });
+    await db.exec(`DELETE FROM alert_rules WHERE site_id = 'other'`);
+  });
+
+  test('P2-4: a crash after claiming moments rolls back: nothing is lost, the next pass sends it', async () => {
+    await rule('forms', { triggers: [{ type: 'inbox_form' }], throttle_minutes: 0, hold_seconds: 0 });
+    await form({ name: 'A', body: 'crash', id: 'p24' });
+    let boom = true;
+    const wrap = (inner: Db): Db => ({
+      query: (text, params) => {
+        if (boom && /INSERT INTO alert_deliveries/.test(text)) {
+          boom = false;
+          return Promise.reject(new Error('process died'));
+        }
+        return inner.query(text, params);
+      },
+      exec: (sql) => inner.exec(sql),
+      close: async () => {},
+    });
+    const crashing: Db = { ...wrap(db), transaction: (fn) => db.transaction!((tx) => fn(wrap(tx))) };
+    await runAlerts(crashing, { now: NOW, env: ENV, fetch: noFetch, dashboard: '' });
+    expect(await deliveries()).toHaveLength(0);
+    expect((await db.query(`SELECT count(*)::int AS n FROM alert_moments`)).rows[0]).toEqual({ n: 0 });
+    await run({ now: NOW + 1000 });
+    expect((await deliveries()).map((d) => d.moment_keys)).toEqual([['msg:p24'], ['msg:p24']]);
+  });
+
+  test('P2-5: each rule only gets moments made with its own trigger options', async () => {
+    await rule('pricing', { triggers: [{ type: 'intent', pages: ['/pricing'] }, { type: 'server_event', events: ['quote_*'] }], throttle_minutes: 0, actions: [CHANNELS[0]!] });
+    await rule('careers', { triggers: [{ type: 'intent', pages: ['/careers'], cta: 'apply now' }, { type: 'server_event', events: ['signup'] }], throttle_minutes: 0, actions: [CHANNELS[0]!] });
+    const sid = await visit({
+      start: T(20), org: 'Springfield Township Public Schools', asn: 64500,
+      pages: [{ path: '/pricing', at: 0, active: 20 }, { path: '/careers', at: 30, active: 20, spa: true }],
+      events: [
+        { at: 40, type: 'click_target', data: { label: 'Apply now' } },
+        { at: 50, type: 'quote_requested', data: { tier: 'x' }, server: true },
+        { at: 55, type: 'signup', data: {}, server: true },
+      ],
+    });
+    await run();
+    const keys = (r: string) => [...new Set((deliveriesSync.get(r) ?? []).flatMap((d) => d.moment_keys))].sort();
+    const ds = await deliveries();
+    const deliveriesSync = new Map<string, DeliveryRow[]>();
+    for (const d of ds) deliveriesSync.set(d.rule_id, [...(deliveriesSync.get(d.rule_id) ?? []), d]);
+    expect(keys('pricing')).toEqual([expect.stringMatching(/^event:quote_requested:/), `intent:${sid}:view:/pricing`]);
+    expect(keys('careers')).toEqual([expect.stringMatching(/^event:signup:/), `intent:${sid}:click:Apply now`, `intent:${sid}:view:/careers`]);
+  });
+
+  test('P2-6: Discord text is escaped in every field, in full, minimal and digest payloads, and links stay intact', async () => {
+    const evil = '@everyone <@&42> <#9> [x](https://evil.example) # Heading ```code``` *b* ~s~ |sp| > q';
+    await sends([`abcd1234,pat@district.example,"Pat ${evil}","Org ${evil}",district.example,2026-12-07 09:00`]);
+    await rule('forms', { triggers: [{ type: 'inbox_form' }], throttle_minutes: 0, hold_seconds: 0, actions: [CHANNELS[0]!, { id: 'dmin', type: 'discord', url_env: 'DOSSIER_ALERT_DISCORD_URL', detail: 'minimal' }] });
+    await rule('leads', { triggers: [{ type: 'intent' }], actions: [CHANNELS[0]!, { id: 'dmin', type: 'discord', url_env: 'DOSSIER_ALERT_DISCORD_URL', detail: 'minimal' }] });
+    const m = await form({
+      name: evil, org: evil, email: 'pat@district.example', phone: evil, subject: evil, body: `${evil}\n# second ${evil}`, topic: 'contact', topic_label: evil, page: `/x${evil}`,
+      fields: { role: evil, need: evil, orgType: evil, campaign: evil, source: evil },
+      id: 'p26',
+    });
+    await db.query(`UPDATE messages SET network_org = $2, city = $2, region = $2 WHERE id = $1`, [m.message.id, evil]);
+    await visit({ start: T(20), org: `Springfield Township Public Schools ${evil}`, referrer: `https://ref.example/${evil}`, pages: [{ path: `/packages`, at: 0, active: 30 }] });
+    await run();
+    const ds = (await deliveries()).filter((d) => d.channel_type === 'discord');
+    expect(ds.map((d) => `${d.rule_id}/${d.channel}`).sort()).toEqual(['forms/discord', 'forms/dmin', 'leads/discord', 'leads/dmin']);
+    for (const d of ds) {
+      for (const body of d.payload!.bodies) {
+        const content = String(body.content);
+        expect(body.allowed_mentions).toEqual({ parse: [] });
+        for (const line of content.split('\n')) {
+          if (/^https:\/\/dash\.example\/\S+$/.test(line)) continue; // our own link, left intact
+          expect(line, `${d.rule_id}/${d.channel}: ${line}`).not.toMatch(/(^|[^\\])(\]\(|<@|<#|```|@everyone)/);
+          expect(line).not.toMatch(/^#/);
+        }
+      }
+      // Pieces of one message are sent in order; the link line ends the message.
+      expect(d.payload!.bodies.map((b) => String(b.content)).join('\n')).toMatch(/\nhttps:\/\/dash\.example\/api\/admin#site=acme&t=[^\s]*$/);
+    }
+    // The prospect line (our records, names from a manifest) is escaped too.
+    expect(String(ds.find((d) => d.rule_id === 'forms' && d.channel === 'discord')!.payload!.bodies.map((b) => b.content).join('\n'))).toContain('Prospect: Pat @\u200beveryone \\<@&42\\>');
+  });
+
+  async function throttleRace(target: Db, siteId: string) {
+    await saveRule(target, siteId, { id: 'race', shadow: true, spec: { triggers: [{ type: 'intent' }], throttle_minutes: 30, hold_seconds: 90, actions: [CHANNELS[0]!] } });
+    await target.query(`UPDATE alert_rules SET started_at = $2 WHERE site_id = $1 AND id = 'race'`, [siteId, new Date(NOW - 24 * H).toISOString()]);
+    const org = 'Springfield Township Public Schools';
+    const write = (sid: string, start: Date, path: string) =>
+      writeVisit(target, siteId, { sid, vid: `vid_${sid}`, host: null, start, org, asn: 64500, geo: { country: 'US' }, pages: [{ path, at: 0, active: 30 }] });
+    await write(`race_a_${siteId}`, new Date(NOW - 10 * 60_000), '/packages');
+    await write(`race_b_${siteId}`, new Date(NOW - 85_000), '/procurement'); // settles only for the later runners
+    invalidateSites(target);
+    // Eight overlapping passes, some seeing one moment, some two: the subject must get one message.
+    await Promise.all([0, 10, 0, 10, 20, 0, 30, 20].map((s) => runAlerts(target, { now: NOW + s * 1000, env: ENV, fetch: noFetch, siteId, dashboard: '' })));
+    const { rows } = await target.query<{ n: number }>(`SELECT count(DISTINCT delivery_group)::int AS n FROM alert_deliveries WHERE site_id = $1 AND rule_id = 'race'`, [siteId]);
+    return rows[0]!.n;
+  }
+
+  test('P2-7: concurrent passes serialize per rule and subject (PGlite)', async () => {
+    expect(await throttleRace(db, 'acme')).toBe(1);
+  });
+
+  test.skipIf(!process.env.DOSSIER_TEST_PG)('P2-7: concurrent passes serialize per rule and subject (Postgres, DOSSIER_TEST_PG)', async () => {
+    const pg = createPgDb(process.env.DOSSIER_TEST_PG!, { DOSSIER_DB_POOL_MAX: '8' } as NodeJS.ProcessEnv);
+    try {
+      await migrate(pg);
+      await pg.exec(`DELETE FROM alert_deliveries; DELETE FROM alert_moments; DELETE FROM alert_subjects; DELETE FROM alert_rules;
+        DELETE FROM events; DELETE FROM session_pages; DELETE FROM sessions; DELETE FROM visitors WHERE site_id = 'pgrace'`);
+      await pg.query(`INSERT INTO sites (id, name, hosts, settings) VALUES ('pgrace', 'pgrace', '{}', $1::jsonb) ON CONFLICT (id) DO NOTHING`, [
+        JSON.stringify({ timezone: 'America/New_York', target_segments: 'k12,gov' }),
+      ]);
+      expect(await throttleRace(pg, 'pgrace')).toBe(1);
+    } finally {
+      await pg.close();
+    }
   });
 });

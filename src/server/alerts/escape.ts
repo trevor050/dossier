@@ -28,6 +28,17 @@ export function md(text: unknown): string {
   return clean(String(text ?? '').replace(CTRL_RE, '').replace(MD_RE, '\\$1'));
 }
 
+/**
+ * Composed text for Discord: every line markdown-escaped except a line that is exactly one of our
+ * own http(s) links (escaping would break the link). Visitor values never stand alone on such a line.
+ */
+export function mdLines(text: string): string {
+  return text
+    .split('\n')
+    .map((l) => (/^https?:\/\/[^\s<>]+$/.test(l) ? clean(l) : md(l)))
+    .join('\n');
+}
+
 /** Slack: &, <, > are its control characters. */
 export function slack(text: unknown): string {
   return clean(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');

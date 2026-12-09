@@ -1,13 +1,13 @@
 import { randomBytes } from 'node:crypto';
 import { dashboardBase } from '../notify.js';
-import type { Db } from '../db.js';
+import { inTransaction, type Db } from '../db.js';
 import { logError } from '../http.js';
 import { log } from '../log.js';
 import { loadSites, type Site } from '../sites.js';
 import { backoffMs, buildPayload, MAX_ATTEMPTS, sendPayload, type Env, type FetchFn, type Payload } from './channels.js';
 import { applyTemplate, composeChat, composeDigest, composeForm, tagsOf, type Message } from './compose.js';
 import { detectMoments, LIKELY_DEFAULT, type DetectContext, type Moment } from './detect.js';
-import { INBOX_TRIGGERS, pageMatches, parseSpec, SpecError, type Conditions, type RuleSpec, type TriggerSpec } from './spec.js';
+import { configKey, INBOX_TRIGGERS, pageMatches, parseSpec, SpecError, type Conditions, type RuleSpec, type TriggerSpec } from './spec.js';
 
 /**
  * Alert engine
@@ -126,12 +126,15 @@ export function passes(c: Conditions, m: Moment): boolean {
 /** The moments a rule would consider now (before dedupe and throttle). */
 export function ruleMoments(rule: RuleRow, moments: readonly Moment[], now: number): Moment[] {
   const spec = rule.spec;
-  const byType = new Map<string, TriggerSpec>(spec.triggers.map((t) => [t.type, t]));
+  const triggerFor = (m: Moment): TriggerSpec | undefined =>
+    spec.triggers.find((t) => t.type === m.trigger && (m.config === undefined || m.config === configKey(t)));
   const windowStart = now - spec.window_hours * 3_600_000;
   const out: Moment[] = [];
+  const seen = new Set<string>();
   for (const m of moments) {
-    const t = byType.get(m.trigger);
-    if (!t || m.at < windowStart || m.at > now + 60_000) continue;
+    const t = triggerFor(m);
+    if (!t || m.at < windowStart || m.at > now + 60_000 || seen.has(m.key)) continue;
+    seen.add(m.key);
     if (t.subjects === 'named' && !m.named) continue;
     if (!passes(spec.conditions, m)) continue;
     const urgent = t.urgent ?? (t.subjects === 'named' ? false : m.urgent);
@@ -222,7 +225,7 @@ export type DeliveryRow = {
   channel_type: string;
   payload: Payload | null;
   mode: 'live' | 'shadow' | 'test';
-  status: 'pending' | 'sent' | 'failed' | 'dead' | 'shadow' | 'test';
+  status: 'pending' | 'sent' | 'failed' | 'dead' | 'cancelled' | 'shadow' | 'test';
   urgent: boolean;
   attempts: number;
   next_attempt_at: string | null;
@@ -277,21 +280,12 @@ async function runRule(db: Db, site: Site, rule: RuleRow, moments: Moment[], ctx
   const pending = ready.filter((m) => !done.has(m.key));
   if (!pending.length) return res;
 
-  const subjects = [...new Set(pending.map((m) => m.subject))];
-  const { rows: lastRows } = await db.query<{ subject: string; last_at: Date | string }>(
-    `SELECT subject, last_at FROM alert_subjects WHERE site_id = $1 AND rule_id = $2 AND subject = ANY($3::text[])`, [site.id, rule.id, subjects],
-  );
-  const last = new Map(lastRows.map((r) => [r.subject, +new Date(r.last_at)]));
   const mode: 'live' | 'shadow' = rule.shadow || o.mode === 'shadow' ? 'shadow' : 'live';
+  const live: number[] = [];
 
   for (const [, group] of [...groups(rule, pending)].sort(([a], [b]) => a.localeCompare(b))) {
     const subject = group[0]!.subject;
     const force = group.some((m) => m.force);
-    const prev = last.get(subject);
-    if (spec.throttle_minutes > 0 && prev !== undefined && now - prev < spec.throttle_minutes * 60_000 && !force) {
-      res.throttled += group.length; // stays pending: goes out with the subject's next digest
-      continue;
-    }
     if (spec.quiet_seconds > 0) {
       const newest = Math.max(...group.map((m) => m.at));
       const oldest = Math.min(...group.map((m) => m.at));
@@ -300,33 +294,56 @@ async function runRule(db: Db, site: Site, rule: RuleRow, moments: Moment[], ctx
         continue;
       }
     }
-    const gid = newGroupId();
-    const claimed = await claim(db, site.id, rule.id, group, mode, gid);
-    const mine = group.filter((m) => claimed.has(m.key));
-    if (!mine.length) continue;
-    const msg = composeGroup(subject, mine, ctx, rule, o.dashboard);
-    if (!msg) {
-      await db.query(`UPDATE alert_moments SET how = 'skipped', delivery_group = NULL WHERE site_id = $1 AND rule_id = $2 AND delivery_group = $3`, [site.id, rule.id, gid]);
+    // Throttle check, claim, delivery rows and subject state commit together (a crash loses nothing
+    // half-done), serialized per rule and subject so two runners never both pass the throttle.
+    const out = await inTransaction(db, async (tx) => {
+      await tx.query(`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, [`dossier-alerts|${site.id}|${rule.id}|${subject}`]);
+      const { rows } = await tx.query<{ last_at: Date | string }>(
+        `SELECT last_at FROM alert_subjects WHERE site_id = $1 AND rule_id = $2 AND subject = $3`, [site.id, rule.id, subject],
+      );
+      const prev = rows[0] ? +new Date(rows[0].last_at) : undefined;
+      if (spec.throttle_minutes > 0 && prev !== undefined && now - prev < spec.throttle_minutes * 60_000 && !force) return { throttled: true as const };
+      const gid = newGroupId();
+      const claimed = await claim(tx, site.id, rule.id, group, mode, gid);
+      const mine = group.filter((m) => claimed.has(m.key));
+      if (!mine.length) return null;
+      const msg = composeGroup(subject, mine, ctx, rule, o.dashboard);
+      if (!msg) {
+        await tx.query(`UPDATE alert_moments SET how = 'skipped', delivery_group = NULL WHERE site_id = $1 AND rule_id = $2 AND delivery_group = $3`, [site.id, rule.id, gid]);
+        return null;
+      }
+      const ids = await logDeliveries(tx, site, rule, gid, subject, msg, mine.map((m) => m.key), mode, o.env);
+      await tx.query(
+        `INSERT INTO alert_subjects (site_id, rule_id, subject, last_at) VALUES ($1, $2, $3, $4::timestamptz)
+         ON CONFLICT (site_id, rule_id, subject) DO UPDATE SET last_at = EXCLUDED.last_at`,
+        [site.id, rule.id, subject, new Date(now).toISOString()],
+      );
+      return { ids, moments: mine.length };
+    });
+    if (!out) continue;
+    if ('throttled' in out) {
+      res.throttled += group.length; // stays pending: goes out with the subject's next digest
       continue;
     }
-    const ids = await logDeliveries(db, site, rule, gid, subject, msg, mine.map((m) => m.key), mode, o.env);
-    await db.query(
-      `INSERT INTO alert_subjects (site_id, rule_id, subject, last_at) VALUES ($1, $2, $3, $4::timestamptz)
-       ON CONFLICT (site_id, rule_id, subject) DO UPDATE SET last_at = EXCLUDED.last_at`,
-      [site.id, rule.id, subject, new Date(now).toISOString()],
-    );
-    last.set(subject, now);
     res.messages++;
-    res.moments += mine.length;
-    if (mode === 'live') for (const id of ids) await attempt(db, id, now, o.env, o.fetch, [rule]);
+    res.moments += out.moments;
+    if (mode === 'live') live.push(...out.ids);
   }
+  // Sent after the commit: a delivery row exists (and is retried) even if sending crashes.
+  const rules = new Map<string, RuleRow | null>();
+  for (const id of live) await attempt(db, id, now, o.env, o.fetch, o.mode, rules);
   return res;
 }
 
 // ---- sending and retries ------------------------------------------------------------------------
 
-/** Send one pending/failed live delivery if it is due. Claimed with a lease so concurrent runners never both send. */
-async function attempt(db: Db, id: number, now: number, env: Env, fetchFn: FetchFn, rules: RuleRow[]): Promise<void> {
+/**
+ * Send one pending/failed live delivery if it is due. Claimed with a lease so concurrent runners
+ * never both send. The owning rule is read again at send time: a rule switched to shadow (or a
+ * global DOSSIER_ALERTS=shadow) turns the queued delivery into a shadow log entry, a disabled or
+ * deleted rule cancels it.
+ */
+async function attempt(db: Db, id: number, now: number, env: Env, fetchFn: FetchFn, mode: AlertsMode, cache: Map<string, RuleRow | null>): Promise<void> {
   const lease = new Date(now + 5 * 60_000).toISOString();
   const { rows } = await db.query<{ id: number; site_id: string; rule_id: string; channel: string; payload: Payload | null; attempts: number }>(
     `UPDATE alert_deliveries SET next_attempt_at = $3::timestamptz
@@ -336,10 +353,22 @@ async function attempt(db: Db, id: number, now: number, env: Env, fetchFn: Fetch
   );
   const d = rows[0];
   if (!d) return;
-  const rule = rules.find((r) => r.site_id === d.site_id && r.id === d.rule_id);
-  const action = rule?.spec.actions.find((a) => a.id === d.channel);
+  const key = `${d.site_id}|${d.rule_id}`;
+  if (!cache.has(key)) cache.set(key, (await loadRules(db, d.site_id)).find((r) => r.id === d.rule_id) ?? null);
+  const rule = cache.get(key) ?? null;
+  if (!rule || !rule.enabled) {
+    await db.query(`UPDATE alert_deliveries SET status = 'cancelled', next_attempt_at = NULL, last_error = $2 WHERE id = $1`, [
+      id, rule ? 'rule disabled before sending' : 'rule deleted before sending',
+    ]);
+    return;
+  }
+  if (rule.shadow || mode !== 'on') {
+    await db.query(`UPDATE alert_deliveries SET status = 'shadow', mode = 'shadow', next_attempt_at = NULL WHERE id = $1`, [id]);
+    return;
+  }
+  const action = rule.spec.actions.find((a) => a.id === d.channel);
   if (!action || !d.payload) {
-    await db.query(`UPDATE alert_deliveries SET status = 'dead', last_error = $2, next_attempt_at = NULL WHERE id = $1`, [id, 'rule or action no longer exists']);
+    await db.query(`UPDATE alert_deliveries SET status = 'dead', last_error = $2, next_attempt_at = NULL WHERE id = $1`, [id, 'action no longer exists']);
     return;
   }
   const result = await sendPayload(action, d.payload, env, fetchFn);
@@ -362,12 +391,16 @@ async function attempt(db: Db, id: number, now: number, env: Env, fetchFn: Fetch
   log('warn', 'alert delivery failed', { site: d.site_id, rule: d.rule_id, channel: d.channel, attempts, error: result.error, retry: !dead });
 }
 
-async function retryDue(db: Db, now: number, env: Env, fetchFn: FetchFn, rules: RuleRow[]): Promise<number> {
+/** Due retries of one site (or every site). */
+async function retryDue(db: Db, now: number, env: Env, fetchFn: FetchFn, mode: AlertsMode, siteId?: string): Promise<number> {
   const { rows } = await db.query<{ id: number }>(
-    `SELECT id FROM alert_deliveries WHERE status IN ('pending', 'failed') AND mode = 'live' AND next_attempt_at <= $1::timestamptz ORDER BY id LIMIT 50`,
-    [new Date(now).toISOString()],
+    `SELECT id FROM alert_deliveries
+      WHERE status IN ('pending', 'failed') AND mode = 'live' AND next_attempt_at <= $1::timestamptz AND ($2::text IS NULL OR site_id = $2)
+      ORDER BY id LIMIT 50`,
+    [new Date(now).toISOString(), siteId ?? null],
   );
-  for (const r of rows) await attempt(db, Number(r.id), now, env, fetchFn, rules);
+  const cache = new Map<string, RuleRow | null>();
+  for (const r of rows) await attempt(db, Number(r.id), now, env, fetchFn, mode, cache);
   return rows.length;
 }
 
@@ -422,7 +455,7 @@ export async function runAlerts(db: Db, opts: EngineOptions = {}): Promise<RunSu
       logError(`alerts:${site.id}`, err);
     }
   }
-  if (mode === 'on') summary.retried = await retryDue(db, now, env, fetchFn, all);
+  summary.retried = await retryDue(db, now, env, fetchFn, mode, opts.siteId);
   await prune(db, now, env);
   summary.ms = Math.round(performance.now() - started);
   return summary;

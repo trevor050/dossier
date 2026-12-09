@@ -11,6 +11,16 @@ export interface Db {
   /** Run one or more statements without parameters (used by migrations). */
   exec(sql: string): Promise<void>;
   close(): Promise<void>;
+  /**
+   * Run `fn` in one transaction on one connection (BEGIN/COMMIT, ROLLBACK on throw). Optional:
+   * callers fall back to plain statements when a custom Db does not provide it.
+   */
+  transaction?<T>(fn: (tx: Db) => Promise<T>): Promise<T>;
+}
+
+/** `fn` in a transaction when the Db supports one, else on the Db itself. */
+export function inTransaction<T>(db: Db, fn: (tx: Db) => Promise<T>): Promise<T> {
+  return db.transaction ? db.transaction(fn) : fn(db);
 }
 
 let override: Db | null = null;
@@ -56,6 +66,30 @@ export function createPgDb(connectionString: string, env: NodeJS.ProcessEnv = pr
     async exec(sql: string) {
       await pool.query(sql);
     },
+    async transaction<T>(fn: (tx: Db) => Promise<T>): Promise<T> {
+      const client = await pool.connect();
+      const tx: Db = {
+        async query<R extends Row = Row>(text: string, params: unknown[] = []) {
+          const res = await client.query(text, params as unknown[]);
+          return { rows: res.rows as R[] };
+        },
+        async exec(sql: string) {
+          await client.query(sql);
+        },
+        async close() {},
+      };
+      try {
+        await client.query('BEGIN');
+        const out = await fn(tx);
+        await client.query('COMMIT');
+        return out;
+      } catch (err) {
+        await client.query('ROLLBACK').catch(() => {});
+        throw err;
+      } finally {
+        client.release();
+      }
+    },
     async close() {
       await pool.end();
     },
@@ -84,6 +118,21 @@ export async function createPgliteDb(dataDir?: string): Promise<Db> {
     },
     async close() {
       await db.close();
+    },
+    // PGlite runs one connection: a transaction holds it, other queries wait their turn.
+    async transaction<T>(fn: (tx: Db) => Promise<T>): Promise<T> {
+      return db.transaction(async (t) =>
+        fn({
+          async query<R extends Row = Row>(text: string, params: unknown[] = []) {
+            const res = await t.query<R>(text, params as unknown[]);
+            return { rows: res.rows };
+          },
+          async exec(sql: string) {
+            await t.exec(sql);
+          },
+          async close() {},
+        }),
+      );
     },
   };
 }

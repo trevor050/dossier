@@ -1,5 +1,5 @@
 import type { InboxMessage } from '../messages.js';
-import { clean, md, render } from './escape.js';
+import { clean, md, mdLines, render } from './escape.js';
 import { clockIn, dateIn, dayIn, PRIORITY, TITLES, type DetectContext, type Moment, type MomentKind, type SessionFacts } from './detect.js';
 import type { ActionType, Detail, Template } from './spec.js';
 
@@ -148,7 +148,7 @@ export function composeDigest(subject: string, moments: Moment[], ctx: DetectCon
     title: `${pre}${TITLES[lead.kind]}`,
     full: clean(full),
     // Our own composed lines: cleaned, with page paths and names neutralized for markdown.
-    discord: `**${md(`${pre}${TITLES[lead.kind]}`)}**\n${md(full)}`,
+    discord: `**${md(`${pre}${TITLES[lead.kind]}`)}**\n${mdLines(full)}`,
     minimal: clean(mini.join('\n')),
     link,
     urgent: ms.some((m) => m.urgent),
@@ -199,7 +199,7 @@ export function composeForm(m: InboxMessage, ctx: DetectContext, opts: ComposeOp
     const where = whereFrom(m, x);
     if (where) lines.push(`From: ${where}`);
     const prospect = ctx.inboxProspect(m);
-    if (prospect) lines.push(clean(prospect));
+    if (prospect) lines.push(x(prospect));
     lines.push(link);
     return lines.join('\n');
   };
@@ -245,7 +245,7 @@ export function composeChat(thread: string, items: InboxMessage[], first: boolea
       out.push(`${clockIn(Date.parse(e.created_at), ctx.tz)} ${role}: ${x(e.body ?? '')}`);
     }
     const prospect = lines0.some((e) => e.staff) ? '' : ctx.inboxProspect(lines0.find((e) => e.from === 'visitor' || e.from === 'form') ?? lines0[0]!, email);
-    if (prospect) out.push(clean(prospect));
+    if (prospect) out.push(x(prospect));
     out.push(link);
     return out.join('\n');
   };
@@ -269,6 +269,7 @@ export function applyTemplate(msg: Message, t: Template, values: Record<string, 
   const plain: Record<string, string> = { title: msg.title, details: msg.full, link: msg.link, ...values };
   const title = clean(t.title ? render(t.title, plain) : msg.title);
   if (!t.body) return { ...msg, title, discord: `**${md(title)}**\n${discordDetails}` };
+  // Template text is the admin's; placeholder values are escaped. {{details}} is already Discord-safe.
   const discordBody = t.body.replace(/\{\{\s*([a-z_]+)\s*\}\}/g, (_, k: string) => (k === 'details' ? discordDetails : md(plain[k] ?? '')));
   return { ...msg, title, full: clean(render(t.body, plain)), discord: clean(`**${md(title)}**\n${discordBody}`), minimal: `${title}\n${msg.link}` };
 }
