@@ -16,7 +16,7 @@ import { useEffect, useState } from 'preact/hooks';
 
 export type HashState = Record<string, string>;
 
-export const GLOBAL_KEYS = ['site', 't', 'r', 'h', 'b', 'staff'] as const;
+export const GLOBAL_KEYS = ['site', 't', 'r', 'seg', 'qt', 'h', 'b', 'staff'] as const;
 const DEFAULTS: HashState = { r: '30d', b: '0', staff: '0', h: '' };
 
 const LEGACY: Record<string, (id?: string) => HashState> = {

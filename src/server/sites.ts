@@ -51,6 +51,8 @@ export type SiteSettings = {
   page_groups?: Array<{ label: string; match: string }>;
   /** Which network segments count as target organizations (default `k12,gov`). */
   target_segments?: string;
+  /** ISO country codes the site serves (`US,CA`). Visits from elsewhere with no interaction are not counted as likely humans. */
+  home_countries?: string;
 };
 
 export const WHO_SEGMENT_KEYS = ['k12', 'gov', 'higher-ed', 'business', 'isp', 'mobile', 'hosting', 'unknown'] as const;
@@ -181,6 +183,11 @@ const SETTING_PARSERS: { [K in keyof SiteSettings]-?: (v: unknown) => SiteSettin
   funnels: parseFunnels,
   labels: parseLabels,
   page_groups: parsePageGroups,
+  home_countries: (v) => {
+    if (typeof v !== 'string') return undefined;
+    const codes = v.split(',').map((x) => x.trim().toUpperCase()).filter(Boolean);
+    return codes.length && codes.length <= 50 && codes.every((c) => /^[A-Z]{2}$/.test(c)) ? codes.join(',') : undefined;
+  },
   target_segments: (v) => {
     if (typeof v !== 'string') return undefined;
     const keys = v.split(',').map((x) => x.trim()).filter(Boolean);

@@ -268,6 +268,7 @@ export function createAdminHandler(options: AdminOptions = {}): Handler {
             includeBots,
             includeStaff: scope.includeStaff,
             segment: q(url, 'seg'),
+            quality: (['all', 'engaged'] as const).find((x) => x === url.searchParams.get('qt')) ?? 'humans',
           };
           switch (route) {
             case 'analytics.brief':

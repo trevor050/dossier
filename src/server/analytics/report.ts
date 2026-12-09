@@ -5,12 +5,19 @@ import type { FunnelDef, Site } from '../sites.js';
 import { normPath } from './channel.js';
 import { buckets, dayKey, hourKey, resolveWindow, type RangeKey, type Window } from './range.js';
 import { countBy, groupBy, median, quantile, rating, ratio, VITAL_NAMES, VITALS, type VitalName } from './stats.js';
-import { CONTACT_CONVERSIONS, firstSessionAt, loadVisits, unattachedGoals, type Visit, type VisitQuery } from './visits.js';
+import { CONTACT_CONVERSIONS, firstSessionAt, HUMAN_TIERS, loadVisits, trackingSince, unattachedGoals, type Visit, type VisitQuery } from './visits.js';
+
+export const homeCountries = (site: Site) => (site.settings.home_countries ? site.settings.home_countries.split(',') : []);
 import { segmentCatalog, targetSegments } from './segments.js';
 
 /** Load visits and keep the selected segment only. */
-export async function loadSegment(db: Db, o: Pick<ReportOpts, 'segment' | 'site'>, q: VisitQuery) {
-  const res = await loadVisits(db, q);
+export async function loadSegment(db: Db, o: Pick<ReportOpts, 'segment' | 'site' | 'quality'>, q: VisitQuery) {
+  const loaded = await loadVisits(db, { homeCountries: homeCountries(o.site), ...q });
+  const quality = o.quality ?? 'humans';
+  const res =
+    quality === 'all'
+      ? loaded
+      : { ...loaded, visits: loaded.visits.filter((v) => (quality === 'engaged' ? v.tier === 'engaged' || v.tier === 'converted' : HUMAN_TIERS.has(v.tier) || (v.isBot && q.includeBots))) };
   if (!o.segment) return res;
   const seg = segmentCatalog(targetSegments(o.site.settings)).find((s) => s.key === o.segment);
   if (!seg) return { ...res, visits: [] };
@@ -42,6 +49,8 @@ export type ReportOpts = {
   includeStaff: boolean;
   /** Segment key (see segments.ts `segmentCatalog`); null = everyone. */
   segment?: string | null;
+  /** Quality filter: likely humans (default), every visit, or engaged visits only. */
+  quality?: 'humans' | 'all' | 'engaged';
   now?: Date;
 };
 
@@ -879,6 +888,7 @@ export async function funnels(db: Db, o: ReportOpts) {
     },
     configured: configured.map((f) => funnelCounts(visits, f)),
     forms: forms(visits),
+    since: await trackingSince(db, o.siteId, ['form_start', 'chat_click']),
     chat: {
       steps: chatSteps,
       fails: visits.reduce((n, v) => n + v.events.filter((e) => e.type === 'chat_fail').length, 0),
@@ -983,6 +993,8 @@ export async function quality(db: Db, o: ReportOpts) {
       reasons: top(reasons, 12),
     },
     team: { visits: Number(b.team), networks_today: Number(teamRows[0]?.today ?? 0), network_days: Number(teamRows[0]?.days ?? 0), included: o.includeStaff },
+    since: await trackingSince(db, o.siteId, QUALITY_EVENTS),
+    min_samples: VITALS_MIN_SAMPLES,
   };
 }
 

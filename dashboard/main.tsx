@@ -1,9 +1,10 @@
 import { render } from 'preact';
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import './styles.css';
 import { ApiError, api, ago, post, setSite, setSiteOrigin, useNow, useRefresh } from './lib.js';
 import { allStrips, allViews, viewFor, type RangeKey, type SiteInfo, type Status, type ViewContext } from './registry.js';
 import { go, hv, link, useHash } from './state.js';
+import { SEGMENT_LABELS, SegmentSelect } from './segments.js';
 import './views/index.js';
 
 function readPref<T>(key: string, fallback: T): T {
@@ -130,14 +131,14 @@ const DEFAULT_ACCENT_2 = '#e8d27f';
 
 /** The tab a site opens on when the URL names none: the last one used, else Overview. */
 function defaultTab(): string {
-  const remembered = readPref<string>('tab', 'overview');
-  return viewFor(remembered) && !viewFor(remembered)?.hidden ? remembered : 'overview';
+  const remembered = readPref<string>('tab', 'brief');
+  return viewFor(remembered) && !viewFor(remembered)?.hidden ? remembered : 'brief';
 }
 
 function Brand({ site }: { site: SiteInfo }) {
   const named = site.id !== 'default' || site.name !== 'Default';
   return (
-    <a class="brand" href={link({ t: 'overview' })}>
+    <a class="brand" href={link({ t: 'brief' })}>
       {site.brand.logo ? <img src={site.brand.logo} alt="" /> : !named && <Wordmark />}
       {named && <span class="brand-name">{site.name}</span>}
       <span class="brand-sub">analytics</span>
@@ -154,6 +155,29 @@ function Seg<T extends string>({ value, options, onPick, label }: { value: T; op
         </button>
       ))}
     </div>
+  );
+}
+
+const QUALITY: Array<[string, string]> = [
+  ['', 'Likely humans'],
+  ['engaged', 'Engaged visits'],
+  ['all', 'All visits'],
+];
+
+/** Which visits count: likely humans by default (no bots, empty or automated-looking visits). */
+function QualitySelect({ value, class: cls = '' }: { value: string; class?: string }) {
+  return (
+    <select
+      class={`pick ${value ? 'on' : ''} ${cls}`}
+      value={value}
+      onChange={(e) => go({ qt: (e.target as HTMLSelectElement).value || null }, { keep: true })}
+      aria-label="Which visits count"
+      title="Likely humans leaves out bots, hosting networks and far-away visits that never interacted, and visits that reported nothing"
+    >
+      {QUALITY.map(([k, l]) => (
+        <option value={k}>{l}</option>
+      ))}
+    </select>
   );
 }
 
@@ -180,7 +204,7 @@ function Shell({ status }: { status: Status }) {
   setSiteOrigin(firstHost ? `https://${firstHost}` : null);
 
   const t = hash.t ?? defaultTab();
-  const view = viewFor(t) ?? viewFor('overview') ?? allViews()[0]!;
+  const view = viewFor(t) ?? viewFor('brief') ?? allViews()[0]!;
   useEffect(() => {
     if (!view.hidden) writePref('tab', view.id);
   }, [view.id]);
@@ -191,6 +215,8 @@ function Shell({ status }: { status: Status }) {
   const host = hosts.includes(hash.h ?? '') ? hash.h! : '';
   const bots = hash.b === '1';
   const staff = hash.staff === '1';
+  const segment = SEGMENT_LABELS.has(hash.seg ?? '') ? hash.seg! : '';
+  const quality = hash.qt === 'all' || hash.qt === 'engaged' ? hash.qt : '';
   const ctx: ViewContext = {
     status,
     site,
@@ -199,9 +225,18 @@ function Shell({ status }: { status: Status }) {
     host,
     bots,
     staff,
+    segment,
+    quality,
     hash,
-    query: { range, ...(host ? { host } : {}), ...(bots ? { bots } : {}), ...(staff ? { staff } : {}), refresh: at },
+    query: { range, ...(segment ? { seg: segment } : {}), ...(quality ? { qt: quality } : {}), ...(host ? { host } : {}), ...(bots ? { bots } : {}), ...(staff ? { staff } : {}), refresh: at },
   };
+  const [sheet, setSheet] = useState(false);
+  const tabsRef = useRef<HTMLElement>(null);
+  // Keep the open tab visible in the scrolling tab strip.
+  useEffect(() => {
+    tabsRef.current?.querySelector('a.on')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [view.id]);
+  const filterCount = (host ? 1 : 0) + (bots ? 1 : 0) + (staff ? 1 : 0) + (quality ? 1 : 0);
 
   // Per-site brand colors.
   useEffect(() => {
@@ -232,9 +267,9 @@ function Shell({ status }: { status: Status }) {
           <div class="ctl">
             {status.sites.length > 1 && (
               <select
-                class="site-pick"
+                class="pick site-pick wide-only"
                 value={site.id}
-                onChange={(e) => go({ site: (e.target as HTMLSelectElement).value, t: view.hidden ? 'overview' : view.id, h: null })}
+                onChange={(e) => go({ site: (e.target as HTMLSelectElement).value, t: view.hidden ? 'brief' : view.id, h: null })}
                 aria-label="Site"
               >
                 {status.sites.map((s) => (
@@ -242,18 +277,29 @@ function Shell({ status }: { status: Status }) {
                 ))}
               </select>
             )}
-            <Seg label="Date range" value={range} options={RANGES.map(([k, l]) => [k, l])} onPick={(r) => go({ r }, { keep: true })} />
+            <span class="wide-only">
+              <Seg label="Date range" value={range} options={RANGES.map(([k, l]) => [k, l])} onPick={(r) => go({ r }, { keep: true })} />
+            </span>
+            <select class="pick narrow-only" value={range} onChange={(e) => go({ r: (e.target as HTMLSelectElement).value }, { keep: true })} aria-label="Date range">
+              {RANGES.map(([k, l]) => (
+                <option value={k}>{k === 'today' || k === 'all' ? l : `Last ${l}`}</option>
+              ))}
+            </select>
+            <SegmentSelect value={segment} onPick={(v) => go({ seg: v || null }, { keep: true })} />
+            <QualitySelect value={quality} class="wide-only" />
             {hosts.length > 1 && (
-              <Seg
-                label="Host"
-                value={host || '*'}
-                options={[...hosts.map((h): [string, string] => [h, h]), ['*', 'All hosts']]}
-                onPick={(h) => go({ h: h === '*' ? null : h }, { keep: true })}
-              />
+              <span class="wide-only">
+                <Seg
+                  label="Host"
+                  value={host || '*'}
+                  options={[...hosts.map((h): [string, string] => [h, h]), ['*', 'All hosts']]}
+                  onPick={(h) => go({ h: h === '*' ? null : h }, { keep: true })}
+                />
+              </span>
             )}
             <button
               type="button"
-              class="tg"
+              class="tg wide-only"
               aria-pressed={bots}
               onClick={() => go({ b: bots ? null : '1' }, { keep: true })}
               title="Automated traffic: crawlers, link previews, headless browsers, uptime monitors"
@@ -263,7 +309,7 @@ function Shell({ status }: { status: Status }) {
             {status.team_exclusion && (
               <button
                 type="button"
-                class="tg"
+                class="tg wide-only"
                 aria-pressed={staff}
                 onClick={() => go({ staff: staff ? null : '1' }, { keep: true })}
                 title="Visits from networks that opened a team site or signed in to this dashboard that day"
@@ -271,6 +317,9 @@ function Shell({ status }: { status: Status }) {
                 Team {staff ? 'included' : 'excluded'}
               </button>
             )}
+            <button type="button" class={`tg narrow-only ${filterCount ? 'on' : ''}`} aria-expanded={sheet} onClick={() => setSheet(true)}>
+              Filters{filterCount ? ` · ${filterCount}` : ''}
+            </button>
           </div>
           <div class="hd-end">
             <button type="button" class={`upd ${age > 600_000 ? 'stale' : ''}`} onClick={refresh} title="Data refreshes every minute. Click to refresh now.">
@@ -284,17 +333,17 @@ function Shell({ status }: { status: Status }) {
             </a>
             {!demo &&
               (status.auth_via === 'access' ? (
-                <a class="link" href="/cdn-cgi/access/logout" title={status.email ?? undefined}>
+                <a class="link wide-only" href="/cdn-cgi/access/logout" title={status.email ?? undefined}>
                   Sign out
                 </a>
               ) : (
-                <button class="link" onClick={logout}>
+                <button class="link wide-only" onClick={logout}>
                   Sign out
                 </button>
               ))}
           </div>
         </div>
-        <nav class="tabs" aria-label="Views">
+        <nav class="tabs" aria-label="Views" ref={tabsRef}>
           {tabs.map((v) => (
             <a href={link({ t: v.id })} aria-current={activeTab === v.id ? 'page' : undefined} class={activeTab === v.id ? 'on' : ''}>
               {v.label}
@@ -302,7 +351,75 @@ function Shell({ status }: { status: Status }) {
             </a>
           ))}
         </nav>
+        {segment && (
+          <div class="seg-banner">
+            Showing <b>{SEGMENT_LABELS.get(segment)}</b> only
+            <button type="button" class="link" onClick={() => go({ seg: null }, { keep: true })}>
+              Show everyone
+            </button>
+          </div>
+        )}
       </header>
+      {sheet && (
+        <div class="sheet-back" onClick={() => setSheet(false)}>
+          <div class="sheet" role="dialog" aria-modal="true" aria-label="Filters" onClick={(e) => e.stopPropagation()}>
+            <div class="sheet-head">
+              <h2>Filters</h2>
+              <button type="button" class="link" onClick={() => setSheet(false)}>
+                Done
+              </button>
+            </div>
+            {status.sites.length > 1 && (
+              <label class="field">
+                Site
+                <select class="pick" value={site.id} onChange={(e) => go({ site: (e.target as HTMLSelectElement).value, t: view.hidden ? 'brief' : view.id, h: null })}>
+                  {status.sites.map((s) => (
+                    <option value={s.id}>{s.name}</option>
+                  ))}
+                </select>
+              </label>
+            )}
+            <label class="field">
+              Count
+              <QualitySelect value={quality} />
+            </label>
+            {hosts.length > 1 && (
+              <label class="field">
+                Host
+                <select class="pick" value={host} onChange={(e) => go({ h: (e.target as HTMLSelectElement).value || null }, { keep: true })}>
+                  <option value="">All hosts</option>
+                  {hosts.map((h) => (
+                    <option value={h}>{h}</option>
+                  ))}
+                </select>
+              </label>
+            )}
+            <label class="switch">
+              <input type="checkbox" checked={bots} onChange={() => go({ b: bots ? null : '1' }, { keep: true })} />
+              Include bots
+            </label>
+            {status.team_exclusion && (
+              <label class="switch">
+                <input type="checkbox" checked={staff} onChange={() => go({ staff: staff ? null : '1' }, { keep: true })} />
+                Include team traffic
+              </label>
+            )}
+            {!demo && (
+              <p>
+                {status.auth_via === 'access' ? (
+                  <a class="link" href="/cdn-cgi/access/logout">
+                    Sign out{status.email ? ` (${status.email})` : ''}
+                  </a>
+                ) : (
+                  <button class="link" onClick={logout}>
+                    Sign out
+                  </button>
+                )}
+              </p>
+            )}
+          </div>
+        </div>
+      )}
       {allStrips().map((s) => (
         <s.component ctx={ctx} />
       ))}
