@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.0 (unreleased)
+
+- Added an optional local IP-to-ASN organization table builder and lookup module. Collector integration is pending.
+
 ## 0.3.1
 
 No migration.
