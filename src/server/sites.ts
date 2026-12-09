@@ -45,6 +45,20 @@ export type SiteSettings = {
   timezone?: string;
   /** Configured funnels for the Funnels view. */
   funnels?: FunnelDef[];
+  /** Outreach: the page recipients open to check that an email really came from you (e.g. `/contacted`). */
+  sender_check_page?: string;
+  /** Outreach: lead score page weights, `/pricing=15,/contact=10,/services/*=5`. */
+  intent_pages?: string;
+  /** Outreach: pages only campaign recipients are expected to open (city signal bonus), comma separated. */
+  campaign_pages?: string;
+  /** Outreach: the sender's own domains, never matched to a prospect, comma separated. */
+  own_domains?: string;
+  /** Outreach: home region for the city signal and forward detection, `US:NJ|New Jersey` (country:regions). */
+  home_region?: string;
+  /** Outreach: extra words that mark a network organization as a target account, comma separated. */
+  target_words?: string;
+  /** Outreach: event names (browser or server) that count as a contact conversion, comma separated. */
+  conversion_events?: string;
 };
 
 /** A funnel step matches a page (exact path, or a prefix ending in `*`) or an event type. */
@@ -139,6 +153,14 @@ const SETTING_PARSERS: { [K in keyof SiteSettings]-?: (v: unknown) => SiteSettin
   brand_accent_2: (v) => (typeof v === 'string' && HEX_RE.test(v.trim()) ? v.trim().toLowerCase() : undefined),
   timezone: parseTimezone,
   funnels: parseFunnels,
+  sender_check_page: (v) => (typeof v === 'string' && /^\/[A-Za-z0-9_./-]{0,199}$/.test(v.trim()) ? v.trim() : undefined),
+  intent_pages: (v) =>
+    typeof v === 'string' && v.length <= 1000 && /^\s*\/[^,=\s]*(=\d{1,3})?(\s*,\s*\/[^,=\s]*(=\d{1,3})?)*\s*$/.test(v) ? v.trim() : undefined,
+  campaign_pages: (v) => (typeof v === 'string' && v.length <= 1000 && /^\s*\/[^,\s]*(\s*,\s*\/[^,\s]*)*\s*$/.test(v) ? v.trim() : undefined),
+  own_domains: (v) => (typeof v === 'string' && v.length <= 1000 && /^[a-z0-9.,\s-]+$/i.test(v) && v.trim() ? v.trim().toLowerCase() : undefined),
+  home_region: (v) => (typeof v === 'string' && /^[A-Za-z]{2}(:[^:,]{1,60}(\|[^:|,]{1,60})*)?$/.test(v.trim()) ? v.trim() : undefined),
+  target_words: (v) => (typeof v === 'string' && v.length <= 1000 && v.trim() ? v.trim() : undefined),
+  conversion_events: (v) => (typeof v === 'string' && /^[A-Za-z0-9_:.,\s-]{1,500}$/.test(v) && v.trim() ? v.trim() : undefined),
 };
 
 function numberIn(v: unknown, min: number, max: number): number | undefined {

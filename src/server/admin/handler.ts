@@ -10,6 +10,7 @@ import { DEFAULT_SITE, loadSites, siteConfig, type Site } from '../sites.js';
 import { deleteVisitors, getSettings, pruneExpired, updateSettings } from '../retention.js';
 import { RateLimiter, readCookie, safeEqual, SESSION_COOKIE, SESSION_TTL_SECONDS, signSession, verifySession } from '../security.js';
 import * as api from './api.js';
+import { IMPORT_BODY_BYTES, OUTREACH_GET_ROUTES, OUTREACH_POST_ROUTES, OutreachInputError, outreachGet, outreachPost } from '../outreach/api.js';
 
 export type AdminOptions = {
   db?: Db;
@@ -252,6 +253,16 @@ export function createAdminHandler(options: AdminOptions = {}): Handler {
       const config = siteConfig(base, site);
       const scope = { siteId, includeStaff: url.searchParams.get('staff') === '1' };
 
+      if (req.method === 'GET' && OUTREACH_GET_ROUTES.includes(route)) {
+        try {
+          const data = await outreachGet(db, site, route, url);
+          return data ? json(data) : json({ error: 'not_found' }, { status: 404 });
+        } catch (err) {
+          if (err instanceof OutreachInputError) return json({ error: err.message }, { status: 400 });
+          throw err;
+        }
+      }
+
       if (req.method === 'GET') {
         const includeBots = url.searchParams.get('bots') === '1';
         switch (route) {
@@ -294,10 +305,19 @@ export function createAdminHandler(options: AdminOptions = {}): Handler {
 
       if (req.method !== 'POST') return text('Method not allowed', 405);
       if (!sameOrigin(req)) return text('Forbidden', 403);
-      if (demo && ['delete', 'prune', 'settings'].includes(route)) {
+      if (demo && ['delete', 'prune', 'settings', 'outreach_import'].includes(route)) {
         return json({ error: 'Disabled in demo mode' }, { status: 403 });
       }
-      const body = await readJsonObject(req, 16_384);
+      const body = await readJsonObject(req, route === 'outreach_import' ? IMPORT_BODY_BYTES : 16_384);
+      if (OUTREACH_POST_ROUTES.includes(route)) {
+        try {
+          const data = await outreachPost(db, site, route, body);
+          return data ? json(data) : json({ error: 'not_found' }, { status: 404 });
+        } catch (err) {
+          if (err instanceof OutreachInputError) return json({ error: err.message }, { status: 400 });
+          throw err;
+        }
+      }
       // Visitor commands only touch visitors of this site.
       const siteVids = async () => {
         const { rows } = await db.query<{ vid: string }>(`SELECT vid FROM visitors WHERE vid = ANY($1::text[]) AND site_id = $2`, [
