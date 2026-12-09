@@ -18,6 +18,7 @@ import { sampleSite } from '../demo/sample-site.js';
 import { DEMO_GOALS, seedDemo } from '../demo/seed.js';
 import { seedAnalyticsDemo } from '../demo/analytics-seed.js';
 import { outreachCommand } from './outreach.js';
+import { alertsCommand } from './alerts-command.js';
 import { seedDemoOutreach } from '../demo/outreach-seed.js';
 import { VERSION } from '../version.js';
 
@@ -35,6 +36,7 @@ Commands
   links              Manage named links: add | list | rm     (dossier links --help)
   inbox              Form submissions and chats: list | show | rm (dossier inbox --help)
   outreach           Outreach sends: import | list           (dossier outreach --help)
+  alerts             Alert rules: list | preset | set | run | test | log | detect (dossier alerts help)
   import aentech     Import AenTech's visits.jsonl / inbox.jsonl history (dossier import --help)
   prune              Delete data older than your retention settings
   notify-test        Send a sample "link opened" notification to DOSSIER_NOTIFY_URL
@@ -233,6 +235,9 @@ Next:
       return;
     case 'outreach':
       await outreachCommand(process.argv.slice(3));
+      return;
+    case 'alerts':
+      await alertsCommand(process.argv.slice(3));
       return;
     case 'notify-test': {
       const config = getConfig();
