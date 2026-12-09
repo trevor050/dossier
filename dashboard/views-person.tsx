@@ -15,6 +15,7 @@ import {
   plural,
   post,
   useApi,
+  getSiteOrigin,
 } from './lib.js';
 import { Dots, Goals, PersonRow } from './rows.js';
 
@@ -50,7 +51,7 @@ function Bars({ items, unit = 'time' }: { items: Array<{ key: string; label?: st
 }
 
 export function linkUrl(slug: string, path = '/'): string {
-  const u = new URL(path, location.origin);
+  const u = new URL(path, getSiteOrigin());
   u.searchParams.set('to', slug);
   return u.toString();
 }
@@ -179,6 +180,14 @@ export function LinkView({ id }: { id: string }) {
           >
             Delete link
           </button>
+          {link.test && (
+            <button
+              class="small danger"
+              onClick={() => confirm(`Delete the test link "${link.label}" and every visit that came through it?`) && update({ delete: true, purge: true })}
+            >
+              Delete with visits
+            </button>
+          )}
         </div>
       </header>
       {people.length === 1 ? (

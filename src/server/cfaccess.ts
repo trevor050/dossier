@@ -34,7 +34,10 @@ export class AccessError extends Error {}
 export type Fetcher = (url: string) => Promise<{ ok: boolean; status: number; json(): Promise<unknown> }>;
 
 export function teamOrigin(teamDomain: string): string {
-  const host = teamDomain.trim().replace(/^https?:\/\//i, '').replace(/\/.*$/, '').toLowerCase();
+  const raw = teamDomain.trim().toLowerCase();
+  const host = raw.replace(/^https?:\/\//, '').replace(/\/.*$/, '');
+  // Plain http only for a loopback issuer (local testing); a real Access team is always https.
+  if (raw.startsWith('http://') && /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(host)) return `http://${host}`;
   return `https://${host}`;
 }
 
