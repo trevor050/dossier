@@ -55,6 +55,23 @@ Bots never write identity edges.
 
 Dossier 0.1 combined edges *along* a path with noisy-or, so a chain of weak IP matches became more confident the longer it got. Paths now multiply, and noisy-or is only used across independent signals. Edge data in existing databases is compatible; grouping just becomes more conservative.
 
+## 3. Cookieless visitors (no grouping beyond a day)
+
+With `persist: 'none'`, and in `persist: 'link'` for anyone who has not arrived through a link, the browser keeps no ids. The collector derives the visitor id instead:
+
+```
+visitor id = "cl_" + SHA-256(daily salt, site host, IP address, user agent)
+session id = that visitor's session active in the last 30 minutes, or a new one
+```
+
+The salt is random, replaced every UTC day and deleted after a day (see [privacy.md](privacy.md#the-daily-salt)). So:
+
+- One person browsing several pages, or coming back an hour later, is one visitor that day.
+- The same person tomorrow is a new visitor. Nothing links the two, by design.
+- Two people on the same network with the same browser version on the same day are one visitor.
+
+Cookieless visitors write no identity edges at all, so they never appear in "How these visits were grouped" and can never be merged into a named person, even when they share a network with one. In `'link'` mode, a recipient's visits before they first used the link stay anonymous; from that visit on, their browser keeps a stable id and they are tracked as in section 1.
+
 ## Limits
 
 - Private/incognito windows usually start with empty storage, so without a link or fingerprint they look like a new person.

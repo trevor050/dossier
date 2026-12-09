@@ -1,25 +1,45 @@
 # What Dossier collects
 
-Dossier is meant to tell you what a specific person did on your site. That is personal data in most legal systems, and this page tries to be precise about it so you can disclose it accurately. It is not legal advice; you, as the person running Dossier, are responsible for telling visitors and for complying with the laws that apply to you (GDPR in the EU/UK, CCPA in California, and so on).
+Dossier is meant to tell you what a specific person did on your site. That is personal data in most legal systems, and this page tries to be precise about it so you can disclose it accurately and decide what you need (a privacy notice, a consent banner, neither). It is not legal advice; you, as the person running Dossier, are responsible for telling visitors and for complying with the laws that apply to you (GDPR and the ePrivacy rules in the EU/UK, CCPA in California, and so on).
+
+## At a glance, per mode
+
+The `persist` option ([setup](setup.md#privacy-modes)) decides how much is kept. "Anonymous visitor" means anyone in `'none'` mode, and anyone in `'link'` mode who has not arrived through a link tag in that browser.
+
+| | Anonymous visitor (`'none'`, untagged `'link'`) | Tracked visitor (`'localStorage'`, `'cookie'`, tagged `'link'`) |
+| --- | --- | --- |
+| Cookies | None | `dossier_scid` (first-party session cookie); with `'cookie'` also `dossier_vid` (one year) |
+| localStorage / sessionStorage | Nothing (except the opt-out flag, only if the visitor uses `?dossier=off`) | Visitor id, link tag, fingerprint id (if enabled) in localStorage; session id, last activity and the replay decision in sessionStorage |
+| Visitor id | `cl_` + a hash of a daily random salt, the site, the IP and the user agent; a new id every UTC day | A random id that lasts until the visitor clears site data |
+| IP address stored | IPv4 /24 or IPv6 /48 at most (nothing with `DOSSIER_IP_STORAGE=none`) | As set by `DOSSIER_IP_STORAGE`: full by default |
+| Reverse DNS, IPinfo, ipwho.is | Never | Only if enabled, and only with full IP storage (IPinfo / ipwho.is also with truncated storage, on the network address) |
+| Grouping into people | One day at most; never merged with anyone else | Across days, through the identity graph ([identity.md](identity.md)) |
+| Session replay, fingerprinting | Always off | Only if you enable them |
+| Events, time per section, scroll depth, pages, referrer, device, approximate location | Stored | Stored |
+
+### The daily salt
+
+For anonymous visitors the collector computes `SHA-256(salt, site host, IP, user agent)` and keeps 24 characters of it as the visitor id. The salt is 32 random bytes, created on the first visit of each UTC day, kept in the `dossier_salts` table and in memory, and deleted once it is more than a day old. After that, nobody, including you, can recompute which IP and browser produced a stored id or link it to the next day's. The stored id is still a pseudonymous identifier for the duration of your retention settings, and the events stored with it describe what that visitor did.
 
 ## Stored in your database
 
 | Data | Where it comes from | Why |
 | --- | --- | --- |
-| Visitor id (random UUID) | Created in the browser, kept in localStorage (or a cookie with `persist: 'cookie'`) | Recognize the same browser on later visits |
-| Session id | sessionStorage | Group one visit's events |
-| Session cookie id (`dossier_scid`) | First-party session cookie, cleared when the browser closes | Link visits within a browser session if localStorage is cleared |
-| Link tag (`?to=...`) | The URL you sent; then kept in localStorage | Attribute visits to the person you sent the link to |
-| IP address | The request | Bot detection, approximate location, grouping visits |
+| Visitor id | Created in the browser and kept in localStorage or a cookie; or, for anonymous visitors, derived by the collector as above | Recognize the same browser on later visits (tracked) or group one day's page loads (anonymous) |
+| Session id | sessionStorage; or derived by the collector (30 minutes of inactivity ends a session) | Group one visit's events |
+| Session cookie id (`dossier_scid`) | First-party session cookie, cleared when the browser closes (tracked visitors only) | Link visits within a browser session if localStorage is cleared |
+| Link tag (`?to=...`) | The URL you sent; then kept in localStorage for tracked visitors | Attribute visits to the person you sent the link to |
+| IP address (full, truncated or none) | The request | Bot detection, approximate location, grouping visits |
 | User agent, Accept-Language | Request headers | Browser/OS display, bot detection |
 | Screen size, time zone, language, `navigator.webdriver` | The tracker | Device display, bot detection |
 | Page path, referrer | The tracker | Where they came from, what they opened |
-| Events (see [setup.md](setup.md#what-gets-sent-automatically)) | The tracker | The timeline |
+| Events (see [setup.md](setup.md#what-gets-sent-automatically)) and your custom events | The tracker | The timeline and goals |
 | Time per section, scroll depth, active/idle time | The tracker | "What they looked at" |
-| Session replay (only if enabled and sampled) | rrweb, in the browser | Watching the visit back |
-| Fingerprint id (only if `fingerprint: true`) | FingerprintJS open source, in the browser | Linking visits across cleared storage |
+| Session replay (only if enabled and sampled, never for anonymous visitors) | rrweb, in the browser | Watching the visit back |
+| Fingerprint id (only if `fingerprint: true`, never for anonymous visitors) | FingerprintJS open source, in the browser | Linking visits across cleared storage |
 | Approximate location, network name | Vercel geo headers and/or the enrichment providers you enabled | Map, "where" line |
-| Reverse DNS hostname | Your DNS resolver | Network name, bot detection |
+| Reverse DNS hostname | Your DNS resolver (full IP storage only) | Network name, bot detection |
+| Notification log | The collector, when notifications are on | Making sure each link visit is announced once |
 
 Dossier does not read form contents (beyond what a replay would show, and replay masks all inputs by default), does not use third-party cookies, and does not follow people across other websites.
 
@@ -28,30 +48,47 @@ Dossier does not read form contents (beyond what a replay would show, and replay
 Nothing, by default, except:
 
 - **Your host and database provider** (Vercel, Neon, Supabase...), which process everything above as part of running your site.
-- **IPinfo**, only if you set `IPINFO_TOKEN`: receives visitor IP addresses.
-- **ipwho.is**, only if you set `DOSSIER_IPWHOIS=1`: receives visitor IP addresses.
-- **Your DNS resolver**, for reverse lookups (on by default, `DOSSIER_PTR=0` to disable): sees the IP addresses being looked up.
+- **IPinfo**, only if you set `IPINFO_TOKEN`: receives IP addresses of tracked visitors (the network address with truncated storage).
+- **ipwho.is**, only if you set `DOSSIER_IPWHOIS=1`: the same.
+- **Your DNS resolver**, for reverse lookups (on by default with full IP storage, `DOSSIER_PTR=0` to disable): sees the IP addresses being looked up.
+- **Your notification service** (ntfy, Discord, Slack or your webhook), only if you set `DOSSIER_NOTIFY_URL`: receives the link's label, the page, the approximate location, the browser and device of named-link visits, and a link to your dashboard. Notifications are only sent for named links, never for anonymous visitors without one.
 
 The tracker script, replay recorder and fingerprint library are all served from your own domain.
 
+## Do I need a consent banner?
+
+This depends on where you and your visitors are, so take it as orientation, not advice.
+
+- **Storing on the device.** EU and UK rules (the ePrivacy Directive, PECR) require consent before storing or reading information on a visitor's device unless it is strictly necessary for a service they asked for. Analytics ids in localStorage or cookies are generally not strictly necessary. In `'none'` mode, and for anonymous visitors in `'link'` mode, Dossier stores nothing on the device, which is the usual basis for running analytics without a banner. In `'localStorage'` and `'cookie'` modes it does store ids, and in `'link'` mode it does for the people you sent a link to.
+- **Processing personal data.** Under GDPR, the derived ids, truncated IPs and event history are still personal data, even if pseudonymous. You need a lawful basis (operators of cookieless analytics usually rely on legitimate interests) and a privacy notice that says what you collect.
+- **Named links.** You chose to track the person you sent the link to. Tell them, for example in the message that carries the link or on your privacy page, and remember they can forward it.
+
 ## Controls
 
+- **Modes**: `persist: 'none'` or `'link'` keeps anonymous visitors' devices untouched; see the table above.
+- **IP storage**: `DOSSIER_IP_STORAGE=truncated` or `none`.
 - **GPC and Do Not Track**: honored by default. A browser sending either is not tracked and no storage is written. Override with `respectPrivacySignals: false` only if you have a reason.
-- **Opt-out**: `?dossier=off` on any page stops tracking that browser permanently; `?dossier=on` reverses it. `optOut()` / `optIn()` from the client package let you build a toggle.
-- **Replay masking**: every input value is masked; `data-dossier-mask` masks text, `data-dossier-block` excludes an element entirely. Replay is off unless you set a sample rate.
-- **Fingerprinting**: off unless you set `fingerprint: true`.
-- **Retention**: configurable in Settings (defaults: 365 days for human visits, 30 for bots, 30 for replays). Expired rows are deleted during normal traffic, from Settings → "Run cleanup now", or with `npx dossier prune`. Cached IP lookups expire after 30 days.
-- **Deletion**: "Delete all data" on a person removes their visitor records, sessions, events, replays, IP history, identity links, and cached lookups for IPs nobody else used.
-- **Bots** are kept for 30 days by default so you can review the filter, and are never added to the identity graph.
+- **Opt-out**: `?dossier=off` on any page stops tracking that browser permanently; `?dossier=on` reverses it. `optOut()` / `optIn()` from the client package let you build a toggle. This is the one value written to storage in every mode, because the visitor asked for it.
+- **Replay masking**: every input value is masked; `data-dossier-mask` masks text, `data-dossier-block` excludes an element entirely. Replay is off unless you set a sample rate, and never runs for anonymous visitors.
+- **Fingerprinting**: off unless you set `fingerprint: true`, and never for anonymous visitors.
+- **Retention**: configurable in Settings (defaults: 365 days for human visits, 30 for bots, 30 for replays). Expired rows are deleted during normal traffic, from Settings → "Run cleanup now", or with `npx dossier prune`. Cached IP lookups expire after 30 days, daily salts after one day.
+- **Deletion**: "Delete all data" on a person removes their visitor records, sessions, events, replays, IP history, identity links, notification log and cached lookups for IPs nobody else used.
+- **Bots** are kept for 30 days by default so you can review the filter, and are never added to the identity graph or announced in notifications.
 
 ## Named links and identity
 
 Named links are the honest part: you know who you sent `?to=admissions-office` to, and the recipient's visit is attributed to that link. If they forward it, the forwarded visits show up under the same link as additional people.
 
-Visits without a link are grouped by inference: shared browser storage, session cookies, an optional fingerprint, and IP + browser matches that fade within hours. This can be wrong in both directions (a shared office network, a cleared browser). The dashboard shows what evidence linked any two visits.
+In full tracking mode, visits without a link are grouped by inference: shared browser storage, session cookies, an optional fingerprint, and IP + browser matches that fade within hours. This can be wrong in both directions (a shared office network, a cleared browser). The dashboard shows what evidence linked any two visits. Anonymous visitors in the cookieless modes are never grouped by inference.
 
 ## Suggested disclosure
 
-Something like this, adjusted to what you actually enabled:
+Something like this, adjusted to the mode and options you actually use.
 
-> This site uses a self-hosted analytics tool. It records which pages and sections you view, how long you stay, your approximate location, and your browser and device. If you arrived through a personal link, your visits are associated with that link. [Some sessions are recorded for replay, with form inputs masked.] Data is kept for up to [365] days and is not shared with third parties [except IPinfo, which receives IP addresses for location lookups]. Your browser's Global Privacy Control or Do Not Track setting is respected. To opt out, visit [yoursite.com/?dossier=off].
+For `'none'`, or `'link'` with anonymous visitors in mind:
+
+> This site uses self-hosted analytics that stores nothing on your device. It records which pages and sections are viewed and for how long, your approximate location, and your browser and device, under an identifier that changes every day and cannot be traced back to you. Your IP address is shortened before it is stored. Data is kept for up to [365] days and is not shared with third parties. If you arrived through a personal link I sent you, your visits are associated with that link and remembered in your browser so I can see when you come back. Your browser's Global Privacy Control or Do Not Track setting is respected. To opt out, visit [yoursite.com/?dossier=off].
+
+For full tracking:
+
+> This site uses a self-hosted analytics tool. It records which pages and sections you view, how long you stay, your approximate location, and your browser and device, and keeps an identifier in your browser to recognize return visits. If you arrived through a personal link, your visits are associated with that link. [Some sessions are recorded for replay, with form inputs masked.] Data is kept for up to [365] days and is not shared with third parties [except IPinfo, which receives IP addresses for location lookups]. Your browser's Global Privacy Control or Do Not Track setting is respected. To opt out, visit [yoursite.com/?dossier=off].
