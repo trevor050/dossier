@@ -399,3 +399,24 @@ describe('collector enrichment', () => {
     }
   });
 });
+
+describe('migration 6', () => {
+  it('builds its indexes in post, so --concurrently builds them outside the transaction', async () => {
+    const { MIGRATIONS } = await import('../src/server/migrations.js');
+    const m6 = MIGRATIONS.find((m) => m.id === 6)!;
+    expect(m6.sql).not.toMatch(/CREATE\s+INDEX/i);
+    expect(m6.post?.every((p) => p.includes('{{CONCURRENTLY}}'))).toBe(true);
+    const fresh = await createPgliteDb();
+    try {
+      const log: string[] = [];
+      await migrate(fresh, (l) => log.push(l), { concurrently: true });
+      expect(log.some((l) => l.includes('CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_sessions_site_org'))).toBe(true);
+      const { rows } = await fresh.query<{ indexname: string }>(
+        `SELECT indexname FROM pg_indexes WHERE indexname IN ('idx_sessions_site_updated', 'idx_sessions_site_org') ORDER BY 1`,
+      );
+      expect(rows.map((r) => r.indexname)).toEqual(['idx_sessions_site_org', 'idx_sessions_site_updated']);
+    } finally {
+      await fresh.close();
+    }
+  });
+});
