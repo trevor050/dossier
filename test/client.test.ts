@@ -356,6 +356,21 @@ describe('canvas apps that report sections with enter()/leave() (sections: false
     expect(views.map((e) => e.data)).toEqual([{ path: '/pricing', pvid: next.pageview_id }, { path: '/pricing?plan=pro' }]);
   });
 
+  it('does not wake an idle visitor when a script navigates (review P2 #10)', () => {
+    handle = initDossier({ sections: false });
+    present(10); // active, then nothing for a minute
+    vi.advanceTimersByTime(60_000);
+    history.pushState({}, '', '/automatic');
+    vi.advanceTimersByTime(20_000);
+    window.dispatchEvent(new Event('pagehide'));
+    expect(lastSummary().active_seconds).toBe(0);
+    // Real activity resumes the clock on the new page.
+    window.dispatchEvent(new Event('pointermove'));
+    vi.advanceTimersByTime(5_000);
+    window.dispatchEvent(new Event('pagehide'));
+    expect(lastSummary().active_seconds).toBe(5);
+  });
+
   it('keeps sections opened with enter() across an in-app navigation', () => {
     handle = initDossier({ sections: false });
     handle.enter('gallery');

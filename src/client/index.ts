@@ -747,7 +747,7 @@ function start(options: DossierOptions): Dossier {
   function startPageView(previous: string) {
     // The URL has already changed: the outgoing report names the page it is about.
     void send({ summary: true, page: previous });
-    clock = new ActivityClock(now(), idleAfterMs, document.visibilityState !== 'hidden');
+    clock = clock.next(now());
     dwell = dwell.next();
     pageviewId = randomId();
     pageviewStartedAt = new Date().toISOString();
