@@ -92,3 +92,7 @@ For `'none'`, or `'link'` with anonymous visitors in mind:
 For full tracking:
 
 > This site uses a self-hosted analytics tool. It records which pages and sections you view, how long you stay, your approximate location, and your browser and device, and keeps an identifier in your browser to recognize return visits. If you arrived through a personal link, your visits are associated with that link. [Some sessions are recorded for replay, with form inputs masked.] Data is kept for up to [365] days and is not shared with third parties [except IPinfo, which receives IP addresses for location lookups]. Your browser's Global Privacy Control or Do Not Track setting is respected. To opt out, visit [yoursite.com/?dossier=off].
+
+## Local network organization lookup
+
+The optional local ASN table uses iptoasn's public-domain ip2asn-combined dataset (PDDL 1.0). Lookups run locally and send no visitor IP to the dataset provider. The lookup returns only an ASN and organization name, and does not retain the input IP. It can be used for anonymous visitors, subject to the operator's applicable privacy obligations. The collector does not yet use or store these results; existing IP storage rules above still apply independently. See [setup](setup.md#local-network-organization-table).
