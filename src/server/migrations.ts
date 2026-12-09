@@ -415,6 +415,55 @@ export const MIGRATIONS: Migration[] = [
       `CREATE INDEX {{CONCURRENTLY}} IF NOT EXISTS idx_sessions_site_org ON sessions(site_id, net_org, started_at) WHERE net_org IS NOT NULL`,
     ],
   },
+  {
+    id: 7,
+    name: 'inbox-messages',
+    sql: `
+      -- The inbox: form submissions (posted by a site's backend) and chat lines (backend or the
+      -- opt-in browser chat capture). Kept until deleted; event retention never touches them.
+      CREATE TABLE IF NOT EXISTS messages (
+        id TEXT PRIMARY KEY,
+        -- Arrival order: orders lines that carry the same timestamp (a batch, a fast chat).
+        seq BIGINT GENERATED ALWAYS AS IDENTITY,
+        site_id TEXT NOT NULL DEFAULT 'default' REFERENCES sites(id),
+        -- The sender's own id for this message (e.g. its log line UUID), so retries never duplicate.
+        external_id TEXT,
+        kind TEXT NOT NULL CHECK (kind IN ('form', 'chat')),
+        thread TEXT,
+        sender TEXT CHECK (sender IN ('visitor', 'operator', 'bot', 'form')),
+        topic TEXT,
+        topic_label TEXT,
+        subject TEXT,
+        name TEXT,
+        email TEXT,
+        org TEXT,
+        phone TEXT,
+        fields JSONB,
+        body TEXT,
+        page TEXT,
+        delivery TEXT CHECK (delivery IN ('sent', 'send_failed', 'not_sent')),
+        provider TEXT,
+        staff BOOLEAN NOT NULL DEFAULT false,
+        -- Not foreign keys: a message outlives the session and visitor it was joined to.
+        session_id TEXT,
+        visitor_id TEXT,
+        joined_by TEXT,
+        net_hash TEXT,
+        network_org TEXT,
+        city TEXT,
+        region TEXT,
+        country TEXT,
+        host TEXT,
+        source TEXT NOT NULL DEFAULT 'server' CHECK (source IN ('server', 'browser')),
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+      CREATE INDEX IF NOT EXISTS idx_messages_site_created ON messages(site_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_messages_site_thread ON messages(site_id, thread, created_at) WHERE thread IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS idx_messages_visitor ON messages(visitor_id) WHERE visitor_id IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS idx_messages_site_email ON messages(site_id, lower(email)) WHERE email IS NOT NULL;
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_site_external ON messages(site_id, external_id) WHERE external_id IS NOT NULL;
+    `,
+  },
 ];
 
 export const LATEST_MIGRATION = MIGRATIONS[MIGRATIONS.length - 1]!.id;

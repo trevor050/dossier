@@ -148,11 +148,11 @@ export async function pruneExpired(db: Db, settings: Settings, batch = 1000): Pr
 
 /**
  * Permanently delete visitors and everything derived from them: sessions,
- * events, replays, IP history, identity edges and cached IP lookups that no
- * remaining session uses.
+ * events, replays, IP history, identity edges, inbox messages joined to them
+ * and cached IP lookups that no remaining session uses.
  */
-export async function deleteVisitors(db: Db, vids: string[]): Promise<{ visitors: number; sessions: number }> {
-  if (!vids.length) return { visitors: 0, sessions: 0 };
+export async function deleteVisitors(db: Db, vids: string[]): Promise<{ visitors: number; sessions: number; messages: number }> {
+  if (!vids.length) return { visitors: 0, sessions: 0, messages: 0 };
   const { rows: sessions } = await db.query<{
     sid: string;
     site_id: string;
@@ -182,6 +182,9 @@ export async function deleteVisitors(db: Db, vids: string[]): Promise<{ visitors
     [...nodes],
     siteIds,
   ]);
+  // Inbox messages joined to these visitors go too (subject requests). Messages never joined to a
+  // visitor are deleted by id or email address (`dossier inbox rm`).
+  const messages = await count(db, `DELETE FROM messages WHERE visitor_id = ANY($1::text[])`, [vids]);
   const removed = await count(db, `DELETE FROM visitors WHERE vid = ANY($1::text[])`, [vids]);
 
   if (ips.size) {
@@ -195,5 +198,5 @@ export async function deleteVisitors(db: Db, vids: string[]): Promise<{ visitors
       );
     }
   }
-  return { visitors: removed, sessions: sessions.length };
+  return { visitors: removed, sessions: sessions.length, messages };
 }

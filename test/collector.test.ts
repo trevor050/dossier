@@ -268,7 +268,7 @@ describe('retention and deletion', () => {
     await post(visit('visitor-stays', 'session-stays'));
 
     const res = await adminPost('delete', { vids: ['visitor-gone'] });
-    expect(await res.json()).toEqual({ visitors: 1, sessions: 1 });
+    expect(await res.json()).toEqual({ visitors: 1, sessions: 1, messages: 0 });
 
     for (const [table, where] of [
       ['visitors', `vid = 'visitor-gone'`],
@@ -282,7 +282,7 @@ describe('retention and deletion', () => {
       expect((await db.query(`SELECT 1 FROM ${table} WHERE ${where}`)).rows, table).toHaveLength(0);
     }
     expect((await db.query(`SELECT 1 FROM visitors WHERE vid = 'visitor-stays'`)).rows).toHaveLength(1);
-    expect(await deleteVisitors(db, [])).toEqual({ visitors: 0, sessions: 0 });
+    expect(await deleteVisitors(db, [])).toEqual({ visitors: 0, sessions: 0, messages: 0 });
   });
 
   it('prunes sessions and replays past their retention windows', async () => {
