@@ -2,6 +2,8 @@
 export type RequestContext = {
   /** Client IP as determined by the host (the Node adapter sets this; Vercel uses headers). */
   ip?: string;
+  /** Keeps work alive after the response (Cloudflare `ctx.waitUntil`, etc.). Vercel's is found automatically. */
+  waitUntil?: (promise: Promise<unknown>) => void;
 };
 
 export type Handler = (req: Request, ctx?: RequestContext) => Promise<Response>;

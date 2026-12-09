@@ -14,10 +14,13 @@ import {
   type Handler,
   type RequestContext,
 } from './http.js';
+import { cookielessSid, cookielessVid, dailySalt } from './cookieless.js';
 import { buildIdentityEdges, upsertIdentityEdges } from './identity.js';
+import { storedIp, stricter, truncateIp } from './ipstore.js';
 import { resolveLinkId } from './links.js';
 import { assertSchemaReady, SchemaNotReadyError } from './migrations.js';
 import { makeDisplayName } from './names.js';
+import { inBackground, notifyLinkVisit } from './notify.js';
 import { getSettings, pruneExpired } from './retention.js';
 import { RateLimiter } from './security.js';
 import { LEGACY_PAGEVIEW, rollupPageViews, type PageViewRow, type PageViewSummary } from './rollup.js';
@@ -141,7 +144,7 @@ export function createCollectHandler(options: CollectOptions = {}): Handler {
       await assertSchemaReady(db);
       const isReplay = url.searchParams.get('kind') === 'replay';
       const body = await readJson(req, isReplay ? LIMITS.replayBodyBytes : LIMITS.collectBodyBytes);
-      const status = isReplay ? await ingestReplay(db, body, config) : await ingestEvents(db, req, body, ip, config);
+      const status = isReplay ? await ingestReplay(db, body, config) : await ingestEvents(db, req, body, ip, config, ctx);
       return empty(status, cors);
     } catch (err) {
       if (err instanceof HttpError) return text(err.message, err.status, cors);
@@ -156,27 +159,48 @@ export function createCollectHandler(options: CollectOptions = {}): Handler {
   };
 }
 
-async function ingestEvents(db: Db, req: Request, body: unknown, ip: string | null, config: DossierConfig): Promise<number> {
+async function ingestEvents(
+  db: Db,
+  req: Request,
+  body: unknown,
+  ip: string | null,
+  config: DossierConfig,
+  ctx?: RequestContext,
+): Promise<number> {
   const parsed = parseCollect(body);
   if (!parsed.ok) throw new HttpError(400, parsed.error);
-  const input = parsed.value;
+  const input = { ...parsed.value };
   if (input.internal) return 204;
 
   const userAgent = (req.headers.get('user-agent') ?? '').slice(0, 500);
   const acceptLanguage = (req.headers.get('accept-language') ?? '').slice(0, 200);
 
+  // A cookieless browser stores nothing, so its ids are derived here from a daily salt,
+  // the site, the IP and the user agent. It never carries a cookie or fingerprint id.
+  const cookieless = input.cookieless;
+  if (cookieless) {
+    const site = hostFromUrl(req.headers.get('origin')) ?? hostFromUrl(req.headers.get('referer')) ?? req.headers.get('host') ?? hostFromUrl(req.url) ?? '';
+    input.vid = cookielessVid(await dailySalt(db), site, ip ?? '', userAgent);
+    input.sid = await cookielessSid(db, input.vid);
+    input.scid = null;
+    input.fpid = null;
+  }
+  // What may be written to the database. The raw IP is only used in memory (rate limit, hashing, lookups).
+  const ipPolicy = cookieless ? stricter(config.ipStorage, 'truncated') : config.ipStorage;
+  const keptIp = storedIp(ip, ipPolicy);
+
   const existing = (
-    await db.query<{ is_bot: boolean | null; ipinfo: Record<string, unknown> | null; event_count: number }>(
-      `SELECT is_bot, ipinfo, event_count FROM sessions WHERE sid = $1`,
+    await db.query<{ is_bot: boolean | null; ipinfo: Record<string, unknown> | null; event_count: number; link_id: string | null }>(
+      `SELECT is_bot, ipinfo, event_count, link_id FROM sessions WHERE sid = $1`,
       [input.sid],
     )
   ).rows[0];
 
   let highVelocity = false;
-  if (ip && !existing) {
+  if (keptIp && !existing) {
     const { rows } = await db.query<{ n: number }>(
       `SELECT COUNT(*)::int AS n FROM sessions WHERE ip = $1 AND started_at > NOW() - INTERVAL '60 seconds'`,
-      [ip],
+      [keptIp],
     );
     highVelocity = Number(rows[0]?.n ?? 0) >= 25;
   }
@@ -194,11 +218,14 @@ async function ingestEvents(db: Db, req: Request, body: unknown, ip: string | nu
   const prelim = computeBotScore(botBase, config.botThreshold);
 
   // Enrich once per session. Skip third-party lookups for obvious bots to save quota.
+  // Cookieless visits are never sent to third parties. Truncated storage looks up the
+  // network address only, and skips reverse DNS because hostnames often spell out the full IP.
   let details: IpDetails | null = null;
   let ptr: string | null = null;
-  if (!existing && ip) {
-    if (!prelim.isBot) details = await lookupIp(db, ip, config).catch(() => null);
-    ptr = await lookupPtr(db, ip, config).catch(() => null);
+  if (!existing && ip && !cookieless && ipPolicy !== 'none') {
+    const lookupAddress = ipPolicy === 'full' ? ip : truncateIp(ip);
+    if (!prelim.isBot && lookupAddress) details = await lookupIp(db, lookupAddress, config).catch(() => null);
+    if (ipPolicy === 'full') ptr = await lookupPtr(db, ip, config).catch(() => null);
   }
   const org = details?.org ?? (typeof existing?.ipinfo?.org === 'string' ? existing.ipinfo.org : null);
   const bot = computeBotScore({ ...botBase, org }, config.botThreshold);
@@ -210,8 +237,8 @@ async function ingestEvents(db: Db, req: Request, body: unknown, ip: string | nu
 
   await db.query(
     `INSERT INTO visitors (vid, display_name, first_ip, last_ip, first_user_agent, last_user_agent,
-                           first_referrer, last_referrer, first_ref_tag, last_ref_tag, first_fingerprint_id, last_fingerprint_id, ptr)
-     VALUES ($1, $2, $3, $3, $4, $4, $5, $5, $6, $6, $7, $7, $8)
+                           first_referrer, last_referrer, first_ref_tag, last_ref_tag, first_fingerprint_id, last_fingerprint_id, ptr, cookieless)
+     VALUES ($1, $2, $3, $3, $4, $4, $5, $5, $6, $6, $7, $7, $8, $9)
      ON CONFLICT (vid) DO UPDATE SET
        last_seen_at = NOW(),
        last_ip = COALESCE(EXCLUDED.last_ip, visitors.last_ip),
@@ -220,14 +247,15 @@ async function ingestEvents(db: Db, req: Request, body: unknown, ip: string | nu
        last_ref_tag = COALESCE(EXCLUDED.last_ref_tag, visitors.last_ref_tag),
        last_fingerprint_id = COALESCE(EXCLUDED.last_fingerprint_id, visitors.last_fingerprint_id),
        ptr = COALESCE(EXCLUDED.ptr, visitors.ptr)`,
-    [input.vid, makeDisplayName(input.vid), ip, userAgent, input.referrer, input.refTag, input.fpid, ptr],
+    [input.vid, makeDisplayName(input.vid), keptIp, userAgent, input.referrer, input.refTag, input.fpid, ptr, cookieless],
   );
 
-  const { rows: sessionRows } = await db.query<{ is_bot: boolean; event_count: number }>(
+  const { rows: sessionRows } = await db.query<{ is_bot: boolean; event_count: number; link_id: string | null }>(
     `INSERT INTO sessions (sid, vid, session_cookie_id, fingerprint_id, ref_tag, link_id, started_at, ip, ptr, user_agent,
-                           accept_language, referrer, page, is_mobile, orientation, geo, ipinfo, device, bot_score, bot_reasons, is_bot)
+                           accept_language, referrer, page, is_mobile, orientation, geo, ipinfo, device, bot_score, bot_reasons, is_bot,
+                           cookieless)
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16::jsonb, $17::jsonb, $18::jsonb, $19, $20,
-             COALESCE((SELECT bot_override FROM visitors WHERE vid = $2), $21))
+             COALESCE((SELECT bot_override FROM visitors WHERE vid = $2), $21), $22)
      ON CONFLICT (sid) DO UPDATE SET
        updated_at = NOW(),
        ref_tag = COALESCE(sessions.ref_tag, EXCLUDED.ref_tag),
@@ -239,7 +267,7 @@ async function ingestEvents(db: Db, req: Request, body: unknown, ip: string | nu
        bot_score = GREATEST(COALESCE(sessions.bot_score, 0), EXCLUDED.bot_score),
        bot_reasons = CASE WHEN EXCLUDED.bot_score > COALESCE(sessions.bot_score, 0) THEN EXCLUDED.bot_reasons ELSE sessions.bot_reasons END,
        is_bot = COALESCE((SELECT bot_override FROM visitors WHERE vid = sessions.vid), COALESCE(sessions.is_bot, false) OR EXCLUDED.is_bot)
-     RETURNING is_bot, event_count`,
+     RETURNING is_bot, event_count, link_id`,
     [
       input.sid,
       input.vid,
@@ -248,7 +276,7 @@ async function ingestEvents(db: Db, req: Request, body: unknown, ip: string | nu
       input.refTag,
       linkId,
       startedAt.toISOString(),
-      ip,
+      keptIp,
       ptr,
       userAgent,
       acceptLanguage,
@@ -262,26 +290,45 @@ async function ingestEvents(db: Db, req: Request, body: unknown, ip: string | nu
       bot.score,
       bot.reasons.join(', '),
       bot.isBot,
+      cookieless,
     ],
   );
   const session = sessionRows[0]!;
 
-  if (ip) {
+  if (keptIp) {
     await db.query(
       `INSERT INTO session_ips (sid, ip) VALUES ($1, $2)
        ON CONFLICT (sid, ip) DO UPDATE SET last_seen_at = NOW(), hit_count = session_ips.hit_count + 1`,
-      [input.sid, ip],
+      [input.sid, keptIp],
     );
   }
 
-  if (!session.is_bot) {
+  // Cookieless visitors stay out of the identity graph, so they can never be merged with anyone.
+  if (!session.is_bot && !cookieless) {
     await upsertIdentityEdges(
       db,
-      buildIdentityEdges({ vid: input.vid, scid: input.scid, fpid: input.fpid, ip, userAgent }),
+      buildIdentityEdges({ vid: input.vid, scid: input.scid, fpid: input.fpid, ip: keptIp, userAgent }),
     );
   }
 
   await insertEvents(db, input, Number(session.event_count ?? 0), config.maxEventsPerSession);
+
+  // The first request of a session that carries a named link may be news for the operator.
+  if (session.link_id && !session.is_bot && !existing?.link_id && config.notifyUrls.length) {
+    await inBackground(
+      notifyLinkVisit(db, config, {
+        linkId: session.link_id,
+        vid: input.vid,
+        sid: input.sid,
+        page: input.page,
+        referrer: input.referrer,
+        geo,
+        userAgent,
+        requestUrl: req.url,
+      }),
+      ctx?.waitUntil,
+    );
+  }
 
   if (input.summary) {
     await storePageSummary(db, input, input.summary);

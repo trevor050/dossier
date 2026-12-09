@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { Storage } from 'happy-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { initDossier, isOptedOut, optIn, type Dossier } from '../src/client/index.js';
+import { initDossier, isOptedOut, optIn, resolvePersist, type Dossier } from '../src/client/index.js';
 
 // Node 25+ defines its own global localStorage/sessionStorage, which are unusable without
 // --localstorage-file and shadow the ones happy-dom would provide. Use happy-dom's explicitly
@@ -91,7 +91,8 @@ describe('initDossier', () => {
     expect(location.search).toBe(''); // but the tag is still removed from the URL
     setNavigator({ globalPrivacyControl: false, doNotTrack: '1' });
     expect(initDossier().enabled).toBe(false);
-    expect(initDossier({ respectPrivacySignals: false, sections: false }).enabled).toBe(true);
+    handle = initDossier({ respectPrivacySignals: false, sections: false });
+    expect(handle.enabled).toBe(true);
   });
 
   it('supports a persistent opt-out via ?dossier=off, and back in via ?dossier=on', () => {
@@ -121,6 +122,138 @@ describe('initDossier', () => {
     const types = sent.flatMap((s) => (s.body.events as Array<{ type: string }>).map((e) => e.type));
     expect(types).toEqual(expect.arrayContaining(['visit', 'download_resume', 'section_enter']));
     expect(sent.at(-1)!.body.summary).toMatchObject({ interactions: 0 });
+    optIn();
+  });
+});
+
+describe('persistence modes', () => {
+  /** Record every write to cookies, localStorage and sessionStorage during `fn`. */
+  async function writesDuring(fn: () => Promise<void> | void): Promise<string[]> {
+    const writes: string[] = [];
+    // happy-dom storages are proxies (assigning a method stores an item), so patch the prototypes.
+    // `window.localStorage` (read by privacy.ts) and the global can be different objects under Node 25+.
+    const sessions = new Set<object>([sessionStorage, window.sessionStorage]);
+    const protos = [...new Set([localStorage, sessionStorage, window.localStorage, window.sessionStorage].map((x) => Object.getPrototypeOf(x) as typeof localStorage))];
+    const originals = protos.map((p) => ({ p, set: p.setItem, remove: p.removeItem }));
+    for (const { p, set, remove } of originals) {
+      const name = (store: object) => (sessions.has(store) ? 'sessionStorage' : 'localStorage');
+      p.setItem = function (this: typeof localStorage, k: string, v: string) {
+        writes.push(`${name(this)}:${k}`);
+        return set.call(this, k, v);
+      };
+      p.removeItem = function (this: typeof localStorage, k: string) {
+        writes.push(`${name(this)}-:${k}`);
+        return remove.call(this, k);
+      };
+    }
+    let owner: object | null = document;
+    while (owner && !Object.getOwnPropertyDescriptor(owner, 'cookie')) owner = Object.getPrototypeOf(owner) as object | null;
+    const cookie = Object.getOwnPropertyDescriptor(owner!, 'cookie')!;
+    Object.defineProperty(document, 'cookie', {
+      configurable: true,
+      get: () => cookie.get!.call(document),
+      set: (v: string) => {
+        writes.push(`cookie:${v.split('=')[0]}`);
+        cookie.set!.call(document, v);
+      },
+    });
+    try {
+      await fn();
+    } finally {
+      for (const { p, set, remove } of originals) Object.assign(p, { setItem: set, removeItem: remove });
+      delete (document as unknown as Record<string, unknown>).cookie;
+    }
+    return writes;
+  }
+
+  const clearCookies = () => {
+    for (const c of document.cookie.split('; ').filter(Boolean)) document.cookie = `${c.split('=')[0]}=; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/`;
+  };
+  beforeEach(clearCookies);
+  afterEach(clearCookies);
+
+  it('resolves link mode by whether this browser has a link tag', () => {
+    expect(resolvePersist('link', false)).toBe('none');
+    expect(resolvePersist('link', true)).toBe('localStorage');
+    expect(resolvePersist(undefined, false)).toBe('localStorage');
+    expect(resolvePersist('cookie', false)).toBe('cookie');
+    expect(resolvePersist('none', true)).toBe('none');
+  });
+
+  it("persist: 'none' writes nothing, sends cookieless visits and turns off replay and fingerprinting", async () => {
+    setUrl('/work?to=someone');
+    const writes = await writesDuring(async () => {
+      handle = initDossier({ persist: 'none', replay: 1, fingerprint: true, sections: false });
+      handle.track('contact_intent', { kind: 'email' });
+      handle.enter('projects');
+      await handle.flush();
+      window.dispatchEvent(new Event('pagehide'));
+      handle.stop();
+      handle = null;
+    });
+    expect(writes).toEqual([]);
+    expect(Object.keys(localStorage)).toEqual([]);
+    expect(Object.keys(sessionStorage)).toEqual([]);
+    expect(document.cookie).toBe('');
+    expect(document.querySelector('script[src*="asset="]')).toBeNull(); // no recorder, no fingerprint library
+    const body = sent[0]!.body;
+    expect(body).toMatchObject({ cookieless: true, ref_tag: 'someone' });
+    expect(body.scid).toBeUndefined();
+    expect(body.fpid).toBeUndefined();
+    expect(location.search).toBe('');
+
+    // A second page load has no memory of the first.
+    sent = [];
+    setUrl('/');
+    handle = initDossier({ persist: 'none', sections: false });
+    await handle.flush();
+    expect(sent[0]!.body.vid).not.toBe(body.vid);
+    expect(sent[0]!.body.ref_tag).toBeUndefined();
+  });
+
+  it("persist: 'link' writes nothing for a visitor without a link tag", async () => {
+    setUrl('/');
+    const writes = await writesDuring(async () => {
+      handle = initDossier({ persist: 'link', replay: 1, fingerprint: true, sections: false });
+      await handle.flush();
+      handle.stop();
+      handle = null;
+    });
+    expect(writes).toEqual([]);
+    expect(localStorage.length + sessionStorage.length).toBe(0);
+    expect(document.cookie).toBe('');
+    expect(sent[0]!.body.cookieless).toBe(true);
+  });
+
+  it("persist: 'link' keeps the visitor of a named link, on this and later visits", async () => {
+    setUrl('/?to=recruiter');
+    handle = initDossier({ persist: 'link', sections: false });
+    await handle.flush();
+    const first = sent[0]!.body;
+    expect(first.cookieless).toBeUndefined();
+    expect(first).toMatchObject({ ref_tag: 'recruiter' });
+    expect(typeof first.scid).toBe('string');
+    expect(localStorage.getItem('dossier_to')).toBe('recruiter');
+    handle.stop();
+
+    // Back later without the tag: still the same visitor, still attributed.
+    sessionStorage.clear();
+    sent = [];
+    setUrl('/');
+    handle = initDossier({ persist: 'link', sections: false });
+    await handle.flush();
+    expect(sent[0]!.body).toMatchObject({ vid: first.vid, ref_tag: 'recruiter' });
+    expect(sent[0]!.body.cookieless).toBeUndefined();
+  });
+
+  it('still lets a cookieless visitor opt out, which is the one write it asked for', async () => {
+    setUrl('/?dossier=off');
+    const writes = await writesDuring(() => {
+      expect(initDossier({ persist: 'none' }).enabled).toBe(false);
+    });
+    expect(isOptedOut()).toBe(true);
+    expect(writes.filter((w) => !w.endsWith(':dossier_opt_out'))).toEqual([]);
+    expect(document.cookie).toBe('');
     optIn();
   });
 });

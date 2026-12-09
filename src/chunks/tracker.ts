@@ -26,7 +26,7 @@ if (el && !window.dossier) {
   if (d.sections) opts.sections = d.sections === 'false' ? false : d.sections;
   if (d.linkParam) opts.linkParam = d.linkParam.split(',').map((s) => s.trim());
   if (d.respectPrivacySignals === 'false') opts.respectPrivacySignals = false;
-  if (d.persist === 'cookie') opts.persist = 'cookie';
+  if (d.persist === 'cookie' || d.persist === 'none' || d.persist === 'link') opts.persist = d.persist;
   window.dossier = Object.assign(initDossier(opts), { optIn });
 } else if (!window.dossier) {
   window.dossier = Object.assign(initDossier(), { optIn, optOut });

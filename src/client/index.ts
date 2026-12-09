@@ -37,9 +37,18 @@ export type DossierOptions = {
   fingerprint?: boolean;
   /** Inactivity after which time stops counting as active. Default 30s. */
   idleAfterMs?: number;
-  /** Where the long-lived visitor id lives. Default `localStorage`. */
-  persist?: 'localStorage' | 'cookie';
+  /**
+   * Where the tracker keeps its ids. Default `localStorage`.
+   * - `localStorage` / `cookie`: a long-lived visitor id in that store, a session id in sessionStorage.
+   * - `none`: nothing is written to cookies or storage. Ids live in memory for one page load and the
+   *   collector groups page loads by a daily salted hash. Fingerprinting and replay are turned off.
+   * - `link`: like `none` until the visitor arrives through a named link (or already did, in this
+   *   browser); from then on like `localStorage`.
+   */
+  persist?: Persist;
 };
+
+export type Persist = 'localStorage' | 'cookie' | 'none' | 'link';
 
 export type Dossier = {
   /** Whether this page view is being tracked. */
@@ -155,6 +164,12 @@ function readParams(params: string[], strip: boolean): { tag: string | null; cle
   return { tag, clean };
 }
 
+/** The store a page load actually uses: `link` becomes `localStorage` for tagged browsers and `none` for everyone else. */
+export function resolvePersist(persist: Persist | undefined, tagged: boolean): Exclude<Persist, 'link'> {
+  if (persist === 'link') return tagged ? 'localStorage' : 'none';
+  return persist === 'cookie' || persist === 'none' ? persist : 'localStorage';
+}
+
 /**
  * Start tracking. Returns a handle for custom events and section attribution.
  * Safe to call during SSR (returns a no-op) and never throws.
@@ -178,23 +193,32 @@ function start(options: DossierOptions): Dossier {
   // Disabled browsers get no storage writes at all.
   if (ignored() || isOptedOut() || (options.respectPrivacySignals !== false && privacySignal())) return noop;
 
-  if (params.tag) safe(() => localStorage.setItem(K.tag, params.tag!), undefined);
-  const tag = params.tag ?? safe(() => localStorage.getItem(K.tag), null);
+  // `link` keeps nothing until a named link arrives (now, or on an earlier visit in this browser).
+  const storedTag = safe(() => localStorage.getItem(K.tag), null);
+  const persist = resolvePersist(options.persist, Boolean(params.tag || storedTag));
+  const stores = persist !== 'none';
+
+  if (params.tag && stores) safe(() => localStorage.setItem(K.tag, params.tag!), undefined);
+  // A cookieless visit still reports a tag in the URL for this page load; the collector keeps it on the session.
+  const tag = params.tag ?? (stores ? storedTag : null);
 
   const endpoint = options.endpoint ?? '/api/collect';
   const replayEndpoint = withQuery(endpoint, { kind: 'replay' });
-  const persist = options.persist ?? 'localStorage';
   const idleAfterMs = options.idleAfterMs ?? 30_000;
   const sectionSelector = options.sections === false ? null : (options.sections ?? '[data-section], section[id]');
-  const replayOpts: ReplayOptions | null =
-    typeof options.replay === 'number'
+  // Replay and fingerprinting both need storage to work, and are identifying: never without it.
+  const replayOpts: ReplayOptions | null = !stores
+    ? null
+    : typeof options.replay === 'number'
       ? { sampleRate: options.replay }
       : options.replay && typeof options.replay === 'object'
         ? options.replay
         : null;
+  const fingerprint = stores && options.fingerprint === true;
 
   // ---- identity -----------------------------------------------------------
   const vid = (() => {
+    if (!stores) return randomId();
     const existing =
       persist === 'cookie'
         ? readCookie(K.vid)
@@ -206,22 +230,29 @@ function start(options: DossierOptions): Dossier {
   })();
 
   const now = () => Date.now();
-  let sid = safe(() => sessionStorage.getItem(K.sid), null);
-  const lastSeen = Number(safe(() => sessionStorage.getItem(K.sidSeen), null) ?? 0);
+  let sid = stores ? safe(() => sessionStorage.getItem(K.sid), null) : null;
+  const lastSeen = Number((stores ? safe(() => sessionStorage.getItem(K.sidSeen), null) : null) ?? 0);
   if (!sid || !ID_RE.test(sid) || now() - lastSeen > SESSION_GAP_MS) {
     sid = randomId();
-    safe(() => sessionStorage.setItem(K.sid, sid!), undefined);
-    safe(() => sessionStorage.removeItem(K.replay), undefined);
+    if (stores) {
+      safe(() => sessionStorage.setItem(K.sid, sid!), undefined);
+      safe(() => sessionStorage.removeItem(K.replay), undefined);
+    }
   }
-  const touchSession = () => safe(() => sessionStorage.setItem(K.sidSeen, String(now())), undefined);
+  const touchSession = () => {
+    if (stores) safe(() => sessionStorage.setItem(K.sidSeen, String(now())), undefined);
+  };
   touchSession();
 
-  let scid = readCookie(K.scid);
-  if (!scid || !ID_RE.test(scid)) {
-    scid = randomId();
-    safe(() => writeCookie(K.scid, scid!), undefined);
+  let scid: string | null = null;
+  if (stores) {
+    scid = readCookie(K.scid);
+    if (!scid || !ID_RE.test(scid)) {
+      scid = randomId();
+      safe(() => writeCookie(K.scid, scid!), undefined);
+    }
   }
-  let fpid = options.fingerprint ? safe(() => localStorage.getItem(K.fp), null) : null;
+  let fpid = fingerprint ? safe(() => localStorage.getItem(K.fp), null) : null;
 
   // ---- state --------------------------------------------------------------
   const clock = new ActivityClock(now(), idleAfterMs, document.visibilityState !== 'hidden');
@@ -269,8 +300,9 @@ function start(options: DossierOptions): Dossier {
     return {
       vid,
       sid: sid!,
-      scid: scid!,
+      ...(scid ? { scid } : {}),
       ...(fpid ? { fpid } : {}),
+      ...(stores ? {} : { cookieless: true }),
       ...(tag ? { ref_tag: tag } : {}),
       page: location.pathname + location.search,
       ...(document.referrer ? { referrer: trimLong(document.referrer, 1000) } : {}),
@@ -483,7 +515,7 @@ function start(options: DossierOptions): Dossier {
   on(window, 'popstate', onNavigate);
 
   // ---- fingerprint (opt-in) -----------------------------------------------
-  if (options.fingerprint && !fpid) {
+  if (fingerprint && !fpid) {
     void loadScript(withQuery(endpoint, { asset: 'fingerprint', v: VERSION }))
       .then(() => window.__dossierFingerprint?.load())
       .then((agent) => agent?.get())
