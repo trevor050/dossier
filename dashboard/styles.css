@@ -2746,6 +2746,12 @@ table.t td a:hover {
 .ib-chat .from-operator .ib-chat-who {
   color: var(--accent);
 }
+.ib-chat .ib-via {
+  color: var(--muted);
+  font-weight: 500;
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+}
 .ib-chat-text {
   white-space: pre-wrap;
   overflow-wrap: anywhere;

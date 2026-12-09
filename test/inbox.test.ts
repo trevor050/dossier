@@ -5,7 +5,7 @@ import { groupItems, inboxList, visitSource, type InboxDetail, type InboxList } 
 import { CHAT_LINES_PER_MINUTE, createCollectHandler } from '../src/server/collect.js';
 import { clearSaltCache } from '../src/server/cookieless.js';
 import { createPgliteDb, type Db } from '../src/server/db.js';
-import { onInboxMessage, parseMessage, parseMessages, storeMessage, toInboxMessage, type InboxEvent } from '../src/server/messages.js';
+import { isUnverifiedReply, onInboxMessage, parseMessage, parseMessages, storeMessage, toInboxMessage, type InboxEvent } from '../src/server/messages.js';
 import { migrate } from '../src/server/migrations.js';
 import { storedEventType } from '../src/server/validate.js';
 import { clearTeamMemo } from '../src/server/network.js';
@@ -296,6 +296,25 @@ describe('server ingest (?kind=message)', () => {
     expect(rows[0]!.visitor_id).toBe('v-known-sid-1');
   });
 
+  it('leaves a message unattached when its IP\'s day salt is gone, instead of joining on page and time alone', async () => {
+    // A visit three days ago: that day's network salt no longer exists.
+    await db.exec(`
+      INSERT INTO visitors (vid, display_name, site_id) VALUES ('v-old-net-1', 'Old', 'shop');
+      INSERT INTO sessions (sid, vid, started_at, page, site_id) VALUES ('old-net-1', 'v-old-net-1', NOW() - INTERVAL '3 days' - INTERVAL '5 minutes', '/pricing', 'shop');
+      INSERT INTO events (sid, vid, ts, type, page, site_id) VALUES ('old-net-1', 'v-old-net-1', NOW() - INTERVAL '3 days' - INTERVAL '4 minutes', 'visit', '/pricing', 'shop');`);
+    const ts = new Date(Date.now() - 3 * 86_400_000).toISOString();
+    // With an IP there is no network to compare: never attached.
+    expect((await posted(form({ ip: freshIp(), page: '/pricing', ts }))).messages[0]).toMatchObject({ session_id: null, joined_by: null });
+    // Without one, the unambiguous page rule still applies (control).
+    expect((await posted(form({ page: '/pricing', ts }))).messages[0]).toMatchObject({ session_id: 'old-net-1', joined_by: 'page' });
+  });
+
+  it('never attaches to a named session that started after the message', async () => {
+    await visit('later-session-1', ['/'], freshIp(), { startedSecondsAgo: 60 });
+    expect((await posted(form({ sid: 'later-session-1', ts: ago(600) }))).messages[0]).toMatchObject({ session_id: null });
+    expect((await posted(form({ sid: 'later-session-1', ts: ago(30) }))).messages[0]).toMatchObject({ session_id: 'later-session-1', joined_by: 'sid' });
+  });
+
   it('copies place and network from the joined session when the backend sends none', async () => {
     const ip = freshIp();
     await db.query(`SELECT 1`);
@@ -374,7 +393,57 @@ describe('chat capture (?kind=chat)', () => {
     ]);
     expect(msgs[0]).toMatchObject({ name: 'Robin Tech', email: 'robin@example.org', org: 'Maple Park', host: 'shop.example' });
     expect(msgs[1]!.body).toBe('Do you do district-wide MFA?\nThanks');
+    // The operator line keeps its role but is marked as captured in a browser: unverified.
+    expect(msgs.map(isUnverifiedReply)).toEqual([false, false, true]);
     expect(JSON.stringify(rows)).not.toContain(ip);
+  });
+
+  it('tells listeners which lines are verified: server-key lines are, browser-captured ones are not', async () => {
+    const seen: InboxEvent[] = [];
+    const off = onInboxMessage((e) => void seen.push(e));
+    try {
+      const ip = freshIp();
+      await visit('verify-1', ['/'], ip);
+      await chat({ vid: 'v-verify-1', sid: 'verify-1', from: 'operator', text: 'browser says operator' }, ip);
+      await posted({ kind: 'chat', thread: 'verify-1', from: 'operator', body: 'server says operator' });
+    } finally {
+      off();
+    }
+    expect(seen.map((e) => [e.message.body, e.message.source, e.verified, isUnverifiedReply(e.message)])).toEqual([
+      ['browser says operator', 'browser', false, true],
+      ['server says operator', 'server', true, false],
+    ]);
+  });
+
+  it('lets a browser add only to its own conversations', async () => {
+    const [ipA, ipB] = [freshIp(), freshIp()];
+    await visit('owner-a', ['/'], ipA);
+    await visit('intruder-b', ['/'], ipB);
+    expect((await chat({ vid: 'v-owner-a', sid: 'owner-a', thread: 'widget-77', text: 'mine' }, ipA)).status).toBe(204);
+    // Another visitor cannot append to it, nor post into another session's default thread.
+    expect((await chat({ vid: 'v-intruder-b', sid: 'intruder-b', thread: 'widget-77', from: 'operator', text: 'fake reply' }, ipB)).status).toBe(409);
+    expect((await chat({ vid: 'v-intruder-b', sid: 'intruder-b', thread: 'owner-a', from: 'operator', text: 'fake reply' }, ipB)).status).toBe(409);
+    // The owner continues, also from a later session of the same visitor.
+    expect((await chat({ vid: 'v-owner-a', sid: 'owner-a', thread: 'widget-77', text: 'still me' }, ipA)).status).toBe(204);
+    await browser('https://shop.example', { vid: 'v-owner-a', sid: 'owner-a-2', page: '/', events: [{ type: 'visit', ts: ago(5), seq: 0 }] }, ipA);
+    expect((await chat({ vid: 'v-owner-a', sid: 'owner-a-2', thread: 'widget-77', text: 'new tab' }, ipA)).status).toBe(204);
+    const { rows } = await db.query<{ body: string; session_id: string }>(`SELECT body, session_id FROM messages ORDER BY seq`);
+    expect(rows).toEqual([
+      { body: 'mine', session_id: 'owner-a' },
+      { body: 'still me', session_id: 'owner-a' },
+      { body: 'new tab', session_id: 'owner-a-2' },
+    ]);
+    // A thread a backend started (not joined to this visitor) is not the browser's to append to.
+    await posted({ kind: 'chat', thread: 'server-thread-1', body: 'from the backend' });
+    expect((await chat({ vid: 'v-owner-a', sid: 'owner-a', thread: 'server-thread-1', text: 'hijack' }, ipA)).status).toBe(409);
+  });
+
+  it('lets lines sent before the session was stored continue from the same network only', async () => {
+    const [ip, other] = [freshIp(), freshIp()];
+    expect((await chat({ vid: 'v-early-1', sid: 'early-session-1', thread: 'early-conv', text: 'first' }, ip)).status).toBe(204);
+    expect((await chat({ vid: 'v-early-1', sid: 'early-session-1', thread: 'early-conv', text: 'second' }, ip)).status).toBe(204);
+    expect((await chat({ vid: 'v-early-2', sid: 'early-session-2', thread: 'early-conv', text: 'other network' }, other)).status).toBe(409);
+    expect((await db.query(`SELECT 1 FROM messages`)).rows).toHaveLength(2);
   });
 
   it('uses the widget conversation id as the thread when given', async () => {
@@ -551,12 +620,40 @@ describe('inbox list', () => {
     let data = await api<InboxList>('inbox');
     expect(data.items).toHaveLength(60);
     expect(data.matching).toBe(70);
+    expect(data.next).toEqual(expect.any(String));
+    const second = await api<InboxList>('inbox', { cursor: data.next! });
+    expect(second.items.map((i) => i.subject)).toEqual(Array.from({ length: 10 }, (_, i) => `Old ${i + 10}`));
+    expect(second.next).toBeNull();
     data = await api<InboxList>('inbox', { all: '1' });
     expect(data.items).toHaveLength(70);
+    expect(data.next).toBeNull();
+    // A deep-linked item beyond the page is fetched on its own and shown first.
     const last = old.messages[19]!.id;
     data = await api<InboxList>('inbox', { focus: last });
-    expect(data.items).toHaveLength(70);
-    expect(data.items.at(-1)!.key).toBe(`m:${last}`);
+    expect(data.items).toHaveLength(61);
+    expect(data.items[0]!.key).toBe(`m:${last}`);
+  });
+
+  it('pages, searches and deep-links across more than 10,000 messages (no scan cap)', async () => {
+    await db.exec(`
+      INSERT INTO messages (id, site_id, kind, subject, body, created_at)
+      SELECT 'msg_bulk_' || g, 'shop', 'form', 'Bulk ' || g, CASE WHEN g = 1 THEN 'the oldest one mentions zebrafish' ELSE 'filler' END,
+             NOW() - (g * INTERVAL '1 minute')
+        FROM generate_series(1, 10050) AS g`);
+    // The oldest row is the 10,050th newest: search and focus still find it.
+    expect((await api<InboxList>('inbox', { q: 'zebrafish' })).items.map((i) => i.key)).toEqual(['m:msg_bulk_1']);
+    const focused = await api<InboxList>('inbox', { focus: 'msg_bulk_1' });
+    expect(focused.items[0]!.key).toBe('m:msg_bulk_1');
+    expect(focused.stats.total).toBe(10050);
+    // Keyset pages cover every item exactly once.
+    const seen = new Set<string>();
+    let cursor: string | null = null;
+    do {
+      const page: InboxList = await api<InboxList>('inbox', { limit: '1000', ...(cursor ? { cursor } : {}) });
+      for (const i of page.items) seen.add(i.key);
+      cursor = page.next;
+    } while (cursor);
+    expect(seen.size).toBe(10050);
   });
 
   it('badge counts items new in 24 hours, without team tests', async () => {
@@ -666,6 +763,42 @@ describe('retention and deletion', () => {
     expect((await db.query(`SELECT site_id FROM messages`)).rows).toEqual([{ site_id: 'blog' }]);
   });
 
+  it('deleting by email removes whole conversations and forms that name the address, atomically, with counts', async () => {
+    // A chat whose pre-chat form gave the address; the team's replies carry no email at all.
+    await posted({ messages: [
+      { kind: 'chat', thread: 'conv-email', from: 'form', fields: { 'Email address': 'Robin@Example.org', Name: 'Robin' }, ts: ago(300) },
+      { kind: 'chat', thread: 'conv-email', from: 'visitor', body: 'question', ts: ago(200) },
+      { kind: 'chat', thread: 'conv-email', from: 'operator', body: 'answer', ts: ago(100) },
+    ] });
+    await posted(form({ email: 'robin@example.org', subject: 'column match' }));
+    await posted(form({ email: null, name: 'Robin', fields: { contact: ' robin@example.org ' }, subject: 'field match' }));
+    await posted(form({ email: 'someone@example.org', subject: 'keep' }));
+    await posted({ kind: 'chat', thread: 'conv-other', body: 'mentions robin@example.org in text only' });
+    const res = await adminPost('inbox_delete', { email: 'ROBIN@example.org' });
+    expect(await res.json()).toMatchObject({ ok: true, messages: 5, forms: 2, chats: 1 });
+    expect((await db.query(`SELECT subject, thread FROM messages ORDER BY seq`)).rows).toEqual([
+      { subject: 'keep', thread: null },
+      { subject: null, thread: 'conv-other' },
+    ]);
+  });
+
+  it('deleting a visitor removes their whole conversations, including lines not joined to them', async () => {
+    const ip = freshIp();
+    await visit('conv-owner-1', ['/'], ip);
+    // The team's greeting arrives first and joins nothing; the visitor's reply joins the session.
+    await posted({ kind: 'chat', thread: 'conv-v', from: 'bot', body: 'Hi!', ts: ago(120) });
+    await posted({ kind: 'chat', thread: 'conv-v', from: 'visitor', body: 'hello', sid: 'conv-owner-1', ts: ago(60) });
+    const { rows: before } = await db.query<{ visitor_id: string | null }>(`SELECT visitor_id FROM messages ORDER BY seq`);
+    expect(before).toEqual([{ visitor_id: null }, { visitor_id: 'v-conv-owner-1' }]);
+    expect(await (await adminPost('inbox_delete', { visitor: 'v-conv-owner-1' })).json()).toMatchObject({ messages: 2, chats: 1, forms: 0 });
+
+    await visit('conv-owner-2', ['/'], ip);
+    await posted({ kind: 'chat', thread: 'conv-w', from: 'bot', body: 'Hi!', ts: ago(120) });
+    await posted({ kind: 'chat', thread: 'conv-w', from: 'visitor', body: 'hello', sid: 'conv-owner-2', ts: ago(60) });
+    expect((await deleteVisitors(db, ['v-conv-owner-2'])).messages).toBe(2);
+    expect((await db.query(`SELECT 1 FROM messages`)).rows).toEqual([]);
+  });
+
   it('deleting a visitor deletes their messages; retention never prunes messages', async () => {
     await visit('old-visit-1', ['/contact'], freshIp());
     await posted(form({ sid: 'old-visit-1', subject: 'joined' }));
@@ -724,8 +857,8 @@ describe('dossier inbox (CLI)', () => {
     expect(r.out).toMatch(/visitor: hello from chat[\s\S]*operator: hi back/);
     expect((await run(['show', 'm:nope'])).code).toBe(1);
 
-    expect((await run(['rm', 't:conv-cli'])).out).toBe('Deleted 2 messages.');
-    expect((await run(['rm', '--email', 'pat@example.org'])).out).toBe('Deleted 2 messages.');
+    expect((await run(['rm', 't:conv-cli'])).out).toBe('Deleted 1 conversation (2 messages).');
+    expect((await run(['rm', '--email', 'pat@example.org'])).out).toBe('Deleted 2 forms (2 messages).');
     expect((await run(['rm'])).code).toBe(1);
     expect((await run(['frobnicate'])).code).toBe(1);
   });

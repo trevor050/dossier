@@ -366,6 +366,8 @@ export function createAdminHandler(options: AdminOptions = {}): Handler {
                 topic: url.searchParams.has('topic') ? (url.searchParams.get('topic') ?? '').slice(0, 60) || null : null,
                 focus: q(url, 'focus'),
                 all: url.searchParams.get('all') === '1',
+                limit: Number(url.searchParams.get('limit')) || undefined,
+                cursor: q(url, 'cursor'),
               }),
             );
           }
@@ -437,7 +439,7 @@ export function createAdminHandler(options: AdminOptions = {}): Handler {
           const email = typeof body.email === 'string' && body.email.includes('@') && body.email.length <= 254 ? body.email : null;
           if (!key && !visitor && !email) return json({ error: 'missing key, visitor or email' }, { status: 400 });
           const deleted = await deleteMessages(db, siteId, key ? { key } : visitor ? { visitor } : { email });
-          return deleted ? json({ ok: true, deleted }) : json({ error: 'not_found' }, { status: 404 });
+          return deleted.messages ? json({ ok: true, deleted: deleted.messages, ...deleted }) : json({ error: 'not_found' }, { status: 404 });
         }
         case 'settings':
           return json({ settings: await updateSettings(db, body) });

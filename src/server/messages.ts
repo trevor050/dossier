@@ -4,9 +4,10 @@ import type { Db } from './db.js';
 import { HttpError, hostFromUrl, json, logError, normalizeIp, readJson, type RequestContext } from './http.js';
 import { joinSession, type JoinRule } from './join.js';
 import { assertSchemaReady, SchemaNotReadyError } from './migrations.js';
-import { isTeamNetwork, networkHashesBetween } from './network.js';
+import { isTeamNetwork, networkHashesBetween, networkHashOn } from './network.js';
 import { inBackground } from './notify.js';
 import { RateLimiter } from './security.js';
+import { SID_SKEW_MS } from './server-events.js';
 import { siteForServerKey, type Site } from './sites.js';
 import { cleanString, type ChatInput, type Result } from './validate.js';
 
@@ -347,6 +348,12 @@ export type InboxEvent = {
   message: InboxMessage;
   /** First stored line of its chat thread (always true for forms). Rules batch chats per thread with it. */
   newThread: boolean;
+  /**
+   * Sent by the site's backend with its server key. False for chat lines captured in a browser
+   * (`message.source === 'browser'`): anyone could have posted those, so an alert should not
+   * present a browser "operator" line as your team's.
+   */
+  verified: boolean;
 };
 export type InboxListener = (event: InboxEvent) => void | Promise<void>;
 
@@ -377,11 +384,19 @@ async function announce(event: InboxEvent, ctx?: RequestContext): Promise<void> 
 
 // ---- storage ---------------------------------------------------------------------
 
-type SessionInfo = { sid: string; vid: string; staff: boolean; geo: Record<string, unknown> | null; ipinfo: Record<string, unknown> | null; net_hash: string | null };
+type SessionInfo = {
+  sid: string;
+  vid: string;
+  staff: boolean;
+  geo: Record<string, unknown> | null;
+  ipinfo: Record<string, unknown> | null;
+  net_hash: string | null;
+  started_at: Date | string;
+};
 
 async function sessionInfo(db: Db, siteId: string, sid: string): Promise<SessionInfo | null> {
   const { rows } = await db.query<SessionInfo>(
-    `SELECT sid, vid, staff, geo, ipinfo, net_hash FROM sessions WHERE sid = $1 AND site_id = $2`,
+    `SELECT sid, vid, staff, geo, ipinfo, net_hash, started_at FROM sessions WHERE sid = $1 AND site_id = $2`,
     [sid, siteId],
   );
   return rows[0] ?? null;
@@ -408,11 +423,18 @@ export async function storeMessage(db: Db, site: Site, m: MessageInput, opts: St
     if (rows[0]) return { message: toInboxMessage(rows[0]), duplicate: true };
   }
 
+  // The message's own-day network hash. With an IP whose day's salt is gone, no network can be
+  // compared, and joining on page and time alone would ignore what the caller told us: the join
+  // rules are skipped and the message stays unattached (as server events do).
+  const ownHash = m.ip ? await networkHashOn(db, m.ip, m.ts) : null;
+  const networkUnknown = Boolean(m.ip) && !ownHash;
+
   let session: SessionInfo | null = null;
   let joined: InboxMessage['joined_by'] = null;
   if (m.sid) {
-    session = await sessionInfo(db, site.id, m.sid);
-    if (session) joined = 'sid';
+    const named = await sessionInfo(db, site.id, m.sid);
+    // Never attach to a session that started after the message (beyond the clock-skew allowance).
+    if (named && m.ts.getTime() >= new Date(named.started_at).getTime() - SID_SKEW_MS) [session, joined] = [named, 'sid'];
   }
   // A chat thread is one conversation: later lines follow the session its earlier lines joined.
   let newThread = true;
@@ -427,8 +449,8 @@ export async function storeMessage(db: Db, site: Site, m: MessageInput, opts: St
       if (session) joined = 'thread';
     }
   }
-  const netHashes = m.ip ? await networkHashesBetween(db, m.ip, new Date(m.ts.getTime() - 30 * 60_000), m.ts) : [];
-  if (!session) {
+  if (!session && !networkUnknown) {
+    const netHashes = m.ip ? await networkHashesBetween(db, m.ip, new Date(m.ts.getTime() - 30 * 60_000), m.ts) : [];
     const vidOk = m.vid ? (await db.query(`SELECT 1 FROM visitors WHERE vid = $1 AND site_id = $2`, [m.vid, site.id])).rows.length > 0 : false;
     const match = await joinSession(db, { siteId: site.id, ts: m.ts, page: m.page, netHashes, vid: vidOk ? m.vid : null });
     if (match) {
@@ -437,8 +459,9 @@ export async function storeMessage(db: Db, site: Site, m: MessageInput, opts: St
     }
   }
 
-  const ownHash = netHashes[netHashes.length - 1] ?? session?.net_hash ?? null;
-  const staff = m.staff || session?.staff === true || site.settings.team === true || (await isTeamNetwork(db, ownHash));
+  // Without an IP, the joined session's network stands in for the message's.
+  const netHash = ownHash ?? (m.ip ? null : (session?.net_hash ?? null));
+  const staff = m.staff || session?.staff === true || site.settings.team === true || (await isTeamNetwork(db, netHash));
   const geo = session?.geo ?? session?.ipinfo ?? null;
   const placeOf = (k: string) => (geo && typeof geo[k] === 'string' && geo[k] ? (geo[k] as string) : null);
   const hasOwnPlace = Boolean(m.city || m.region || m.country);
@@ -475,7 +498,7 @@ export async function storeMessage(db: Db, site: Site, m: MessageInput, opts: St
       session?.sid ?? null,
       session?.vid ?? null,
       joined,
-      ownHash,
+      netHash,
       org ? org.slice(0, 120) : null,
       hasOwnPlace ? m.city : placeOf('city'),
       hasOwnPlace ? m.region : placeOf('region'),
@@ -494,7 +517,7 @@ export async function storeMessage(db: Db, site: Site, m: MessageInput, opts: St
     return { message: toInboxMessage(again.rows[0]!), duplicate: true };
   }
   const message = toInboxMessage(rows[0]);
-  if (!opts.quiet) await announce({ site, message, newThread: m.kind === 'form' || newThread }, opts.ctx);
+  if (!opts.quiet) await announce({ site, message, newThread: m.kind === 'form' || newThread, verified: message.source === 'server' }, opts.ctx);
   return { message, duplicate: false };
 }
 
@@ -519,9 +542,24 @@ export function headerPlace(req: Request): { city: string | null; region: string
   };
 }
 
+/** Who a chat thread belongs to: the sessions and visitors its lines joined, and their networks. */
+async function threadOwner(db: Db, siteId: string, thread: string) {
+  const { rows } = await db.query<{ session_id: string | null; visitor_id: string | null; net_hash: string | null; source: string }>(
+    `SELECT session_id, visitor_id, net_hash, source FROM messages WHERE site_id = $1 AND kind = 'chat' AND thread = $2`,
+    [siteId, thread],
+  );
+  const set = (k: 'session_id' | 'visitor_id' | 'net_hash') => new Set(rows.map((r) => r[k]).filter((v): v is string => !!v));
+  return { exists: rows.length > 0, sids: set('session_id'), vids: set('visitor_id'), nets: set('net_hash'), browserOnly: rows.every((r) => r.source === 'browser') };
+}
+
 /**
  * A chat line from the tracker (`?kind=chat` on a site with `chat_capture`). The thread is the
  * widget's conversation id when it gives one, else the visitor's session.
+ *
+ * Lines from a browser are unverified: anyone can post them, so they are stored with
+ * `source: 'browser'` (operator and bot lines are shown as captured in the browser), and a browser
+ * may only start or add to its own conversations. A thread that already belongs to another session
+ * or visitor, or a widget thread id equal to another session's id, is refused (returns null).
  */
 export async function storeChatCapture(
   db: Db,
@@ -531,7 +569,24 @@ export async function storeChatCapture(
   chat: ChatInput,
   sid: string,
   ctx?: RequestContext,
-): Promise<StoreResult> {
+): Promise<StoreResult | null> {
+  const thread = chat.thread ?? sid;
+  if (thread !== sid) {
+    // Squatting another session's default thread (its sid) would lock that visitor out of their own chat.
+    const { rows } = await db.query(`SELECT 1 FROM sessions WHERE site_id = $1 AND sid = $2`, [site.id, thread]);
+    if (rows.length) return null;
+  }
+  const owner = await threadOwner(db, site.id, thread);
+  if (owner.exists) {
+    const own = await sessionInfo(db, site.id, sid);
+    const hash = await networkHashOn(db, ip, chat.ts);
+    const mine =
+      thread === sid ||
+      (own != null && (owner.sids.has(own.sid) || owner.vids.has(own.vid))) ||
+      // Lines sent before the session was stored carry no session yet: the same network may continue them.
+      (!owner.sids.size && !owner.vids.size && owner.browserOnly && hash != null && owner.nets.has(hash));
+    if (!mine) return null;
+  }
   const fields = chat.fields ? messageFields(chat.fields) : null;
   const contact = contactFromFields(fields);
   const place = headerPlace(req);
@@ -542,7 +597,7 @@ export async function storeChatCapture(
       externalId: null,
       kind: 'chat',
       ts: chat.ts,
-      thread: chat.thread ?? sid,
+      thread,
       from: chat.event === 'form' ? 'form' : (chat.from ?? 'visitor'),
       topic: null,
       topicLabel: null,
@@ -565,6 +620,11 @@ export async function storeChatCapture(
     },
     { source: 'browser', ctx },
   );
+}
+
+/** A team (operator or bot) line captured in a visitor's browser: shown, but not verified. */
+export function isUnverifiedReply(m: Pick<InboxMessage, 'source' | 'from'>): boolean {
+  return m.source === 'browser' && (m.from === 'operator' || m.from === 'bot');
 }
 
 const limiter = new RateLimiter(600, 60_000);

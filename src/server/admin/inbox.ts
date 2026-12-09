@@ -8,9 +8,9 @@ import { rollupPageViews, type PageViewRow } from '../rollup.js';
  * `m:<message id>` and `t:<thread id>`; a chat line's message key resolves to its thread.
  */
 
-/** Rows the list reads at most (newest first). Inboxes are small; this bounds a runaway one. */
-export const INBOX_SCAN_LIMIT = 10_000;
 export const INBOX_PAGE = 60;
+/** Largest page the list returns (`all` and `limit` are capped here; page on with `cursor`). */
+export const INBOX_MAX_PAGE = 1000;
 const NEW_MS = 86_400_000;
 
 export type InboxItem = {
@@ -49,16 +49,22 @@ export type InboxFilter = {
   /** `failed` = send_failed or not_sent. */
   delivery?: 'sent' | 'failed' | null;
   topic?: string | null;
-  /** Always include this item (a deep link), whatever the filters and the page size. */
+  /** Always include this item (a deep link), whatever the filters and the page. */
   focus?: string | null;
+  /** Items per page (default INBOX_PAGE, at most INBOX_MAX_PAGE). `all` asks for the largest page. */
+  limit?: number;
   all?: boolean;
+  /** `next` of the previous page. */
+  cursor?: string | null;
   now?: number;
 };
 
 export type InboxList = {
   items: InboxItem[];
-  /** Items matching the filters (the list may show fewer: `all` lifts the page size). */
+  /** Items matching the filters, across every page. */
   matching: number;
+  /** Cursor for the next page, null on the last one. */
+  next: string | null;
   stats: { total: number; new_24h: number; not_emailed: number; staff: number; chats: number; forms: number };
   topics: Array<{ topic: string; label: string; count: number }>;
   focus: string | null;
@@ -66,7 +72,6 @@ export type InboxList = {
 
 type ListRow = Omit<InboxMessage, 'body'> & { body: string | null };
 
-const isFailed = (d: Delivery | null) => d === 'send_failed' || d === 'not_sent';
 
 function firstLine(s: string | null | undefined): string {
   const t = String(s ?? '').replace(/\s+/g, ' ').trim();
@@ -164,70 +169,124 @@ export async function resolveItemKey(db: Db, siteId: string, key: string | null 
   return rows[0]?.k ?? (key.startsWith('m:') ? key : null);
 }
 
+/** Item-level rows: one per form and per chat thread, with what filtering, ordering and stats need. */
+const ITEMS_CTE = `
+  items AS (
+    SELECT ${ITEM_KEY_SQL} AS k,
+           MAX(created_at) AS at,
+           -- Keyset position: newest activity first, arrival order breaking ties (microseconds, exact).
+           (EXTRACT(EPOCH FROM MAX(created_at)) * 1000000)::bigint AS at_us,
+           MAX(seq) AS s,
+           bool_or(staff) AS staff,
+           MAX(delivery) FILTER (WHERE NOT (kind = 'chat' AND thread IS NOT NULL)) AS delivery,
+           (array_agg(topic ORDER BY created_at, seq) FILTER (WHERE topic IS NOT NULL))[1] AS topic,
+           (array_agg(topic_label ORDER BY created_at, seq) FILTER (WHERE topic_label IS NOT NULL))[1] AS topic_label,
+           bool_or($2::text IS NOT NULL AND concat_ws(' ', subject, name, email, org, phone, body, topic, topic_label, page,
+                   network_org, city, fields::text) ILIKE $2::text) AS hit
+      FROM messages WHERE site_id = $1
+     GROUP BY 1
+  ),
+  visible AS (SELECT * FROM items WHERE $3::boolean OR NOT staff OR k = $4::text)`;
+
+/** Filters over `visible` ($5 kind, $6 delivery, $7 has topic filter, $8 topic, $2 search). */
+const MATCH_SQL = `
+  ($5::text IS NULL OR ($5::text = 'chat') = (k LIKE 't:%'))
+  AND ($6::text IS NULL OR ($6::text = 'sent' AND delivery = 'sent') OR ($6::text = 'failed' AND delivery IN ('send_failed', 'not_sent')))
+  AND (NOT $7::boolean OR COALESCE(topic, '') = COALESCE($8::text, ''))
+  AND ($2::text IS NULL OR hit)`;
+
+const LIST_COLUMNS = `id, site_id, external_id, kind, thread, sender, topic, topic_label, subject, name, email, org, phone, fields,
+  left(body, 400) AS body, page, delivery, provider, staff, session_id, visitor_id, joined_by, network_org,
+  city, region, country, host, source, created_at`;
+
+/** Lines of the given items, grouped into items, in the order of `keys`. */
+async function loadItems(db: Db, siteId: string, keys: string[], now: number): Promise<InboxItem[]> {
+  if (!keys.length) return [];
+  const ids = keys.filter((k) => k.startsWith('m:')).map((k) => k.slice(2));
+  const threads = keys.filter((k) => k.startsWith('t:')).map((k) => k.slice(2));
+  const { rows } = await db.query<Record<string, unknown>>(
+    `SELECT ${LIST_COLUMNS} FROM messages
+      WHERE site_id = $1 AND (id = ANY($2::text[]) OR (kind = 'chat' AND thread = ANY($3::text[])))
+      ORDER BY created_at DESC, seq DESC`,
+    [siteId, ids, threads],
+  );
+  const byKey = new Map(groupItems(rows.map(toInboxMessage), now).map((i) => [i.key, i]));
+  return keys.map((k) => byKey.get(k)).filter((i): i is InboxItem => !!i);
+}
+
+/** `<microseconds>.<seq>` of an item's newest line: where the next page starts. */
+export function encodeCursor(atUs: string | number, seq: string | number): string {
+  return `${atUs}.${seq}`;
+}
+function decodeCursor(c: string | null | undefined): [string, string] | null {
+  const m = c ? /^(\d{1,20})\.(\d{1,20})$/.exec(c) : null;
+  return m ? [m[1]!, m[2]!] : null;
+}
+
+/**
+ * One page of the inbox, filtered and ordered in SQL (keyset on the newest line of each item),
+ * plus totals for the whole inbox. A deep-linked item is fetched on its own and always shown.
+ */
 export async function inboxList(db: Db, siteId: string, f: InboxFilter = {}): Promise<InboxList> {
   const now = f.now ?? Date.now();
-  const { rows } = await db.query<Record<string, unknown>>(
-    `SELECT id, site_id, external_id, kind, thread, sender, topic, topic_label, subject, name, email, org, phone, fields,
-            left(body, 400) AS body, page, delivery, provider, staff, session_id, visitor_id, joined_by, network_org,
-            city, region, country, host, source, created_at
-       FROM messages WHERE site_id = $1 ORDER BY created_at DESC, seq DESC LIMIT $2`,
-    [siteId, INBOX_SCAN_LIMIT],
-  );
-  const all = groupItems(rows.map(toInboxMessage), now);
   const focus = await resolveItemKey(db, siteId, f.focus);
+  const q = f.q?.trim() ? likePattern(f.q.trim().slice(0, 200)) : null;
+  const params = [siteId, q, f.includeStaff === true, focus, f.kind ?? null, f.delivery ?? null, f.topic != null, f.topic ?? null];
+  const limit = Math.max(1, Math.min(f.all ? INBOX_MAX_PAGE : (f.limit ?? INBOX_PAGE), INBOX_MAX_PAGE));
+  const cursor = decodeCursor(f.cursor);
 
-  const staffCount = all.filter((i) => i.staff).length;
-  const visible = f.includeStaff ? all : all.filter((i) => !i.staff || i.key === focus);
+  const { rows: page } = await db.query<{ k: string; at_us: string; s: string }>(
+    `WITH ${ITEMS_CTE}
+     SELECT k, at_us::text AS at_us, s::text AS s FROM visible
+      WHERE ${MATCH_SQL}
+        AND ($9::bigint IS NULL OR (at_us, s) < ($9::bigint, $10::bigint))
+      ORDER BY at_us DESC, s DESC
+      LIMIT $11::int`,
+    [...params, cursor?.[0] ?? null, cursor?.[1] ?? null, limit + 1],
+  );
+  const more = page.length > limit;
+  const pageKeys = page.slice(0, limit).map((r) => r.k);
+  const last = page[Math.min(page.length, limit) - 1];
 
-  let searchKeys: Set<string> | null = null;
-  const q = f.q?.trim();
-  if (q) {
-    const { rows: hits } = await db.query<{ k: string }>(
-      `SELECT DISTINCT ${ITEM_KEY_SQL} AS k FROM messages
-        WHERE site_id = $1
-          AND concat_ws(' ', subject, name, email, org, phone, body, topic, topic_label, page, network_org, city, fields::text) ILIKE $2`,
-      [siteId, likePattern(q.slice(0, 200))],
-    );
-    searchKeys = new Set(hits.map((h) => h.k));
-  }
-  const matches = visible.filter((i) => {
-    if (f.kind && i.kind !== f.kind) return false;
-    if (f.delivery === 'failed' && !isFailed(i.delivery)) return false;
-    if (f.delivery === 'sent' && i.delivery !== 'sent') return false;
-    if (f.topic && (i.topic ?? '') !== f.topic) return false;
-    if (searchKeys && !searchKeys.has(i.key)) return false;
-    return true;
-  });
-  let limit = f.all ? matches.length : INBOX_PAGE;
-  const at = focus ? matches.findIndex((i) => i.key === focus) : -1;
-  if (at >= limit) limit = at + 1;
-  const items = matches.slice(0, limit);
-  // A deep-linked item shows even when the filters would hide it.
-  if (focus && at < 0) {
-    const linked = all.find((i) => i.key === focus);
-    if (linked) items.unshift(linked);
-  }
+  const { rows: summary } = await db.query<Record<string, string | number>>(
+    `WITH ${ITEMS_CTE}
+     SELECT (SELECT COUNT(*) FROM visible WHERE ${MATCH_SQL})::int AS matching,
+            (SELECT COUNT(*) FROM items WHERE staff)::int AS staff,
+            COUNT(*)::int AS total,
+            COUNT(*) FILTER (WHERE at > $9::timestamptz)::int AS new_24h,
+            COUNT(*) FILTER (WHERE delivery IN ('send_failed', 'not_sent'))::int AS not_emailed,
+            COUNT(*) FILTER (WHERE k LIKE 't:%')::int AS chats
+       FROM visible`,
+    [...params, new Date(now - NEW_MS).toISOString()],
+  );
+  const { rows: topicRows } = await db.query<{ topic: string | null; label: string | null; count: number }>(
+    `WITH ${ITEMS_CTE}
+     SELECT topic, MAX(topic_label) AS label, COUNT(*)::int AS count FROM visible
+      WHERE NOT (k LIKE 't:%' AND topic IS NULL)
+      GROUP BY topic`,
+    params.slice(0, 4),
+  );
 
-  const topics = new Map<string, { label: string; count: number }>();
-  for (const i of visible) {
-    if (i.kind === 'chat' && !i.topic) continue;
-    const k = i.topic ?? '';
-    const t = topics.get(k) ?? { label: i.topic_label ?? i.topic ?? '(no topic)', count: 0 };
-    t.count += 1;
-    topics.set(k, t);
-  }
+  const keys = focus && !pageKeys.includes(focus) ? [focus, ...pageKeys] : pageKeys;
+  const items = await loadItems(db, siteId, keys, now);
+  const sm = summary[0] ?? {};
+  const total = Number(sm.total ?? 0);
+  const chats = Number(sm.chats ?? 0);
   return {
     items,
-    matching: matches.length,
+    matching: Number(sm.matching ?? 0),
+    next: more && last ? encodeCursor(last.at_us, last.s) : null,
     stats: {
-      total: visible.length,
-      new_24h: visible.filter((i) => i.new).length,
-      not_emailed: visible.filter((i) => isFailed(i.delivery)).length,
-      staff: staffCount,
-      chats: visible.filter((i) => i.kind === 'chat').length,
-      forms: visible.filter((i) => i.kind === 'form').length,
+      total,
+      new_24h: Number(sm.new_24h ?? 0),
+      not_emailed: Number(sm.not_emailed ?? 0),
+      staff: Number(sm.staff ?? 0),
+      chats,
+      forms: total - chats,
     },
-    topics: [...topics.entries()].map(([topic, t]) => ({ topic, ...t })).sort((a, b) => b.count - a.count || a.label.localeCompare(b.label)),
+    topics: topicRows
+      .map((t) => ({ topic: t.topic ?? '', label: t.label ?? t.topic ?? '(no topic)', count: Number(t.count) }))
+      .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label)),
     focus,
   };
 }
@@ -405,22 +464,43 @@ async function visitBefore(db: Db, siteId: string, sid: string, until: Date): Pr
 // ---- deletion ------------------------------------------------------------------
 
 export type DeleteTarget = { key?: string | null; visitor?: string | null; email?: string | null };
+export type DeleteResult = { messages: number; forms: number; chats: number };
 
-/** Delete one item (a form, or a whole chat thread), or everything from a visitor or an email address. */
-export async function deleteMessages(db: Db, siteId: string, t: DeleteTarget): Promise<number> {
-  let sql: string;
-  let params: unknown[];
+/**
+ * Delete one item (a form, or a whole chat thread), or everything from a visitor or an email
+ * address. Matching lines pull in their whole conversation (an operator's replies carry no email),
+ * in one statement, so a deletion request never leaves half a transcript behind.
+ * Emails match the `email` column and any form field equal to the address, case-insensitively.
+ */
+export async function deleteMessages(db: Db, siteId: string, t: DeleteTarget): Promise<DeleteResult> {
+  let match: string;
+  let arg: string;
   if (t.key) {
     const key = await resolveItemKey(db, siteId, t.key);
-    if (!key) return 0;
-    [sql, params] = key.startsWith('t:')
-      ? [`DELETE FROM messages WHERE site_id = $1 AND kind = 'chat' AND thread = $2`, [siteId, key.slice(2)]]
-      : [`DELETE FROM messages WHERE site_id = $1 AND id = $2`, [siteId, key.slice(2)]];
+    if (!key) return { messages: 0, forms: 0, chats: 0 };
+    [match, arg] = key.startsWith('t:') ? [`kind = 'chat' AND thread = $2`, key.slice(2)] : [`id = $2`, key.slice(2)];
   } else if (t.visitor) {
-    [sql, params] = [`DELETE FROM messages WHERE site_id = $1 AND visitor_id = $2`, [siteId, t.visitor]];
-  } else if (t.email) {
-    [sql, params] = [`DELETE FROM messages WHERE site_id = $1 AND lower(email) = lower($2)`, [siteId, t.email.trim()]];
-  } else return 0;
-  const { rows } = await db.query<{ n: number }>(`WITH d AS (${sql} RETURNING 1) SELECT COUNT(*)::int AS n FROM d`, params);
-  return Number(rows[0]?.n ?? 0);
+    [match, arg] = [`visitor_id = $2`, t.visitor];
+  } else if (t.email?.trim()) {
+    [match, arg] = [EMAIL_MATCH_SQL, t.email.trim().toLowerCase()];
+  } else return { messages: 0, forms: 0, chats: 0 };
+  const { rows } = await db.query<DeleteResult>(deleteSql(match), [siteId, arg]);
+  return { messages: Number(rows[0]?.messages ?? 0), forms: Number(rows[0]?.forms ?? 0), chats: Number(rows[0]?.chats ?? 0) };
+}
+
+export const EMAIL_MATCH_SQL = `(lower(email) = $2
+  OR (jsonb_typeof(fields) = 'object' AND EXISTS (SELECT 1 FROM jsonb_each_text(fields) f WHERE lower(trim(f.value)) = $2)))`;
+
+/** Delete the lines matching `match` ($1 site, $2 argument) and every line of their chat threads. */
+export function deleteSql(match: string): string {
+  return `WITH hit AS (SELECT id, kind, thread FROM messages WHERE site_id = $1 AND ${match}),
+          d AS (DELETE FROM messages m
+                 WHERE m.site_id = $1
+                   AND (m.id IN (SELECT id FROM hit)
+                        OR (m.kind = 'chat' AND m.thread IN (SELECT thread FROM hit WHERE kind = 'chat' AND thread IS NOT NULL)))
+                RETURNING m.kind, m.thread)
+     SELECT COUNT(*)::int AS messages,
+            COUNT(*) FILTER (WHERE NOT (kind = 'chat' AND thread IS NOT NULL))::int AS forms,
+            COUNT(DISTINCT thread) FILTER (WHERE kind = 'chat')::int AS chats
+       FROM d`;
 }

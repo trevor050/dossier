@@ -128,6 +128,30 @@ describe('inbox view escaping', () => {
   });
 });
 
+describe('chat provenance', () => {
+  it('marks team lines captured in the browser as unverified, and server lines not', () => {
+    const chatItem: InboxItem = { ...item, key: 't:c', kind: 'chat', id: 'c', thread: 'c', delivery: null, staff: false };
+    const detail: InboxDetail = {
+      item: chatItem,
+      messages: [
+        message({ kind: 'chat', from: 'visitor', body: 'question', source: 'browser' }),
+        message({ kind: 'chat', from: 'operator', body: 'browser reply', source: 'browser' }),
+        message({ kind: 'chat', from: 'bot', body: 'browser bot', source: 'browser' }),
+        message({ kind: 'chat', from: 'operator', body: 'server reply', source: 'server' }),
+      ],
+      fields: {},
+      visit: null,
+      visit_missing: null,
+      related: [],
+    };
+    const el = mount(h(InboxDetailPanel, { detail, times }));
+    const who = [...el.querySelectorAll('.ib-chat-who')].map((n) => n.textContent ?? '');
+    expect(who.map((w) => w.includes('via browser'))).toEqual([false, true, true, false]);
+    expect(who[1]).toMatch(/^Team · via browser/);
+    expect(el.querySelector('.ib-via')!.getAttribute('title')).toContain('cannot be verified');
+  });
+});
+
 describe('inbox view helpers', () => {
   it('builds safe mailto and tel links only from plausible values', () => {
     expect(mailto('pat@example.org')).toBe('mailto:pat@example.org');

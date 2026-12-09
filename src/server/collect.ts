@@ -189,8 +189,9 @@ export function createCollectHandler(options: CollectOptions = {}): Handler {
         // (the counts still arrive as normal `chat` events).
         if (site.settings.chat_capture !== true) return empty(204, cors);
         if (!chatLimiter.take(`${site.id}|${(ip && networkOf(ip)) ?? ip ?? 'unknown'}`)) return text('Too many requests', 429, cors);
-        await storeChatCapture(db, site, req, ip, parsed.value, await chatSessionId(db, site, req, ip, parsed.value), ctx);
-        return empty(204, cors);
+        const stored = await storeChatCapture(db, site, req, ip, parsed.value, await chatSessionId(db, site, req, ip, parsed.value), ctx);
+        // A conversation that belongs to another visitor is refused.
+        return stored ? empty(204, cors) : text('Conversation belongs to another visitor', 409, cors);
       }
       const isReplay = kind === 'replay';
       const body = await readJson(req, isReplay ? LIMITS.replayBodyBytes : LIMITS.collectBodyBytes);

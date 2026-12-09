@@ -182,9 +182,16 @@ export async function deleteVisitors(db: Db, vids: string[]): Promise<{ visitors
     [...nodes],
     siteIds,
   ]);
-  // Inbox messages joined to these visitors go too (subject requests). Messages never joined to a
-  // visitor are deleted by id or email address (`dossier inbox rm`).
-  const messages = await count(db, `DELETE FROM messages WHERE visitor_id = ANY($1::text[])`, [vids]);
+  // Inbox messages joined to these visitors go too (subject requests), with the rest of their chat
+  // conversations. Messages never joined to a visitor are deleted by id or email (`dossier inbox rm`).
+  const messages = await count(
+    db,
+    `WITH hit AS (SELECT site_id, thread FROM messages WHERE visitor_id = ANY($1::text[]) AND kind = 'chat' AND thread IS NOT NULL)
+     DELETE FROM messages m
+      WHERE m.visitor_id = ANY($1::text[])
+         OR (m.kind = 'chat' AND (m.site_id, m.thread) IN (SELECT site_id, thread FROM hit))`,
+    [vids],
+  );
   const removed = await count(db, `DELETE FROM visitors WHERE vid = ANY($1::text[])`, [vids]);
 
   if (ips.size) {
