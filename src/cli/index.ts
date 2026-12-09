@@ -12,6 +12,7 @@ import { dashboardBase, describeNotice, detectFormat, sendNotice, type Notice } 
 import { getSettings, pruneExpired } from '../server/retention.js';
 import { startServer, type RunningServer } from '../server/serve.js';
 import { linksCommand, siteCommand } from './admin-commands.js';
+import { inboxCommand } from './inbox-command.js';
 import { sampleSite } from '../demo/sample-site.js';
 import { DEMO_GOALS, seedDemo } from '../demo/seed.js';
 import { seedAnalyticsDemo } from '../demo/analytics-seed.js';
@@ -29,6 +30,7 @@ Commands
   serve              Run collector + dashboard + /health as a Node server (needs DATABASE_URL)
   site               Manage sites: add | list | set | key   (dossier site --help)
   links              Manage named links: add | list | rm     (dossier links --help)
+  inbox              Form submissions and chats: list | show | rm (dossier inbox --help)
   prune              Delete data older than your retention settings
   notify-test        Send a sample "link opened" notification to DOSSIER_NOTIFY_URL
   token              Print a random admin token
@@ -216,6 +218,9 @@ Next:
       return;
     case 'links':
       await linksCommand(process.argv.slice(3));
+      return;
+    case 'inbox':
+      await inboxCommand(process.argv.slice(3));
       return;
     case 'notify-test': {
       const config = getConfig();

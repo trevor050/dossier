@@ -234,7 +234,7 @@ describe('multi-site collector', () => {
     expect((await adminGet('session', { sid: 'alpha-only-s', site: 'beta' })).status).toBe(404);
     expect((await adminGet('overview', { site: 'nope' })).status).toBe(404);
     // Deleting through the wrong site does nothing.
-    expect(await (await adminPost('delete', { vids: ['alpha-only'] }, { site: 'beta' })).json()).toEqual({ visitors: 0, sessions: 0 });
+    expect(await (await adminPost('delete', { vids: ['alpha-only'] }, { site: 'beta' })).json()).toEqual({ visitors: 0, sessions: 0, messages: 0 });
     expect((await db.query(`SELECT 1 FROM visitors WHERE vid = 'alpha-only'`)).rows).toHaveLength(1);
     const status = (await (await adminGet('status')).json()) as { sites: Array<{ id: string }> };
     expect(status.sites.map((s) => s.id)).toEqual(['default', 'alpha', 'beta']);
@@ -302,7 +302,7 @@ describe('upgrading a 0.3 database', () => {
         INSERT INTO identity_edges (a, b, kind, weight, decay_lambda) VALUES ('scid:x', 'vid:old-visitor-1', 'vid_scid', 0.95, 0);
         INSERT INTO dossier_salts (day, salt) VALUES (CURRENT_DATE, 'salt-from-0-3');
       `);
-      expect(await migrate(old)).toEqual(['5_sites-team-server-events', '6_site-analytics']);
+      expect(await migrate(old)).toEqual(['5_sites-team-server-events', '6_site-analytics', '7_inbox-messages']);
       const { rows } = await old.query<{ t: string; site_id: string }>(`
         SELECT 'visitors' AS t, site_id FROM visitors UNION ALL SELECT 'sessions', site_id FROM sessions
         UNION ALL SELECT 'events', site_id FROM events UNION ALL SELECT 'links', site_id FROM links

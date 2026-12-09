@@ -17,7 +17,8 @@ import {
   type RequestContext,
 } from './http.js';
 import { cookielessSid, cookielessVid, dailySalt } from './cookieless.js';
-import { isTeamNetwork, markTeamNetwork, networkHash } from './network.js';
+import { storeChatCapture, ingestMessages } from './messages.js';
+import { isTeamNetwork, markTeamNetwork, networkHash, networkOf } from './network.js';
 import { ingestServerEvents } from './server-events.js';
 import { DEFAULT_SITE, loadSites, resolveSite, siteConfig, type Site } from './sites.js';
 import { buildIdentityEdges, upsertIdentityEdges } from './identity.js';
@@ -31,7 +32,7 @@ import { RateLimiter } from './security.js';
 import { LEGACY_PAGEVIEW, rollupPageViews, type PageViewRow, type PageViewSummary } from './rollup.js';
 import { parseUserAgent } from './ua.js';
 import type { CollectResponse } from '../protocol.js';
-import { LIMITS, parseChat, parseCollect, parseReplay, type CollectInput } from './validate.js';
+import { LIMITS, parseChat, parseCollect, parseReplay, type ChatInput, type CollectInput } from './validate.js';
 
 export type CollectOptions = {
   /** Use this database instead of DATABASE_URL. */
@@ -123,14 +124,18 @@ function vercelGeo(req: Request) {
 }
 
 const limiter = new RateLimiter(120, 60_000);
+/** Stored chat lines per site and network (IPv4 address or IPv6 /64), so the browser endpoint can't flood the inbox. */
+export const CHAT_LINES_PER_MINUTE = 30;
+const chatLimiter = new RateLimiter(CHAT_LINES_PER_MINUTE, 60_000);
 
 /**
  * The collector. One endpoint does three jobs:
  *   GET               -> the tracker script (`?asset=recorder|fingerprint` for lazy chunks)
  *   POST              -> analytics events and session summaries
  *   POST ?kind=replay -> session replay chunks
- *   POST ?kind=chat   -> chat lines from widgets (`chatCapture: true`), validated; stored by the inbox
- *   POST ?kind=server -> events from a site's backend (bearer server key, see server-events.ts)
+ *   POST ?kind=chat    -> chat lines from widgets (`chatCapture: true`), stored in the inbox when the site sets `chat_capture`
+ *   POST ?kind=server  -> events from a site's backend (bearer server key, see server-events.ts)
+ *   POST ?kind=message -> inbox messages (form submissions, chat lines) from a site's backend (server key, see messages.ts)
  *
  * It does not care where it is mounted: the tracker finds the collector from its own
  * script URL, so a site can proxy any path (e.g. `/a/*`) to it.
@@ -147,6 +152,7 @@ export function createCollectHandler(options: CollectOptions = {}): Handler {
     const base = getConfig();
     const db = options.db ?? getDb();
     if (kind === 'server') return ingestServerEvents(req, db, base, ctx);
+    if (kind === 'message') return ingestMessages(req, db, ctx);
 
     // Origin decides the site; without a database only the 0.3 rules (default site) can apply.
     let sites: Site[] = [IMPLICIT_DEFAULT];
@@ -179,9 +185,13 @@ export function createCollectHandler(options: CollectOptions = {}): Handler {
       if (kind === 'chat') {
         const parsed = parseChat(await readJson(req, LIMITS.chatBodyBytes));
         if (!parsed.ok) return text(parsed.error, 400, cors);
-        // TODO(inbox): store parsed.value as a `messages` row (kind 'chat', site.id) once the inbox lane lands.
-        // Until then the text is validated and dropped; the counts arrive as normal `chat` events.
-        return empty(204, cors);
+        // Text reaches the inbox only on sites that turned chat capture on; otherwise it is dropped here
+        // (the counts still arrive as normal `chat` events).
+        if (site.settings.chat_capture !== true) return empty(204, cors);
+        if (!chatLimiter.take(`${site.id}|${(ip && networkOf(ip)) ?? ip ?? 'unknown'}`)) return text('Too many requests', 429, cors);
+        const stored = await storeChatCapture(db, site, req, ip, parsed.value, await chatSessionId(db, site, req, ip, parsed.value), ctx);
+        // A conversation that belongs to another visitor is refused.
+        return stored ? empty(204, cors) : text('Conversation belongs to another visitor', 409, cors);
       }
       const isReplay = kind === 'replay';
       const body = await readJson(req, isReplay ? LIMITS.replayBodyBytes : LIMITS.collectBodyBytes);
@@ -205,6 +215,34 @@ export function createCollectHandler(options: CollectOptions = {}): Handler {
       return empty(204, cors);
     }
   };
+}
+
+/**
+ * Visitor and session ids of a browser that stores nothing. The default site keys by host,
+ * exactly as 0.3 did; other sites by id, so their hosts share one id.
+ */
+export async function cookielessIds(db: Db, site: Site, req: Request, ip: string | null, userAgent: string): Promise<{ vid: string; sid: string }> {
+  const key =
+    site.id === DEFAULT_SITE
+      ? (hostFromUrl(req.headers.get('origin')) ?? hostFromUrl(req.headers.get('referer')) ?? req.headers.get('host') ?? hostFromUrl(req.url) ?? '')
+      : `site:${site.id}`;
+  const vid = cookielessVid(await dailySalt(db, new Date(), site.id), key, ip ?? '', userAgent);
+  return { vid, sid: await cookielessSid(db, vid) };
+}
+
+/**
+ * The session a chat line belongs to, resolved the way `ingestEvents` resolves ids: a cookieless
+ * browser's own ids are never trusted (they are derived here), and a pending link tag keeps its
+ * browser ids only when that session was stored (the tag named a registered link).
+ */
+async function chatSessionId(db: Db, site: Site, req: Request, ip: string | null, chat: ChatInput): Promise<string> {
+  const userAgent = (req.headers.get('user-agent') ?? '').slice(0, 500);
+  if (chat.linkPending) {
+    const { rows } = await db.query(`SELECT 1 FROM sessions WHERE sid = $1 AND site_id = $2`, [chat.sid, site.id]);
+    if (rows.length) return chat.sid;
+  }
+  if (chat.cookieless || chat.linkPending) return (await cookielessIds(db, site, req, ip, userAgent)).sid;
+  return chat.sid;
 }
 
 function ingest(
@@ -249,13 +287,9 @@ async function ingestEvents(
   // this site, the site, the IP and the user agent. It never carries a cookie or fingerprint id.
   const cookieless = input.cookieless;
   if (cookieless) {
-    // The default site keys by host, exactly as 0.3 did; other sites by id, so their hosts share one id.
-    const key =
-      site.id === DEFAULT_SITE
-        ? (hostFromUrl(req.headers.get('origin')) ?? hostFromUrl(req.headers.get('referer')) ?? req.headers.get('host') ?? hostFromUrl(req.url) ?? '')
-        : `site:${site.id}`;
-    input.vid = cookielessVid(await dailySalt(db, new Date(), site.id), key, ip ?? '', userAgent);
-    input.sid = await cookielessSid(db, input.vid);
+    const ids = await cookielessIds(db, site, req, ip, userAgent);
+    input.vid = ids.vid;
+    input.sid = ids.sid;
     input.scid = null;
     input.fpid = null;
   }

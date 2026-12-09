@@ -13,6 +13,7 @@ import * as api from './api.js';
 import * as analytics from '../analytics/report.js';
 import * as explore from '../analytics/explore.js';
 import { parseRange } from '../analytics/range.js';
+import { deleteMessages, inboxBadge, inboxItem, inboxList } from './inbox.js';
 
 export type AdminOptions = {
   db?: Db;
@@ -352,6 +353,32 @@ export function createAdminHandler(options: AdminOptions = {}): Handler {
             return json({ sites: (await loadSites(db)).map(publicSite) });
           case 'links':
             return json({ links: await api.links(db, siteId) });
+          case 'inbox': {
+            const kind = url.searchParams.get('kind');
+            const delivery = url.searchParams.get('delivery');
+            return json(
+              await inboxList(db, siteId, {
+                // The inbox has its own team-test toggle (`?staff=1`), off by default like everywhere else.
+                includeStaff: scope.includeStaff,
+                q: q(url, 'q'),
+                kind: kind === 'form' || kind === 'chat' ? kind : null,
+                delivery: delivery === 'sent' || delivery === 'failed' ? delivery : null,
+                topic: url.searchParams.has('topic') ? (url.searchParams.get('topic') ?? '').slice(0, 60) || null : null,
+                focus: q(url, 'focus'),
+                all: url.searchParams.get('all') === '1',
+                limit: Number(url.searchParams.get('limit')) || undefined,
+                cursor: q(url, 'cursor'),
+              }),
+            );
+          }
+          case 'inbox_item': {
+            const key = q(url, 'key');
+            if (!key) return json({ error: 'missing key' }, { status: 400 });
+            const data = await inboxItem(db, siteId, key);
+            return data ? json(data) : json({ error: 'not_found' }, { status: 404 });
+          }
+          case 'inbox_badge':
+            return json(await inboxBadge(db, siteId));
           default:
             return json({ error: 'unknown route' }, { status: 404 });
         }
@@ -359,7 +386,7 @@ export function createAdminHandler(options: AdminOptions = {}): Handler {
 
       if (req.method !== 'POST') return text('Method not allowed', 405);
       if (!sameOrigin(req)) return text('Forbidden', 403);
-      if (demo && ['delete', 'prune', 'settings'].includes(route)) {
+      if (demo && ['delete', 'prune', 'settings', 'inbox_delete'].includes(route)) {
         return json({ error: 'Disabled in demo mode' }, { status: 403 });
       }
       const body = await readJsonObject(req, 16_384);
@@ -406,6 +433,14 @@ export function createAdminHandler(options: AdminOptions = {}): Handler {
           return json(await deleteVisitors(db, await siteVids()));
         case 'prune':
           return json(await pruneExpired(db, await getSettings(db), 5000));
+        case 'inbox_delete': {
+          const key = typeof body.key === 'string' && body.key.length <= 200 ? body.key : null;
+          const visitor = typeof body.visitor === 'string' && body.visitor.length <= 128 ? body.visitor : null;
+          const email = typeof body.email === 'string' && body.email.includes('@') && body.email.length <= 254 ? body.email : null;
+          if (!key && !visitor && !email) return json({ error: 'missing key, visitor or email' }, { status: 400 });
+          const deleted = await deleteMessages(db, siteId, key ? { key } : visitor ? { visitor } : { email });
+          return deleted.messages ? json({ ok: true, deleted: deleted.messages, ...deleted }) : json({ error: 'not_found' }, { status: 404 });
+        }
         case 'settings':
           return json({ settings: await updateSettings(db, body) });
         default:
