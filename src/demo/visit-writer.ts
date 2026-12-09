@@ -40,6 +40,11 @@ export type SyntheticVisit = {
   linkId?: string | null;
   pages: SyntheticPage[];
   events?: Array<{ at: number; type: string; data?: Record<string, unknown>; page?: string; server?: boolean }>;
+  /**
+   * Trackers since 0.4 start a page view per in-app navigation: every `spa` page gets its own
+   * summary row and its `pageview` event names it. Off = the 0.3 shape (one summary per load).
+   */
+  spaViews?: boolean;
 };
 
 const DEFAULT_UA =
@@ -93,9 +98,9 @@ export async function writeVisit(db: Db, siteId: string, v: SyntheticVisit): Pro
   // A page load owns itself and the in-app navigations after it; its summary covers them all.
   for (let i = 0; i < v.pages.length; i++) {
     const p = v.pages[i]!;
-    if (i > 0 && p.spa) continue;
+    if (i > 0 && p.spa && !v.spaViews) continue;
     const owned = [p];
-    for (let j = i + 1; j < v.pages.length && v.pages[j]!.spa; j++) owned.push(v.pages[j]!);
+    if (!v.spaViews) for (let j = i + 1; j < v.pages.length && v.pages[j]!.spa; j++) owned.push(v.pages[j]!);
     const summary: Record<string, unknown> = {
       session_seconds: Math.round(owned.reduce((n, x) => n + (x.active ?? 0), 0) * 1.3),
       pages: owned.map((x) => x.path),
@@ -112,7 +117,9 @@ export async function writeVisit(db: Db, siteId: string, v: SyntheticVisit): Pro
   }
 
   const events: Array<{ at: number; type: string; data: Record<string, unknown> | null; page: string; server: boolean }> = [];
-  for (const p of v.pages.slice(1)) if (p.spa) events.push({ at: p.at, type: 'pageview', data: { path: p.path }, page: p.path, server: false });
+  v.pages.forEach((p, i) => {
+    if (i > 0 && p.spa) events.push({ at: p.at, type: 'pageview', data: v.spaViews ? { path: p.path, pvid: `pv${i}-${v.sid}`.slice(0, 64) } : { path: p.path }, page: p.path, server: false });
+  });
   for (const e of v.events ?? []) {
     const onPage = [...v.pages].reverse().find((p) => p.at <= e.at)?.path ?? landing;
     events.push({ at: e.at, type: e.type, data: e.data ?? null, page: e.page ?? onPage, server: e.server === true });

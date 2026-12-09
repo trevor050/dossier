@@ -107,6 +107,13 @@ export class DwellCounter {
     this.manual.push(key);
   }
 
+  /** A fresh counter for the next page view that keeps the sections opened with enter(). */
+  next(): DwellCounter {
+    const d = new DwellCounter();
+    d.manual = [...this.manual];
+    return d;
+  }
+
   leave(key?: string): void {
     if (key == null) this.manual.pop();
     else this.manual = this.manual.filter((k) => k !== key);

@@ -334,6 +334,38 @@ describe('canvas apps that report sections with enter()/leave() (sections: false
     expect(second.active_seconds).toBeGreaterThan(first.active_seconds);
   });
 
+  it('starts a new page view on in-app navigation to another path, reporting the outgoing one first', () => {
+    handle = initDossier({ sections: false });
+    present(20);
+    history.pushState({}, '', '/pricing');
+    const outgoing = lastSummary() as ReturnType<typeof lastSummary> & { pages: string[] };
+    const outgoingBody = sent.filter((x) => x.body.summary).at(-1)!.body;
+    expect(outgoing.active_seconds).toBe(20);
+    expect(outgoing.pages).toEqual(['/']);
+    expect(outgoingBody.page).toBe('/');
+    present(7);
+    // Query-only changes (filters, the stripped link tag) stay in the same page view.
+    history.replaceState({}, '', '/pricing?plan=pro');
+    present(3);
+    window.dispatchEvent(new Event('pagehide'));
+    const next = lastSummary() as ReturnType<typeof lastSummary> & { pages: string[] };
+    expect(next.pageview_id).not.toBe(outgoing.pageview_id);
+    expect(next.active_seconds).toBe(10);
+    expect(next.pages).toEqual(['/pricing', '/pricing?plan=pro']);
+    const views = sent.flatMap((x) => x.body.events as Array<{ type: string; data: Record<string, unknown> }>).filter((e) => e.type === 'pageview');
+    expect(views.map((e) => e.data)).toEqual([{ path: '/pricing', pvid: next.pageview_id }, { path: '/pricing?plan=pro' }]);
+  });
+
+  it('keeps sections opened with enter() across an in-app navigation', () => {
+    handle = initDossier({ sections: false });
+    handle.enter('gallery');
+    present(5);
+    history.pushState({}, '', '/gallery/2');
+    present(4);
+    window.dispatchEvent(new Event('pagehide'));
+    expect(lastSummary().sections).toEqual([{ key: 'gallery', seconds: 4 }]);
+  });
+
   it('reports a click on a tracked link as one event', async () => {
     handle = initDossier({ sections: false });
     document.body.innerHTML = '<a href="https://github.com/trevor050" data-track="github">GitHub</a>';

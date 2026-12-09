@@ -176,7 +176,7 @@ export async function seedAnalyticsDemo(db: Db, now = Date.now()): Promise<void>
             keep *= key === 'pricing' ? 0.45 : 0.82;
           }
         }
-        pages.push({ path, at, active, scroll: Math.min(100, Math.round(20 + r() * 85)), spa: pages.length > 0 && spa && r() < 0.4, sections });
+        pages.push({ path, at, active, scroll: Math.min(100, Math.round(20 + r() * 85)), spa: pages.length > 0 && spa, sections });
         at += active + 2 + Math.floor(r() * 10);
       };
       const landing = r() < 0.6 ? '/' : r() < 0.6 ? pick(SERVICES) : pick(['/packages', '/scan', '/stories/district-rebuild', '/about']);
@@ -244,6 +244,7 @@ export async function seedAnalyticsDemo(db: Db, now = Date.now()): Promise<void>
         botReasons: 'bot user agent',
         staff: org.name === 'Harbor Logistics Inc' && r() < 0.3,
         cookieless: true,
+        spaViews: true,
         pages: isBot ? pages.slice(0, 1).map((p) => ({ ...p, active: undefined, sections: undefined })) : pages,
         events: isBot ? [] : events,
       });
@@ -268,6 +269,7 @@ export async function seedAnalyticsDemo(db: Db, now = Date.now()): Promise<void>
       org: org.name,
       asn: org.asn,
       cookieless: true,
+      spaViews: true,
       pages: path.map((p, i) => ({ path: p, at: i * 40, active: 30, spa: i > 0, sections: SECTIONS[p]?.slice(0, 3).map(([k, l]) => [k, 10, l] as [string, number, string]) })),
       events: [{ at: 20, type: 'click_target', data: { target: 'see-packages', group: 'hero' } }],
     });
