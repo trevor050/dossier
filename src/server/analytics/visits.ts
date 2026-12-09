@@ -121,6 +121,8 @@ export type VisitQuery = {
   maxSessions?: number;
   /** Cap on detail rows kept (tests); default MAX_KEPT_EVENTS. */
   maxKeptEvents?: number;
+  /** Only these sessions (still subject to site, window, bots, team and host). */
+  onlySids?: string[];
 };
 
 export const CONTACT_CONVERSIONS = { tel: 'Phone clicks', mailto: 'Email clicks' } as const;
@@ -198,8 +200,9 @@ export function viewAt(views: PageView[], ts: number, page?: string | null): num
 export async function loadVisits(db: Db, q: VisitQuery): Promise<{ visits: Visit[]; truncated: boolean }> {
   const scope = sessionScope({ siteId: q.siteId, from: q.from, to: q.to, includeBots: q.includeBots, includeStaff: q.includeStaff }, 's');
   const hostParam = scope.params.length + 1;
-  const where = `${scope.where} AND ($${hostParam}::text IS NULL OR s.host = $${hostParam}::text)`;
-  const params = [...scope.params, q.host];
+  const where = `${scope.where} AND ($${hostParam}::text IS NULL OR s.host = $${hostParam}::text)
+    AND ($${hostParam + 1}::text[] IS NULL OR s.sid = ANY($${hostParam + 1}::text[]))`;
+  const params = [...scope.params, q.host, q.onlySids ?? null];
   const isOwn = ownHostMatcher(q.ownHosts);
 
   const { rows: sessions } = await db.query<Record<string, unknown>>(

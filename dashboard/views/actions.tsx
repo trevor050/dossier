@@ -50,7 +50,7 @@ function ActionsView({ ctx }: { ctx: ViewContext }) {
       {d && (
         <Section
           title={d.label}
-          caption={`${N(d.count)} in this range, from ${N(d.orgs)} organizations. ${N(d.attached)} tied to a visit${d.attached ? `, ${N(d.converted_after)} of those converted afterwards` : ''}.${data.types.find((t) => t.type === d.type)?.since ? ` Recorded since ${dayLabel(data.types.find((t) => t.type === d.type)!.since!, tz)}.` : ''}`}
+          caption={`${N(d.count)} in this range, from ${N(d.orgs)} organizations. ${N(d.attached)} tied to a visit${d.attached ? `, ${N(d.converted_after)} of those converted afterwards` : ''}.${d.sampled ? ` Values and the list below use the latest ${N(d.occurrences.length)} of the ${N(d.unattached)} with no visit; totals count all of them.` : ''}${data.types.find((t) => t.type === d.type)?.since ? ` Recorded since ${dayLabel(data.types.find((t) => t.type === d.type)!.since!, tz)}.` : ''}`}
         >
           <div class="cols3">
             <div>
