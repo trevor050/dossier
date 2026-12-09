@@ -1,4 +1,5 @@
 import type { Dwell } from '../../protocol.js';
+import type { Goal } from '../config.js';
 import type { Db } from '../db.js';
 import { clusterVisitors, loadEdges, resolveLinks, type Link } from '../identity.js';
 import { makeDisplayName } from '../names.js';
@@ -31,7 +32,14 @@ export type SessionView = {
   bot_score: number;
   bot_reasons: string | null;
   has_replay: boolean;
+  /** The browser kept no ids; the collector grouped its page loads by a daily hash. */
+  cookieless: boolean;
+  /** Goal events reached in this visit. */
+  goals: GoalHit[];
 };
+
+/** A configured goal event and how often it happened. */
+export type GoalHit = { name: string; label: string; count: number; last_at: string };
 
 export type Place = { city: string | null; region: string | null; country: string | null; lat: number | null; lon: number | null };
 export type Device = { browser: string | null; os: string | null; type: string | null; screen: string | null };
@@ -58,6 +66,8 @@ export type PersonSummary = {
   bot_reasons: string | null;
   has_replay: boolean;
   referrer_host: string | null;
+  cookieless: boolean;
+  goals: GoalHit[];
 };
 
 export type LinkSummary = {
@@ -79,6 +89,7 @@ export type LinkSummary = {
   top: Dwell[];
   location: Place | null;
   device: Device | null;
+  goals: GoalHit[];
 };
 
 type SessionRecord = SessionView & {
@@ -136,13 +147,13 @@ export function dayKey(ts: string): string {
 /** Load sessions in the window, oldest first. */
 export async function loadSessions(
   db: Db,
-  opts: { days: number; includeBots: boolean; vids?: string[]; limit?: number },
+  opts: { days: number; includeBots: boolean; vids?: string[]; limit?: number; goals?: Goal[] },
 ): Promise<SessionRecord[]> {
   const { rows } = await db.query<Record<string, unknown>>(
     `SELECT s.sid, s.vid, s.started_at, s.ended_at, s.active_seconds, s.session_seconds, s.interactions, s.page, s.pages,
             s.sections, s.overlays, s.max_scroll_pct, s.referrer, s.ref_tag, s.link_id, s.geo, s.ipinfo, s.ptr, s.ip,
             s.device, s.user_agent, s.is_mobile, COALESCE(s.is_bot, false) AS is_bot, COALESCE(s.bot_score, 0) AS bot_score,
-            s.bot_reasons, (s.replay_bytes > 0 OR EXISTS (SELECT 1 FROM replay_events r WHERE r.sid = s.sid)) AS has_replay,
+            s.bot_reasons, COALESCE(s.cookieless, false) AS cookieless, (s.replay_bytes > 0 OR EXISTS (SELECT 1 FROM replay_events r WHERE r.sid = s.sid)) AS has_replay,
             v.label, v.display_name
        FROM sessions s JOIN visitors v ON v.vid = s.vid
       WHERE s.started_at > NOW() - ($1::int * INTERVAL '1 day')
@@ -186,13 +197,50 @@ export async function loadSessions(
       bot_score: num(r.bot_score),
       bot_reasons: str(r.bot_reasons),
       has_replay: r.has_replay === true,
+      cookieless: r.cookieless === true,
+      goals: [],
       label: str(r.label),
       display_name: str(r.display_name),
       sections_raw: r.sections,
       overlays_raw: r.overlays,
     };
   });
+  await applyGoals(db, records, opts.goals ?? []);
   return applyPageViews(db, records);
+}
+
+/** Attach the configured goal events each session reached. */
+async function applyGoals(db: Db, records: SessionRecord[], goals: Goal[]): Promise<void> {
+  if (!records.length || !goals.length) return;
+  const { rows } = await db.query<{ sid: string; type: string; n: number; last_at: Date | string }>(
+    `SELECT sid, type, COUNT(*)::int AS n, MAX(ts) AS last_at FROM events
+      WHERE sid = ANY($1::text[]) AND type = ANY($2::text[])
+      GROUP BY sid, type`,
+    [records.map((r) => r.sid), goals.map((g) => g.name)],
+  );
+  const bySid = new Map(records.map((r) => [r.sid, r]));
+  for (const row of rows) {
+    const goal = goals.find((g) => g.name === row.type);
+    const rec = bySid.get(row.sid);
+    if (goal && rec) rec.goals.push({ name: goal.name, label: goal.label, count: Number(row.n), last_at: iso(row.last_at) });
+  }
+  for (const rec of records) rec.goals.sort((a, b) => goals.findIndex((g) => g.name === a.name) - goals.findIndex((g) => g.name === b.name));
+}
+
+/** Sum goal hits across sessions, keeping the configured order. */
+export function mergeGoals(lists: GoalHit[][]): GoalHit[] {
+  const out = new Map<string, GoalHit>();
+  for (const list of lists) {
+    for (const g of list) {
+      const cur = out.get(g.name);
+      if (!cur) out.set(g.name, { ...g });
+      else {
+        cur.count += g.count;
+        if (g.last_at > cur.last_at) cur.last_at = g.last_at;
+      }
+    }
+  }
+  return [...out.values()];
 }
 
 /**
@@ -300,6 +348,8 @@ export function summarizePerson(id: string, list: SessionRecord[], linkLabels: M
     bot_reasons: list.find((s) => s.is_bot)?.bot_reasons ?? null,
     has_replay: list.some((s) => s.has_replay),
     referrer_host: list.find((s) => s.referrer_host)?.referrer_host ?? null,
+    cookieless: list.every((s) => s.cookieless),
+    goals: mergeGoals(list.map((s) => s.goals)),
   };
 }
 
@@ -342,6 +392,7 @@ export function summarizeLinks(
       top: mergeDwell(sessions.map((s) => s.sections), 4),
       location: [...sessions].reverse().find((s) => s.location)?.location ?? null,
       device: last?.device ?? null,
+      goals: mergeGoals(sessions.map((s) => s.goals)),
     };
   });
 }

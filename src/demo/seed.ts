@@ -47,7 +47,12 @@ type Visit = {
   scroll?: number;
   replay?: boolean;
   referrer?: string;
+  /** Custom events sent with `dossier.track()`, as [seconds into the visit, type, data]. */
+  custom?: Array<[number, string, Record<string, unknown>]>;
 };
+
+/** Goals the demo dashboard shows (the CLI sets DOSSIER_GOALS to this in demo mode). */
+export const DEMO_GOALS = 'contact_intent:Reached out,download_resume:Got the resume';
 
 type Persona = {
   vid: string;
@@ -61,6 +66,8 @@ type Persona = {
   ip: string;
   fpid?: string;
   bot?: { score: number; reasons: string };
+  /** Arrived with `persist: 'none'` or an untagged `persist: 'link'`: ids derived by the collector. */
+  cookieless?: boolean;
   visits: Visit[];
 };
 
@@ -82,9 +89,9 @@ const PERSONAS: Persona[] = [
     ptr: 'wifi-guest-118.campus.example.edu',
     ip: '203.0.113.18',
     visits: [
-      { hoursAgo: 196, active: 312, sections: [['intro', 22], ['projects', 141], ['experience', 63], ['resume', 58], ['about', 28]], clicks: ['project-pixel', 'open-resume'], scroll: 100, replay: true },
+      { hoursAgo: 196, active: 312, sections: [['intro', 22], ['projects', 141], ['experience', 63], ['resume', 58], ['about', 28]], clicks: ['project-pixel', 'open-resume'], scroll: 100, replay: true, custom: [[250, 'download_resume', { format: 'pdf' }]] },
       { hoursAgo: 52, active: 148, sections: [['projects', 96], ['resume', 40], ['intro', 12]], clicks: ['project-orbit'], scroll: 64 },
-      { hoursAgo: 3, active: 71, sections: [['resume', 44], ['contact', 19], ['intro', 8]], clicks: ['open-resume', 'email'], scroll: 100 },
+      { hoursAgo: 3, active: 71, sections: [['resume', 44], ['contact', 19], ['intro', 8]], clicks: ['open-resume', 'email'], scroll: 100, custom: [[60, 'contact_intent', { kind: 'email' }]] },
     ],
   },
   {
@@ -152,7 +159,7 @@ const PERSONAS: Persona[] = [
     ip: '198.51.100.200',
     visits: [
       { hoursAgo: 240, active: 66, sections: [['projects', 40], ['intro', 26]], scroll: 45 },
-      { hoursAgo: 11, active: 90, sections: [['projects', 51], ['contact', 39]], clicks: ['email'], scroll: 100 },
+      { hoursAgo: 11, active: 90, sections: [['projects', 51], ['contact', 39]], clicks: ['email'], scroll: 100, custom: [[80, 'contact_intent', { kind: 'email' }]] },
     ],
   },
   {
@@ -162,6 +169,15 @@ const PERSONAS: Persona[] = [
     org: 'AS0000 Example Wireless',
     ip: '203.0.113.140',
     visits: [{ hoursAgo: 1, active: 24, sections: [['intro', 15], ['projects', 9]], scroll: 30 }],
+  },
+  {
+    vid: 'cl_demo4kq2v8xw1z7n3',
+    cookieless: true,
+    ua: UA.macSafari,
+    place: 'nj',
+    org: 'AS0000 Example Broadband',
+    ip: '192.0.2.0',
+    visits: [{ hoursAgo: 5, active: 41, sections: [['intro', 17], ['projects', 24]], scroll: 52, referrer: 'https://www.google.com/' }],
   },
   {
     vid: 'demo-anon-5',
@@ -273,9 +289,9 @@ export async function seedDemo(db: Db): Promise<void> {
     const last = hours(Math.min(...p.visits.map((v) => v.hoursAgo)));
     await db.query(
       `INSERT INTO visitors (vid, display_name, label, first_seen_at, last_seen_at, first_ip, last_ip, first_user_agent, last_user_agent,
-                             first_ref_tag, last_ref_tag, ptr, bot_override)
-       VALUES ($1, $2, $3, $4, $5, $6, $6, $7, $7, $8, $8, $9, NULL)`,
-      [p.vid, makeDisplayName(p.vid), p.label ?? null, first, last, p.ip, p.ua, p.tag ?? p.link ?? null, p.ptr ?? null],
+                             first_ref_tag, last_ref_tag, ptr, bot_override, cookieless)
+       VALUES ($1, $2, $3, $4, $5, $6, $6, $7, $7, $8, $8, $9, NULL, $10)`,
+      [p.vid, makeDisplayName(p.vid), p.label ?? null, first, last, p.ip, p.ua, p.tag ?? p.link ?? null, p.ptr ?? null, p.cookieless === true],
     );
 
     for (const v of p.visits) {
@@ -292,9 +308,10 @@ export async function seedDemo(db: Db): Promise<void> {
       await db.query(
         `INSERT INTO sessions (sid, vid, started_at, ended_at, ip, ptr, user_agent, accept_language, referrer, page, is_mobile, geo, ipinfo,
                                device, bot_score, bot_reasons, is_bot, interactions, active_seconds, idle_seconds, session_seconds,
-                               sections, pages, max_scroll_pct, ref_tag, link_id, session_cookie_id, fingerprint_id, event_count, replay_bytes)
+                               sections, pages, max_scroll_pct, ref_tag, link_id, session_cookie_id, fingerprint_id, event_count, replay_bytes,
+                               cookieless)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, '/', $10, $11::jsonb, $12::jsonb, $13::jsonb, $14, $15, $16, $17, $18, $19, $20,
-                 $21::jsonb, '["/"]'::jsonb, $22, $23, $24, $25, $26, 0, $27)`,
+                 $21::jsonb, '["/"]'::jsonb, $22, $23, $24, $25, $26, 0, $27, $28)`,
         [
           sid,
           p.vid,
@@ -320,9 +337,10 @@ export async function seedDemo(db: Db): Promise<void> {
           v.scroll ?? null,
           p.tag ?? (p.link ? LINKS.find((l) => l.id === p.link)!.slug : null),
           p.link ?? null,
-          `demo-scid-${p.vid}`,
+          p.cookieless ? null : `demo-scid-${p.vid}`,
           p.fpid ?? null,
           replayJson ? Buffer.byteLength(replayJson) : 0,
+          p.cookieless === true,
         ],
       );
       await db.query(`INSERT INTO session_ips (sid, ip, first_seen_at, last_seen_at) VALUES ($1, $2, $3, $4)`, [sid, p.ip, started, ended]);
@@ -339,6 +357,7 @@ export async function seedDemo(db: Db): Promise<void> {
       }
       for (const pct of [25, 50, 75, 100]) if ((v.scroll ?? 0) >= pct) events.push([Math.round((pct / 100) * v.active), 'scroll_depth', { pct }]);
       if (v.clicks?.includes('github')) events.push([v.active, 'click_link', { host: 'github.com', path: '/' }]);
+      events.push(...(v.custom ?? []));
       events.sort((a, b) => a[0] - b[0]);
       for (const [i, [offset, type, data]] of events.entries()) {
         await db.query(`INSERT INTO events (sid, vid, ts, type, seq, data) VALUES ($1, $2, $3, $4, $5, $6::jsonb)`, [
@@ -362,7 +381,7 @@ export async function seedDemo(db: Db): Promise<void> {
         ]);
       }
 
-      if (!p.bot) {
+      if (!p.bot && !p.cookieless) {
         for (const e of buildIdentityEdges({ vid: p.vid, scid: `demo-scid-${p.vid}`, fpid: p.fpid ?? null, ip: p.ip, userAgent: p.ua })) {
           await db.query(
             `INSERT INTO identity_edges (a, b, kind, weight, decay_lambda, first_seen_at, last_seen_at, hits)

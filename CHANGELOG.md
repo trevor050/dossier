@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.3.0
+
+Run `npx dossier migrate` after upgrading (adds migration 4). Nothing changes for existing setups until you opt in: the default mode, IP storage and every existing option behave as before.
+
+- **Cookieless modes.** `persist: 'none'` (`data-persist="none"`) writes nothing to cookies, localStorage or sessionStorage; ids live in memory for one page load and the collector groups page loads into visitors with a hash of a daily random salt, the site, the IP and the user agent. Sessions split after 30 minutes of inactivity, and nobody can be followed across days. `persist: 'link'` behaves like `'none'` until a link tag arrives (now or on an earlier visit in that browser), then like `'localStorage'`: anonymous for everyone, full tracking for the people you send named links to. Replay and fingerprinting never run without storage. Daily salts are stored in the new `dossier_salts` table and deleted after a day.
+- **Cookieless visitors stay separate.** They write no identity edges, get no reverse DNS or third-party IP lookups, and store at most a truncated IP. The dashboard labels them "cookieless".
+- **IP storage policy.** `DOSSIER_IP_STORAGE=full|truncated|none` (default `full`) controls how much of each IP is stored in visitors, sessions, session IPs and identity nodes. `truncated` keeps the IPv4 /24 or IPv6 /48 and skips reverse DNS.
+- **Notifications.** `DOSSIER_NOTIFY_URL` gets a message the first time each named link is opened and when its recipient returns after `DOSSIER_NOTIFY_RETURN_HOURS` (default 6) of quiet. ntfy, Discord and Slack URLs are recognized; anything else receives JSON. Messages include the page, rough location, device and a dashboard link (`DOSSIER_PUBLIC_URL`). Each notice is claimed in the new `link_notices` table so it is sent once across instances; bots never notify; sending uses the platform's `waitUntil` (found automatically on Vercel, or passed as `context.waitUntil`) and otherwise delays the response by at most 1.5 s. `npx dossier notify-test [--return]` sends a sample.
+- **Goals.** `DOSSIER_GOALS="contact_intent:Reached out,booked"` marks custom events as goals. Links, people and visits that reached one show a badge; goal events are highlighted on the timeline.
+- **Settings** lists the IP storage policy, notification targets (host only) and goals.
+- `npx dossier migrate` prefers a direct connection (`DOSSIER_MIGRATE_URL`, `DATABASE_URL_UNPOOLED` or `POSTGRES_URL_NON_POOLING`, as set by Neon and Vercel Postgres) over the pooled runtime URL.
+- `RequestContext` accepts `waitUntil` for runtimes that provide one.
+- Docs: guides for plain HTML, Astro, Vite, Next.js and `dossier serve`, a per-mode privacy table with consent guidance, notification setup, and a troubleshooting checklist.
+
 ## 0.2.1
 
 Run `npx dossier migrate` after upgrading (adds migration 3).

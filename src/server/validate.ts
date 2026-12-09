@@ -30,6 +30,8 @@ export type CollectInput = {
   } | null;
   client: { webdriver: boolean; screen: string | null; tz: string | null; lang: string | null };
   internal: boolean;
+  /** The browser stores nothing; the collector derives the visitor and session ids. */
+  cookieless: boolean;
 };
 
 export type ReplayInput = { vid: string; sid: string; chunkSeq: number | null; events: unknown[] };
@@ -194,6 +196,7 @@ export function parseCollect(body: unknown, now = Date.now()): Result<CollectInp
         lang: cleanString(c.lang, 35),
       },
       internal: body.internal === true,
+      cookieless: body.cookieless === true,
     },
   };
 }

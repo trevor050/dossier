@@ -46,7 +46,7 @@ export function sampleSite(opts: { replay: number }): string {
   <h2>Contact</h2>
   <p>Inputs are masked in session replays by default.</p>
   <input placeholder="Your email (masked in replays)">
-  <p><a href="https://github.com" data-track="github">GitHub</a> · <a href="mailto:sam@example.com" data-track="email">Email</a></p>
+  <p><a href="https://github.com" data-track="github">GitHub</a> · <a href="mailto:sam@example.com" data-track="email" onclick="window.dossier && dossier.track('contact_intent', { kind: 'email' })">Email</a></p>
 </section>
 <dialog id="resume">
   <h2>Résumé</h2>
