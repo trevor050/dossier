@@ -62,7 +62,43 @@ export type Visit = {
   how: HowSegment;
   /** The visitor (or, for cookieless visits, a named organization's network) was seen on an earlier day. */
   returning: boolean;
+  /** Pointer or key interactions reported by the tracker, plus clicks and form events. */
+  interactions: number;
+  tier: Tier;
+  /** Why the visit got its tier, in words. */
+  tierReason: string;
 };
+
+/**
+ * Quality tiers, first match wins. "Likely humans" (the default everywhere) are the last
+ * four: a visit only drops out for positive evidence it is automated or empty.
+ */
+export type Tier = 'bot' | 'datacenter' | 'foreign' | 'no-signal' | 'bounced' | 'light' | 'engaged' | 'converted';
+export const HUMAN_TIERS: ReadonlySet<Tier> = new Set(['bounced', 'light', 'engaged', 'converted']);
+export const TIER_LABELS: Record<Tier, string> = {
+  bot: 'Bot',
+  datacenter: 'Hosting network, no interaction',
+  foreign: 'Outside home countries, no interaction',
+  'no-signal': 'No signal',
+  bounced: 'Bounced in under 3 s',
+  light: 'Light',
+  engaged: 'Engaged',
+  converted: 'Converted',
+};
+
+export function tierOf(v: Pick<Visit, 'isBot' | 'conversions' | 'who' | 'interactions' | 'geo' | 'engaged' | 'views'>, homeCountries: string[]): [Tier, string] {
+  const interacted = v.interactions > 0;
+  if (v.isBot) return ['bot', 'flagged as automated (user agent, headless browser or behavior)'];
+  if (v.conversions.size) return ['converted', 'reached a goal or clicked a phone or email link'];
+  if (v.who === 'hosting' && !interacted) return ['datacenter', 'came from a hosting or VPN network and never clicked or typed'];
+  if (homeCountries.length && v.geo.country && !homeCountries.includes(v.geo.country.toUpperCase()) && !interacted) {
+    return ['foreign', `came from ${v.geo.country}, outside the site's home countries, and never clicked or typed`];
+  }
+  if (v.engaged == null && !interacted && v.views.length <= 1) return ['no-signal', 'reported no time on page and no interaction'];
+  if (v.views.length <= 1 && (v.engaged ?? 0) < 3) return ['bounced', 'one page, under 3 seconds'];
+  if ((v.engaged ?? 0) >= 10 || v.views.length >= 2) return ['engaged', (v.engaged ?? 0) >= 10 ? '10 seconds or more of engaged time' : 'two or more pages'];
+  return ['light', 'one page, 3 to 10 seconds'];
+}
 
 export type VisitQuery = {
   siteId: string;
@@ -78,6 +114,8 @@ export type VisitQuery = {
   clicks?: boolean;
   /** Time zone for "seen on an earlier day". Default UTC. */
   tz?: string;
+  /** ISO country codes for the "outside home countries" tier (empty = no such tier). */
+  homeCountries?: string[];
 };
 
 export const CONTACT_CONVERSIONS = { tel: 'Phone clicks', mailto: 'Email clicks' } as const;
@@ -158,7 +196,8 @@ export async function loadVisits(db: Db, q: VisitQuery): Promise<{ visits: Visit
 
   const { rows: loads } = await db.query<Record<string, unknown>>(
     `SELECT sp.sid, sp.started_at, sp.page,
-            sp.summary->'active_seconds' AS active, sp.summary->'max_scroll_pct' AS scroll, sp.summary->'sections' AS sections
+            sp.summary->'active_seconds' AS active, sp.summary->'max_scroll_pct' AS scroll, sp.summary->'sections' AS sections,
+            sp.summary->'interactions' AS interactions
        FROM session_pages sp JOIN sessions s ON s.sid = sp.sid
       WHERE ${where}
       ORDER BY sp.sid, sp.started_at`,
@@ -173,7 +212,8 @@ export async function loadVisits(db: Db, q: VisitQuery): Promise<{ visits: Visit
        FROM events e JOIN sessions s ON s.sid = e.sid
       WHERE ${where}
         AND (e.type = ANY($${typeParam}::text[])
-             OR (e.type IN ('click_link', 'click_target') AND e.data->>'host' IN ('tel', 'mailto')))
+             OR (e.type IN ('click_link', 'click_target') AND e.data->>'host' IN ('tel', 'mailto'))
+             OR e.type IN ('form_start', 'form_submit'))
       ORDER BY e.ts
       LIMIT 500000`,
     [...params, ['pageview', ...goalNames, ...extra]],
@@ -235,10 +275,13 @@ export async function loadVisits(db: Db, q: VisitQuery): Promise<{ visits: Visit
       if (current) pagesPerLoad.set(current, (pagesPerLoad.get(current) ?? 0) + 1);
     }
     let engaged: number | null = null;
+    let interactions = 0;
     for (const l of sLoads) {
       const a = num(l.active);
       if (a != null) engaged = (engaged ?? 0) + a;
+      interactions += num(l.interactions) ?? 0;
     }
+    interactions += sEvents.filter((e) => e.type === 'click_target' || e.type === 'click_link' || String(e.type).startsWith('form_')).length;
     views.forEach((v, i) => {
       const l = owners[i];
       if (!l || pagesPerLoad.get(l) !== 1) return;
@@ -300,9 +343,16 @@ export async function loadVisits(db: Db, q: VisitQuery): Promise<{ visits: Visit
       who: whoSegment(str(s.net_org) ?? str(ipinfo.org)),
       how: 'direct',
       returning: false,
+      interactions,
+      tier: 'light',
+      tierReason: '',
     });
   }
-  for (const v of visits) v.how = howSegment(v.attribution.channel);
+  const home = (q.homeCountries ?? []).map((c) => c.toUpperCase());
+  for (const v of visits) {
+    v.how = howSegment(v.attribution.channel);
+    [v.tier, v.tierReason] = tierOf(v, home);
+  }
   await markReturning(db, q.siteId, visits, q.tz ?? 'UTC');
   return { visits, truncated };
 }
@@ -362,3 +412,16 @@ export async function firstSessionAt(db: Db, siteId: string): Promise<Date | nul
   const v = rows[0]?.first;
   return v ? new Date(v instanceof Date ? v : String(v)) : null;
 }
+
+/** When each event type was first recorded on the site ("tracking since"). */
+export async function trackingSince(db: Db, siteId: string, types: string[]): Promise<Record<string, string | null>> {
+  if (!types.length) return {};
+  const out: Record<string, string | null> = Object.fromEntries(types.map((t) => [t, null]));
+  for (const t of types) {
+    const { rows } = await db.query<{ first: Date | string | null }>(`SELECT MIN(ts) AS first FROM events WHERE site_id = $1 AND type = $2`, [siteId, t]);
+    const v = rows[0]?.first;
+    out[t] = v ? new Date(v instanceof Date ? v : String(v)).toISOString() : null;
+  }
+  return out;
+}
+

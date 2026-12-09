@@ -4,7 +4,9 @@ import { kpis, loadSegment, pageStats, sectionData, type Kpis, type ReportOpts }
 import { resolveWindow, type Window } from './range.js';
 import { HOW_LABELS, humanize, labeler, lc, segmentCatalog, targetSegments, WHO_LABELS, whoSegment, type Labeler } from './segments.js';
 import { groupBy, median, ratio } from './stats.js';
-import { CONTACT_CONVERSIONS, firstSessionAt, unattachedGoals, type Visit, type VisitQuery } from './visits.js';
+import { CONTACT_CONVERSIONS, firstSessionAt, HUMAN_TIERS, trackingSince, unattachedGoals, type Tier, type Visit, type VisitQuery } from './visits.js';
+
+export { trackingSince };
 
 /**
  * Decision-first views: the brief (what happened and what to look at), visits as stories,
@@ -57,18 +59,6 @@ async function actionTypes(db: Db, siteId: string, from: Date, to: Date, goals: 
   );
   const types = rows.filter((r) => !NOISE.test(r.type) || goals.includes(r.type));
   return types.map((r) => ({ type: r.type, count: Number(r.n), server: r.server === true }));
-}
-
-/** When each event type was first recorded on the site ("tracking since"). */
-export async function trackingSince(db: Db, siteId: string, types: string[]): Promise<Record<string, string | null>> {
-  if (!types.length) return {};
-  const out: Record<string, string | null> = Object.fromEntries(types.map((t) => [t, null]));
-  for (const t of types) {
-    const { rows } = await db.query<{ first: Date | string | null }>(`SELECT MIN(ts) AS first FROM events WHERE site_id = $1 AND type = $2`, [siteId, t]);
-    const v = rows[0]?.first;
-    out[t] = v ? new Date(v instanceof Date ? v : String(v)).toISOString() : null;
-  }
-  return out;
 }
 
 const pct = (v: number | null) => (v == null ? '–' : `${Math.round(v * 100)}%`);
@@ -593,7 +583,12 @@ export async function brief(db: Db, o: ReportOpts) {
   const { w, first, base, L, targets, goalLabels } = await setup(db, o);
   const goalNames = o.config.goals.map((g) => g.name);
   const custom = (await actionTypes(db, o.siteId, w.from, w.to, goalNames)).filter((t) => !FORM_TYPES.includes(t.type));
-  const { visits: all, truncated } = await loadSegment(db, o, { ...base, from: w.from, to: w.to, eventTypes: custom.map((t) => t.type) });
+  const loaded = await loadSegment(db, { ...o, quality: 'all' }, { ...base, from: w.from, to: w.to, eventTypes: custom.map((t) => t.type) });
+  const quality = o.quality ?? 'humans';
+  const keep = (v: Visit) => quality === 'all' || (quality === 'engaged' ? v.tier === 'engaged' || v.tier === 'converted' : HUMAN_TIERS.has(v.tier) || v.isBot);
+  const all = loaded.visits.filter(keep);
+  const left = loaded.visits.filter((v) => !keep(v));
+  const truncated = loaded.truncated;
   let prev: Visit[] | null = null;
   if (w.prev) prev = (await loadSegment(db, o, { ...base, from: w.prev.from, to: w.prev.to })).visits;
   const k = kpis(all);
@@ -697,7 +692,8 @@ export async function brief(db: Db, o: ReportOpts) {
   }
 
   // 4. Key actions (custom and server events), who did them and what a value says.
-  for (const t of custom.filter((c) => !goalNames.includes(c.type) || c.server).slice(0, 2)) {
+  // Chat steps belong to the chat funnel, not to "key actions".
+  for (const t of custom.filter((c) => (!goalNames.includes(c.type) || c.server) && !c.type.startsWith('chat_')).slice(0, 2)) {
     const occ = all.flatMap((v) => v.events.filter((e) => e.type === t.type).map((e) => ({ v, e })));
     const n = Math.max(occ.length, t.count);
     const segs = [...groupBy(occ, (x) => WHO_LABELS[x.v.who]).entries()].sort((a, b) => b[1].length - a[1].length);
@@ -773,9 +769,25 @@ export async function brief(db: Db, o: ReportOpts) {
     }
   }
 
+  // What the default view leaves out, so the numbers above are never a mystery.
+  if (left.length) {
+    const byTier = [...groupBy(left, (v) => v.tier).entries()].sort((a, b) => b[1].length - a[1].length);
+    lines.push({
+      id: 'quality',
+      tone: 'neutral',
+      html:
+        `Not counted above: <b>${plural(left.length, 'visit')}</b> that ${quality === 'engaged' ? 'were not engaged' : 'were unlikely to be people'} (` +
+        byTier.map(([t, vs]) => `${vs.length} ${TIER_PHRASES[t as Tier]}`).join('; ') +
+        ').',
+      link: { t: 'visits', qt: 'all' },
+      link_label: 'Include them',
+    });
+  }
+
   return {
     window: windowInfo(w, first),
     truncated,
+    checks: await dataChecks(db, o.siteId, now(o)),
     kpis: k,
     prev: pk,
     lines,
@@ -805,4 +817,50 @@ function bestProp(datas: Array<Record<string, unknown>>, L: Labeler): string | n
   }
   if (!best) return null;
   return `${humanKey(best.key)}: ${best.values.map(([v, n]) => `${n} ${L.value(v)}`).join(', ')}`;
+}
+
+const now = (o: ReportOpts) => o.now ?? new Date();
+
+const TIER_PHRASES: Record<Tier, string> = {
+  bot: 'flagged as bots',
+  datacenter: 'from hosting or VPN networks that never clicked or typed',
+  foreign: 'from outside the home countries that never clicked or typed',
+  'no-signal': 'that reported no time and no interaction',
+  bounced: 'bounced in under 3 seconds',
+  light: 'light visits',
+  engaged: 'engaged visits',
+  converted: 'converted visits',
+};
+
+/** Warnings when a signal the site used to send has gone missing (or never arrived). */
+export async function dataChecks(db: Db, siteId: string, at: Date) {
+  const out: Array<{ level: 'warn' | 'info'; text: string }> = [];
+  const day = 86_400_000;
+  const { rows } = await db.query<{ recent: number; with_city: number; last: Date | string | null; week: number }>(
+    `SELECT COUNT(*) FILTER (WHERE started_at > $2::timestamptz)::int AS recent,
+            COUNT(*) FILTER (WHERE started_at > $2::timestamptz AND geo->>'city' IS NOT NULL)::int AS with_city,
+            MAX(started_at) AS last,
+            COUNT(*) FILTER (WHERE started_at > $3::timestamptz)::int AS week
+       FROM sessions WHERE site_id = $1 AND NOT COALESCE(is_bot, false) AND started_at > $3::timestamptz`,
+    [siteId, new Date(at.getTime() - 3 * day).toISOString(), new Date(at.getTime() - 8 * day).toISOString()],
+  );
+  const r = rows[0];
+  if (r) {
+    const last = r.last ? new Date(r.last instanceof Date ? r.last : String(r.last)).getTime() : null;
+    if (Number(r.week) >= 10 && last != null && at.getTime() - last > day) {
+      out.push({ level: 'warn', text: `No visits in the last ${Math.floor((at.getTime() - last) / day * 24)} hours after ${Number(r.week)} in the week before. Check that the tracker still loads.` });
+    }
+    if (Number(r.recent) >= 10 && Number(r.with_city) === 0) {
+      out.push({ level: 'warn', text: `None of the last ${Number(r.recent)} visits has a city. Behind Cloudflare, turn on visitor location headers; elsewhere, set up IP enrichment.` });
+    }
+  }
+  const { rows: v } = await db.query<{ ever: boolean; recent: number }>(
+    `SELECT EXISTS (SELECT 1 FROM events WHERE site_id = $1 AND type = 'web_vitals') AS ever,
+            (SELECT COUNT(*)::int FROM events WHERE site_id = $1 AND type = 'web_vitals' AND ts > $2::timestamptz) AS recent`,
+    [siteId, new Date(at.getTime() - 3 * day).toISOString()],
+  );
+  if (v[0]?.ever && Number(v[0].recent) === 0 && Number(r?.recent ?? 0) >= 20) {
+    out.push({ level: 'warn', text: 'Web Vitals stopped arriving in the last 3 days although visits did not. Check the tracker’s vitals option.' });
+  }
+  return out;
 }

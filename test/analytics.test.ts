@@ -113,6 +113,8 @@ const opts = (extra: Partial<analytics.ReportOpts> = {}): analytics.ReportOpts =
   host: null,
   includeBots: false,
   includeStaff: false,
+  // These tests check the arithmetic on every visit; the quality tiers have their own test.
+  quality: 'all',
   now,
   ...extra,
 });
@@ -260,6 +262,18 @@ describe('site analytics', () => {
     expect(r.team.visits).toBe(1);
   });
 
+  it('quality tiers: likely humans by default, with the evidence for each tier', async () => {
+    const { loadVisits } = await import('../src/server/analytics/visits.js');
+    const { visits } = await loadVisits(db, { siteId: 'shop', from: ago(7 * 1440), to: now, includeBots: true, includeStaff: true, host: null, goals: shop.settings.goals ? [{ name: 'contact_sent', label: 'Contact' }] : [], ownHosts: shop.hosts });
+    const tiers = Object.fromEntries(visits.map((v) => [v.sid, v.tier]));
+    expect(tiers).toMatchObject({ 'visit-a1': 'converted', 'visit-b1': 'light', 'visit-c1': 'converted', 'visit-d1': 'no-signal', 'visit-e1': 'bot' });
+    expect(visits.find((v) => v.sid === 'visit-d1')!.tierReason).toBe('reported no time on page and no interaction');
+    const humans = await analytics.overview(db, opts({ quality: 'humans' }));
+    expect(humans.kpis.visits).toBe(3);
+    const engaged = await analytics.overview(db, opts({ quality: 'engaged' }));
+    expect(engaged.kpis.visits).toBe(2);
+  });
+
   it('insights stay quiet on small samples', async () => {
     const r = await analytics.overview(db, opts());
     expect(r.insights).toEqual([]);
@@ -272,7 +286,7 @@ describe('site analytics', () => {
       const res = await get(`api=analytics.${view}&site=shop&range=7d`);
       expect(res.status, view).toBe(200);
     }
-    const res = await get('api=analytics.overview&site=shop&range=7d&host=www.shop.example');
+    const res = await get('api=analytics.overview&site=shop&range=7d&host=www.shop.example&qt=all');
     expect(((await res.json()) as { kpis: { visits: number } }).kpis.visits).toBe(1);
     expect((await get('api=analytics.page&site=shop&path=/pricing')).status).toBe(200);
     expect((await get('api=analytics.page&site=shop')).status).toBe(400);
@@ -346,7 +360,7 @@ describe('collector enrichment', () => {
       expect(rows[0]).toMatchObject({ host: 'www.enrich.example', net_org: 'Google LLC', net_asn: 15169, ip: null, cookieless: true });
       expect(rows[0]!.geo).toMatchObject({ city: 'Newark', region: 'New Jersey', country: 'US', source: 'cloudflare' });
       const site = (await getSite(db, 'enrich'))!;
-      const audience = await analytics.audience(db, { ...opts(), now: new Date(Date.now() + 1000), siteId: 'enrich', site, config: siteConfig(getConfig(), site) });
+      const audience = await analytics.audience(db, { ...opts(), quality: 'all', now: new Date(Date.now() + 1000), siteId: 'enrich', site, config: siteConfig(getConfig(), site) });
       expect(audience.networks[0]).toMatchObject({ org: 'Google LLC', asn: 15169, visits: 1 });
     } finally {
       if (old === undefined) delete process.env.DOSSIER_ASN_DATA;
