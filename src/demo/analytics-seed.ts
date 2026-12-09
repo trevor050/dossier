@@ -27,6 +27,7 @@ const UA = {
 };
 
 type Org = { name: string; asn: number; city: string; region: string; country: string; weight: number; mobile?: number };
+const COORDS: Record<string, [number, number]> = {"Maple Grove": [40.79, -74.6], "Riverton": [40.01, -75.01], "Morristown": [40.797, -74.481], "Cedar Falls": [40.9, -74.3], "Lakeside": [41.2, -75.2], "Hillcrest": [41.1, -74.0], "Princeton": [40.357, -74.667], "Newark": [40.736, -74.172], "Philadelphia": [39.952, -75.165], "Jersey City": [40.728, -74.078], "Brooklyn": [40.678, -73.944], "Allentown": [40.608, -75.49], "Ashburn": [39.044, -77.487], "Berlin": [52.52, 13.405]};
 const ORGS: Org[] = [
   { name: 'Maple Grove Public Schools', asn: 64601, city: 'Maple Grove', region: 'New Jersey', country: 'US', weight: 3 },
   { name: 'Riverton Regional School District', asn: 64602, city: 'Riverton', region: 'New Jersey', country: 'US', weight: 2 },
@@ -236,7 +237,7 @@ export async function seedAnalyticsDemo(db: Db, now = Date.now()): Promise<void>
         referrer,
         ua: isBot ? UA.bot : ua,
         screen: mobile ? pick(['390x844', '412x915', '375x667']) : pick(['1512x982', '1920x1080', '1366x768', '2560x1440']),
-        geo: { city: org.city, region: org.region, country: org.country },
+        geo: { city: org.city, region: org.region, country: org.country, lat: COORDS[org.city]?.[0] ?? null, lon: COORDS[org.city]?.[1] ?? null },
         org: org.name,
         asn: org.asn,
         isBot,
@@ -263,7 +264,7 @@ export async function seedAnalyticsDemo(db: Db, now = Date.now()): Promise<void>
       start: new Date(now - minutes * 60_000),
       host: 'northfield.example',
       referrer: 'https://www.google.com/',
-      geo: { city: org.city, region: org.region, country: org.country },
+      geo: { city: org.city, region: org.region, country: org.country, lat: COORDS[org.city]?.[0] ?? null, lon: COORDS[org.city]?.[1] ?? null },
       org: org.name,
       asn: org.asn,
       cookieless: true,

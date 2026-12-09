@@ -1,7 +1,7 @@
 import { useApi } from '../lib.js';
 import { registerView, type ViewContext } from '../registry.js';
 import { go, link } from '../state.js';
-import { BarList, dur, Empty, Loading, N, pct, RangeLine, Section, Table } from '../ui.js';
+import { BarList, dur, Empty, Loading, N, pct, RangeLine, Section, Table, useWidth } from '../ui.js';
 import type { BehaviorData, FlowsData } from './types.js';
 
 type Node = FlowsData['columns'][number][number];
@@ -11,11 +11,12 @@ type Node = FlowsData['columns'][number][number];
  * between columns sized by visits. Click a page to see what comes before and after it.
  */
 function FlowDiagram({ data, focus }: { data: FlowsData; focus: string | null }) {
+  const [ref, width] = useWidth<HTMLDivElement>();
   const cols = data.columns.filter((c) => c.length);
   if (!cols.length) return <Empty>No visits in this range.</Empty>;
-  const W = Math.max(720, cols.length * 220);
+  const W = Math.max(720, width);
   const H = 380;
-  const nodeW = 150;
+  const nodeW = Math.min(190, Math.max(150, (W - 120) / Math.max(1, cols.length) - 60));
   const gap = 10;
   const maxSum = Math.max(...cols.map((c) => c.reduce((n, x) => n + x.visits, 0)));
   const maxNodes = Math.max(...cols.map((c) => c.length));
@@ -32,7 +33,7 @@ function FlowDiagram({ data, focus }: { data: FlowsData; focus: string | null })
   });
   const links = [...data.links].sort((a, b) => b.visits - a.visits);
   return (
-    <div class="flow-wrap">
+    <div class="flow-wrap" ref={ref}>
       <svg class="flow" width={W} height={H + 20} viewBox={`0 0 ${W} ${H + 20}`} role="img" aria-label="Page paths through visits">
         {links.map((l) => {
           const a = pos.get(l.from);
@@ -61,9 +62,10 @@ function FlowDiagram({ data, focus }: { data: FlowsData; focus: string | null })
             onKeyDown={(e: KeyboardEvent) => e.key === 'Enter' && p.node.path && go({ pg: p.node.path }, { keep: true })}
           >
             <rect x={p.x} y={p.y} width={nodeW} height={p.h} rx="3" />
+            {p.node.exits > 0 && <rect class="exit" x={p.x} y={p.y + p.h * (1 - p.node.exits / p.node.visits)} width={nodeW} height={(p.h * p.node.exits) / p.node.visits} rx="3" />}
             {p.h >= 16 ? (
               <text x={p.x + 8} y={p.y + Math.min(p.h / 2, 14) + 4}>
-                <tspan class="fn-label">{p.node.label.length > 18 ? `${p.node.label.slice(0, 17)}…` : p.node.label}</tspan>
+                <tspan class="fn-label">{p.node.label.length > Math.floor(nodeW / 8.5) ? `${p.node.label.slice(0, Math.floor(nodeW / 8.5) - 1)}…` : p.node.label}</tspan>
                 <tspan class="fn-n" dx="6">
                   {N(p.node.visits)}
                 </tspan>
@@ -92,7 +94,7 @@ function FlowsView({ ctx }: { ctx: ViewContext }) {
   return (
     <>
       <RangeLine w={data.window} />
-      <Section title="Paths" caption={`How ${N(data.total)} visits moved through the site: landing page first, then each next page. The six most common pages per step are shown; the rest are grouped. Click a page.`}>
+      <Section title="Paths" caption={`How ${N(data.total)} visits moved through the site: landing page first, then each next page. The six most common pages per step are shown; the rest are grouped. The shaded bottom of each page is the share that left the site there. Click a page.`}>
         <FlowDiagram data={data} focus={f?.path ?? null} />
       </Section>
       {f && (

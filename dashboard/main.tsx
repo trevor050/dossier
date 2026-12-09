@@ -288,14 +288,12 @@ function Shell({ status }: { status: Status }) {
             <SegmentSelect value={segment} onPick={(v) => go({ seg: v || null }, { keep: true })} />
             <QualitySelect value={quality} class="wide-only" />
             {hosts.length > 1 && (
-              <span class="wide-only">
-                <Seg
-                  label="Host"
-                  value={host || '*'}
-                  options={[...hosts.map((h): [string, string] => [h, h]), ['*', 'All hosts']]}
-                  onPick={(h) => go({ h: h === '*' ? null : h }, { keep: true })}
-                />
-              </span>
+              <select class={`pick wide-only ${host ? 'on' : ''}`} value={host} onChange={(e) => go({ h: (e.target as HTMLSelectElement).value || null }, { keep: true })} aria-label="Host">
+                <option value="">All hosts</option>
+                {hosts.map((h) => (
+                  <option value={h}>{h}</option>
+                ))}
+              </select>
             )}
             <button
               type="button"

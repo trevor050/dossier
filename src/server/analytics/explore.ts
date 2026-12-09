@@ -15,7 +15,7 @@ export { trackingSince };
  */
 
 /** Event types that are plumbing or covered elsewhere, never "actions". */
-const NOISE = /^(pageview|section_view|section_enter|scroll_depth|hover|perf|web_vitals|click_target|click_link|visit_vid|fingerprint_ready|link_pending|dossier_.*)$/;
+const NOISE = /^(pageview|section_view|section_enter|scroll_depth|hover|perf|web_vitals|js_error|not_found|click_target|click_link|visit_vid|fingerprint_ready|link_pending|dossier_.*)$/;
 const FORM_TYPES = ['form_start', 'form_submit', 'form_invalid'];
 
 async function setup(db: Db, o: ReportOpts) {
@@ -693,7 +693,7 @@ export async function brief(db: Db, o: ReportOpts) {
 
   // 4. Key actions (custom and server events), who did them and what a value says.
   // Chat steps belong to the chat funnel, not to "key actions".
-  for (const t of custom.filter((c) => (!goalNames.includes(c.type) || c.server) && !c.type.startsWith('chat_')).slice(0, 2)) {
+  for (const t of custom.filter((c) => !goalNames.includes(c.type) && !c.type.startsWith('chat_')).slice(0, 2)) {
     const occ = all.flatMap((v) => v.events.filter((e) => e.type === t.type).map((e) => ({ v, e })));
     const n = Math.max(occ.length, t.count);
     const segs = [...groupBy(occ, (x) => WHO_LABELS[x.v.who]).entries()].sort((a, b) => b[1].length - a[1].length);

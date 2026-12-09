@@ -98,7 +98,8 @@ export function resolveWindow(range: RangeKey, tzIn: string | null | undefined, 
   const prevFrom = dayStart(addDays(today, -(2 * n - 1)), tz);
   // The prior period ends at the same point in its last day as now does in today.
   const prevTo = new Date(from.getTime() - (dayStart(today, tz).getTime() + DAY_MS - now.getTime()));
-  const prev = firstData && firstData.getTime() <= prevFrom.getTime() ? { from: prevFrom, to: prevTo } : null;
+  // Data that starts during the first day of the prior period still makes a fair comparison.
+  const prev = firstData && firstData.getTime() < prevFrom.getTime() + DAY_MS ? { from: prevFrom, to: prevTo } : null;
   return { range, tz, from, to: now, prev, hourly: range === 'today' };
 }
 

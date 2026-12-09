@@ -181,7 +181,7 @@ export async function loadVisits(db: Db, q: VisitQuery): Promise<{ visits: Visit
   const { rows: sessions } = await db.query<Record<string, unknown>>(
     `SELECT s.sid, s.vid, s.started_at, s.updated_at, s.page, s.referrer, s.device, s.geo, s.ipinfo, s.net_org, s.net_asn,
             s.host, COALESCE(s.is_bot, false) AS is_bot, s.staff, l.label AS link_label,
-            COALESCE(v.label, v.display_name) AS name
+            CASE WHEN v.cookieless THEN v.label ELSE COALESCE(v.label, v.display_name) END AS name
        FROM sessions s
        LEFT JOIN links l ON l.id = s.link_id
        LEFT JOIN visitors v ON v.vid = s.vid
