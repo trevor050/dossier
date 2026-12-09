@@ -1,0 +1,4 @@
+{"ts":"2026-11-21T10:00:00.000Z","k":"view","p":"/staff","s":"sess-team-demo05","w":390,"n":"eeee99990000","c":"US","h":"demosite.aen.tech","dv":"mobile","browser":"Safari","os":"iOS","bot":false}
+{"ts":"2026-11-21T10:00:20.000Z","k":"leave","p":"/staff","s":"sess-team-demo05","ms":15000,"sc":30,"n":"eeee99990000","c":"US","h":"demosite.aen.tech","dv":"mobile","browser":"Safari","os":"iOS","bot":false}
+{"ts":"2026-11-21T11:00:00.000Z","k":"view","p":"/services","s":"sess-human-0006","w":1920,"n":"ffff12123434","c":"US","h":"aeneastech.com","dv":"desktop","browser":"Edge","os":"Windows","bot":false,"org":"Example Township","asn":64502}
+{"ts":"2026-11-21T11:00:03.000Z","k":"leave","p":"/services","s":"sess-human-0006","ms":2500,"sc":15,"n":"ffff12123434","c":"US","h":"aeneastech.com","dv":"desktop","browser":"Edge","os":"Windows","bot":false}
