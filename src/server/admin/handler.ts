@@ -172,6 +172,8 @@ function publicSite(s: Site) {
     team: s.settings.team === true,
     brand: { logo: s.settings.brand_logo ?? null, accent: s.settings.brand_accent ?? null, accent2: s.settings.brand_accent_2 ?? null },
     timezone: s.settings.timezone ?? null,
+    // The query parameter links use on this site (first of link_params; `to` by default).
+    link_param: s.settings.link_params?.split(',')[0]?.trim() || 'to',
   };
 }
 
