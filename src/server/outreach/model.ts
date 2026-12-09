@@ -88,7 +88,6 @@ export type OutreachModel = {
   senderCheckPage: string | null;
 };
 
-const OPTOUT_RE = /no.?thanks|opt.?out|unsubscribe|remove me|not interested/i;
 
 export function homeRegionOf(value: string | undefined): HomeRegion | null {
   if (!value) return null;
@@ -117,6 +116,7 @@ export function describe(e: DossierEvent): string {
       return `Chat: ${names[String(e.e)] ?? String(e.e)}`;
     }
     case 'click':
+      if (e.e === 'optout') return `Clicked "${e.l ?? 'no thanks'}" on ${pagePath(e.p) ?? 'a page'}`;
       return e.e === 'tel' ? `Clicked a phone link${e.l ? ` (${e.l})` : ''}` : `Clicked an email link${e.l ? ` (${e.l})` : ''}`;
     case 'scan':
       return `Scanner ${String(e.e ?? '').replace(/_/g, ' ')}${e.d ? `: ${e.d}` : ''}`;
@@ -212,8 +212,8 @@ export async function buildOutreachModel({ db, site, now = Date.now() }: BuildIn
             if (senderCheckPage && p === senderCheckPage && check === null) check = e._t;
           }
         } else if (e.k === 'click') {
-          telmail = true;
-          if (senderCheckPage && pagePath(e.p) === senderCheckPage && OPTOUT_RE.test(String(e.l ?? ''))) optout = true;
+          if (e.e === 'optout') optout ||= !senderCheckPage || pagePath(e.p) === senderCheckPage;
+          else telmail = true;
         } else if (e.k === 'form') {
           if (e.e === 'start') formStart = true;
           if (e.e === 'submit') formSubmit = true;

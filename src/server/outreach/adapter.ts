@@ -14,7 +14,8 @@ import { splitAsn } from './score.js';
  *   not_found             -> k: 'nf'
  *   form_start/submit     -> k: 'form', e: 'start' | 'submit'
  *   chat                  -> k: 'chat', e: click/ready/open/start/vmsg (visitor message)/omsg
- *   click_link/_target    -> k: 'click', e: 'tel' | 'mail' (only phone and email links are kept)
+ *   click_link/_target    -> k: 'click', e: 'tel' | 'mail' | 'optout' (phone and email links, and
+ *                            "no thanks" / "opt out" / "unsubscribe" buttons; other clicks are dropped)
  *   scan (browser)        -> k: 'scan', d: domain
  *   lookup (server)       -> k: 'lookup', d: scanned domain, org: scanned organization,
  *                            norg: visitor network organization (props.norg)
@@ -24,6 +25,8 @@ import { splitAsn } from './score.js';
  * are left out here, so the matcher's own staff-network logic is not needed.
  */
 
+/** Labels of opt-out buttons (`data-track` targets), e.g. on a sender check page. */
+export const OPTOUT_RE = /no.?thanks|opt.?out|unsubscribe|remove me|not interested/i;
 export const LOOKUP_EVENTS = ['lookup', 'scanner_lookup', 'domain_lookup', 'scan_lookup'];
 export const DEFAULT_CONVERSION_EVENTS = ['contact', 'form_delivered', 'contact_submitted'];
 const BROWSER_TYPES = ['visit', 'pageview', 'not_found', 'form_start', 'form_submit', 'chat', 'click_link', 'click_target', 'scan'];
@@ -199,9 +202,10 @@ export async function loadOutreachEvents(
       case 'click_link':
       case 'click_target': {
         const host = (r.host ?? '').toLowerCase();
-        if (host !== 'tel' && host !== 'mailto') continue;
+        const optout = OPTOUT_RE.test(r.label ?? '');
+        if (host !== 'tel' && host !== 'mailto' && !optout) continue;
         e.k = 'click';
-        e.e = host === 'tel' ? 'tel' : 'mail';
+        e.e = host === 'tel' ? 'tel' : host === 'mailto' ? 'mail' : 'optout';
         e.l = r.label;
         e.p = splitPath(r.page, drop).p;
         break;
