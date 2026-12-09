@@ -589,6 +589,79 @@ export const MIGRATIONS: Migration[] = [
         WHERE external_id IS NOT NULL AND superseded_by IS NULL;
     `,
   },
+  {
+    id: 9,
+    name: 'alert-rules',
+    sql: `
+      -- Alert rules of a site (src/server/alerts). spec = triggers, conditions, actions, throttle.
+      -- Actions name environment variables for webhook URLs and tokens; secrets never live here.
+      CREATE TABLE IF NOT EXISTS alert_rules (
+        site_id TEXT NOT NULL REFERENCES sites(id),
+        id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        enabled BOOLEAN NOT NULL DEFAULT true,
+        -- Shadow: every message is composed and logged in alert_deliveries but never sent.
+        shadow BOOLEAN NOT NULL DEFAULT true,
+        spec JSONB NOT NULL,
+        position INTEGER NOT NULL DEFAULT 0,
+        -- First evaluation: moments older than the rule's backfill window are recorded as handled then.
+        started_at TIMESTAMPTZ,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (site_id, id)
+      );
+
+      -- Moments a rule has handled (dedupe), claimed atomically before anything is sent.
+      CREATE TABLE IF NOT EXISTS alert_moments (
+        site_id TEXT NOT NULL,
+        rule_id TEXT NOT NULL,
+        key TEXT NOT NULL,
+        at TIMESTAMPTZ NOT NULL,
+        -- skipped: nothing to say (a chat batch with only our own replies).
+        how TEXT NOT NULL CHECK (how IN ('live', 'shadow', 'backfill', 'skipped', 'test')),
+        delivery_group TEXT,
+        handled_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (site_id, rule_id, key)
+      );
+      CREATE INDEX IF NOT EXISTS idx_alert_moments_handled ON alert_moments(handled_at);
+
+      -- Last message per rule and subject (throttle).
+      CREATE TABLE IF NOT EXISTS alert_subjects (
+        site_id TEXT NOT NULL,
+        rule_id TEXT NOT NULL,
+        subject TEXT NOT NULL,
+        last_at TIMESTAMPTZ NOT NULL,
+        PRIMARY KEY (site_id, rule_id, subject)
+      );
+
+      -- Delivery log: one row per message and channel, shadow and test messages included.
+      -- payload is the request body without the URL or token.
+      CREATE TABLE IF NOT EXISTS alert_deliveries (
+        id BIGSERIAL PRIMARY KEY,
+        site_id TEXT NOT NULL,
+        rule_id TEXT NOT NULL,
+        delivery_group TEXT NOT NULL,
+        subject TEXT,
+        kind TEXT,
+        title TEXT NOT NULL,
+        body TEXT NOT NULL,
+        moment_keys TEXT[] NOT NULL DEFAULT '{}',
+        channel TEXT NOT NULL,
+        channel_type TEXT NOT NULL,
+        payload JSONB,
+        mode TEXT NOT NULL CHECK (mode IN ('live', 'shadow', 'test')),
+        status TEXT NOT NULL CHECK (status IN ('pending', 'sent', 'failed', 'dead', 'cancelled', 'shadow', 'test')),
+        urgent BOOLEAN NOT NULL DEFAULT false,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        next_attempt_at TIMESTAMPTZ,
+        last_error TEXT,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        delivered_at TIMESTAMPTZ
+      );
+      CREATE INDEX IF NOT EXISTS idx_alert_deliveries_site ON alert_deliveries(site_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_alert_deliveries_due ON alert_deliveries(next_attempt_at) WHERE status IN ('pending', 'failed');
+    `,
+  },
 ];
 
 export const LATEST_MIGRATION = MIGRATIONS[MIGRATIONS.length - 1]!.id;

@@ -2800,3 +2800,65 @@ table.t td a:hover {
   color: var(--warn);
   font-weight: 600;
 }
+
+/* ---- settings: alerts ---------------------------------------------------------- */
+.alerts .rule-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.alerts .rule-triggers {
+  display: block;
+  font-weight: 400;
+}
+.alerts tr.off td {
+  opacity: 0.55;
+}
+.alerts .tw + .muted {
+  margin-top: 8px;
+}
+.alerts .deliveries-head {
+  margin-top: 24px;
+}
+.deliveries {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border-top: 1px solid var(--rule);
+}
+.deliveries li {
+  border-bottom: 1px solid var(--rule);
+}
+.deliveries .d-row {
+  all: unset;
+  box-sizing: border-box;
+  display: grid;
+  grid-template-columns: 7em 5.5em minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: baseline;
+  width: 100%;
+  padding: 8px 0;
+  cursor: pointer;
+}
+.deliveries .d-row:focus-visible {
+  outline: 2px solid var(--accent);
+}
+.deliveries .d-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.deliveries .d-body pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 12.5px;
+  margin: 0 0 6px;
+}
+@media (max-width: 640px) {
+  .deliveries .d-row {
+    grid-template-columns: auto auto minmax(0, 1fr);
+  }
+  .deliveries .d-row > :last-child {
+    grid-column: 1 / -1;
+  }
+}

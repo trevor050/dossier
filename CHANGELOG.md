@@ -2,7 +2,7 @@
 
 ## 0.4.0 (unreleased)
 
-Run `npx dossier migrate` after upgrading (adds migrations 5 to 8). A 0.3 install keeps working with no configuration change: its data becomes the `default` site, `DOSSIER_ALLOWED_HOSTS` stays that site's host list, and token sign-in stays the default.
+Run `npx dossier migrate` after upgrading (adds migrations 5 to 9). A 0.3 install keeps working with no configuration change: its data becomes the `default` site, `DOSSIER_ALLOWED_HOSTS` stays that site's host list, and token sign-in stays the default.
 
 ### Sites
 
@@ -13,6 +13,15 @@ Run `npx dossier migrate` after upgrading (adds migrations 5 to 8). A 0.3 instal
 ### Server events
 
 - `POST <collector>?kind=server` with a per-site bearer server key (stored hashed; `dossier site key <site> [--rotate]`) accepts `{events: [{name, ts?, sid?, vid?, page?, props?, ip?, staff?}]}` from a site's backend. An event without a known `sid` joins at most one session of the same site: one that submitted a form within 120 s before it, else one on the same page within 30 minutes, on the same network when an IP is given, never one that started after the event, and only an unambiguous match without a network. Otherwise it is stored without a session. The IP is only hashed, never stored. `joinSession` is exported for reuse.
+
+### Alerts
+
+- **Rules per site** (migration 9, `docs/alerts.md`): triggers for new inbox forms and chats (with the verified flag), a prospect's link opened or used again, likely and ambiguous prospect visits, own-domain scans, sender checks, opt-outs, high-intent behavior by prospects and target organizations, contact conversions, custom server events by type and fields, and first or returning visits from target organizations. Conditions on host, team traffic, quality tier, segment, verified, match confidence and page.
+- **Channels**: Discord, ntfy and generic webhooks (Discord/Slack shapes detected). URLs and tokens come from `DOSSIER_ALERT_*` environment variables named by each action, never the database. Visitor text is cleaned everywhere; Discord gets markdown and mention escaping and `allowed_mentions: {parse: []}`; public ntfy.sh topics get a minimal text without names or places.
+- **Dedupe, throttle, aggregation**: each moment once per rule (claimed atomically), one digest per subject per throttle window, a settle time for visits, quiet aggregation, and a backfill window so a new rule never replays history.
+- **Delivery log** of every message per channel, including **shadow** rules (composed and logged, never sent) and test sends. Failed channels are retried alone with backoff; a delivered one is never repeated. `DOSSIER_ALERTS=shadow` forces every rule into shadow; `off` disables evaluation.
+- `dossier serve` evaluates rules every 30 s and right after new inbox messages; elsewhere run `dossier alerts run` on a schedule. `dossier alerts list|preset|set|run|test|log|detect`, admin API `?api=alerts|alert_deliveries|alert_rule|alert_test|alert_preset`, and Settings → Alerts in the dashboard (toggle, shadow or live, test, delivery log).
+- `aentech` preset mirroring AenTech's previous alert script (forms, chats, and a prospects/hot-leads digest).
 
 ### Inbox
 

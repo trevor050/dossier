@@ -1,6 +1,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { VERSION } from '../version.js';
 import { createAdminHandler } from './admin/handler.js';
+import { startAlerts } from './alerts/index.js';
 import { createCollectHandler } from './collect.js';
 import type { Db } from './db.js';
 import { json, type Handler } from './http.js';
@@ -59,6 +60,8 @@ export type ServeOptions = {
   shutdownTimeoutMs?: number;
   /** Log one line per request (method, path, status, ms; never IPs or bodies). */
   logRequests?: boolean;
+  /** Run the alert rules sweeper (default true; DOSSIER_ALERTS=off also disables it). */
+  alerts?: boolean;
 };
 
 export type RunningServer = {
@@ -157,6 +160,7 @@ export function startServer(opts: ServeOptions): Promise<RunningServer> {
       pruning = false;
     }
   };
+  const alerts = opts.alerts === false ? null : startAlerts(opts.db);
   const minutes = opts.retentionMinutes ?? 60;
   if (minutes > 0) {
     firstRun = setTimeout(() => void prune(), 60_000);
@@ -173,6 +177,7 @@ export function startServer(opts: ServeOptions): Promise<RunningServer> {
       log('info', 'shutting down', { reason });
       clearInterval(retentionTimer);
       clearTimeout(firstRun);
+      alerts?.stop();
       const timeout = opts.shutdownTimeoutMs ?? 10_000;
       const closed = new Promise<void>((resolve) => server.close(() => resolve()));
       server.closeIdleConnections();
