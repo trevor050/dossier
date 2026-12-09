@@ -2,17 +2,25 @@ import { render } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
 import type { LinkSummary, PersonSummary } from '../src/server/admin/people.js';
 import './styles.css';
-import { ApiError, api, href, plural, post, useApi, useRoute } from './lib.js';
+import { ApiError, api, getSite, href, plural, post, setSite, setSiteOrigin, useApi, useRoute } from './lib.js';
 import { BotsView, ContentView, MapView, SettingsView } from './views-other.js';
 import { LinkView, NewLinkForm, PersonView, SessionView } from './views-person.js';
 import { PersonRow, LinkRow } from './rows.js';
 
+type SiteInfo = { id: string; name: string; hosts: string[]; team: boolean };
+
 type Status = {
   demo: boolean;
   authed: boolean;
+  auth_via: 'demo' | 'token' | 'access' | null;
+  email: string | null;
+  auth_modes: Array<'token' | 'cloudflare-access'>;
+  access_configured: boolean;
   db_configured: boolean;
   token_configured: boolean;
   token_too_short: boolean;
+  sites: SiteInfo[];
+  team_exclusion: boolean;
 };
 
 export type Overview = {
@@ -20,6 +28,7 @@ export type Overview = {
   links: LinkSummary[];
   people: PersonSummary[];
   hidden_bot_sessions: number;
+  hidden_staff_sessions: number;
 };
 
 const RANGES: Array<[number, string]> = [
@@ -54,6 +63,14 @@ function App() {
 
   if (error) return <Setup title="Can't reach the Dossier API" detail={error} />;
   if (!status) return null;
+  const tokenAllowed = status.auth_modes.includes('token');
+  if (!status.authed && !tokenAllowed) {
+    return status.access_configured ? (
+      <Setup title="Sign in through Cloudflare Access" detail="This dashboard only accepts Cloudflare Access sign-ins. Open it through its Access-protected URL." />
+    ) : (
+      <Setup title="Cloudflare Access is not configured" detail="Set DOSSIER_CF_TEAM_DOMAIN and DOSSIER_CF_AUD (the application's audience tag), or add token to DOSSIER_AUTH." />
+    );
+  }
   if (!status.authed && !status.token_configured) {
     return <Setup title="Set an admin token" detail="Add DOSSIER_ADMIN_TOKEN (at least 16 characters) to your environment, redeploy, then reload this page." />;
   }
@@ -64,7 +81,7 @@ function App() {
   if (!status.db_configured) {
     return <Setup title="No database configured" detail="Set DATABASE_URL to a Postgres connection string, run `npx dossier migrate`, and redeploy." />;
   }
-  return <Shell demo={status.demo} />;
+  return <Shell status={status} />;
 }
 
 function Setup({ title, detail }: { title: string; detail: string }) {
@@ -140,12 +157,25 @@ const NAV: Array<[string, string]> = [
   ['settings', 'Settings'],
 ];
 
-function Shell({ demo }: { demo: boolean }) {
+function Shell({ status }: { status: Status }) {
+  const demo = status.demo;
   const route = useRoute();
   const [days, setDays] = useState<number>(() => readPref('days', 30));
   const [bots, setBots] = useState<boolean>(() => readPref('bots', false));
+  const [staff, setStaff] = useState<boolean>(() => readPref('staff', false));
+  // An unknown remembered site (deleted, or another instance) falls back to the first one.
+  const [site, pickSite] = useState<string>(() => (status.sites.some((s) => s.id === getSite()) ? getSite() : (status.sites[0]?.id ?? 'default')));
   useEffect(() => writePref('days', days), [days]);
   useEffect(() => writePref('bots', bots), [bots]);
+  useEffect(() => writePref('staff', staff), [staff]);
+  useEffect(() => setSite(site), [site]);
+  const host = status.sites.find((s) => s.id === site)?.hosts.find((h) => !h.startsWith('*.'));
+  setSiteOrigin(host ? `https://${host}` : null);
+  const changeSite = (id: string) => {
+    setSite(id);
+    pickSite(id);
+    location.hash = '#/';
+  };
 
   const [section = '', id] = route;
   const top = ['p', 'l', 's'].includes(section) ? '' : section;
@@ -158,11 +188,11 @@ function Shell({ demo }: { demo: boolean }) {
   if (section === 'p' && id) view = <PersonView id={id} />;
   else if (section === 'l' && id) view = <LinkView id={id} />;
   else if (section === 's' && id) view = <SessionView sid={id} />;
-  else if (section === 'map') view = <MapView bots={bots} />;
-  else if (section === 'content') view = <ContentView days={days} />;
+  else if (section === 'map') view = <MapView bots={bots} staff={staff} />;
+  else if (section === 'content') view = <ContentView days={days} staff={staff} />;
   else if (section === 'bots') view = <BotsView days={Math.max(days, 7)} />;
   else if (section === 'settings') view = <SettingsView demo={demo} />;
-  else view = <Home days={days} bots={bots} />;
+  else view = <Home days={days} bots={bots} staff={staff} />;
 
   return (
     <>
@@ -183,6 +213,13 @@ function Shell({ demo }: { demo: boolean }) {
           ))}
         </nav>
         <div class="filters">
+          {status.sites.length > 1 && (
+            <select value={site} onChange={(e) => changeSite((e.target as HTMLSelectElement).value)} aria-label="Site">
+              {status.sites.map((s) => (
+                <option value={s.id}>{s.name}</option>
+              ))}
+            </select>
+          )}
           <select value={days} onChange={(e) => setDays(Number((e.target as HTMLSelectElement).value))} aria-label="Time range">
             {RANGES.map(([d, label]) => (
               <option value={d}>{label}</option>
@@ -191,20 +228,32 @@ function Shell({ demo }: { demo: boolean }) {
           <label class="check">
             <input type="checkbox" checked={bots} onChange={(e) => setBots((e.target as HTMLInputElement).checked)} /> Bots
           </label>
-          {!demo && (
-            <button class="link" onClick={logout}>
-              Sign out
-            </button>
+          {status.team_exclusion && (
+            <label class="check" title="Visits from networks seen on a team site or signed in to this dashboard today">
+              <input type="checkbox" checked={staff} onChange={(e) => setStaff((e.target as HTMLInputElement).checked)} /> Team
+            </label>
           )}
+          {!demo &&
+            (status.auth_via === 'access' ? (
+              <a class="link" href="/cdn-cgi/access/logout" title={status.email ?? undefined}>
+                Sign out
+              </a>
+            ) : (
+              <button class="link" onClick={logout}>
+                Sign out
+              </button>
+            ))}
         </div>
       </header>
-      <main class="page">{view}</main>
+      <main class="page" key={site}>
+        {view}
+      </main>
     </>
   );
 }
 
-function Home({ days, bots }: { days: number; bots: boolean }) {
-  const { data, error, loading, reload } = useApi<Overview>('overview', { days, bots });
+function Home({ days, bots, staff }: { days: number; bots: boolean; staff: boolean }) {
+  const { data, error, loading, reload } = useApi<Overview>('overview', { days, bots, staff });
   const [creating, setCreating] = useState(false);
   if (error) return <p class="error">{error.message}</p>;
   if (!data) return loading ? <p class="muted">Loading…</p> : null;
@@ -257,6 +306,7 @@ function Home({ days, bots }: { days: number; bots: boolean }) {
           <span class="muted">
             {plural(data.people.length, 'person', 'people')} without a link in the last {days >= 3650 ? 'forever' : `${days} days`}
             {data.hidden_bot_sessions > 0 && ` · ${plural(data.hidden_bot_sessions, 'bot visit')} hidden`}
+            {data.hidden_staff_sessions > 0 && ` · ${plural(data.hidden_staff_sessions, 'team visit')} hidden`}
           </span>
         </div>
         {data.people.length ? (

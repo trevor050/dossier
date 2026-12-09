@@ -2,6 +2,43 @@ import { useCallback, useEffect, useState } from 'preact/hooks';
 
 const BASE = location.pathname;
 
+// ---- site -------------------------------------------------------------------
+// Every data request carries the selected site. A notification link may name one with ?site=.
+const SITE_KEY = 'dossier:site';
+function initialSite(): string {
+  const fromUrl = new URLSearchParams(location.search).get('site');
+  if (fromUrl) return fromUrl;
+  try {
+    return JSON.parse(localStorage.getItem(SITE_KEY) ?? '"default"') as string;
+  } catch {
+    return 'default';
+  }
+}
+let currentSite = initialSite();
+
+export function getSite(): string {
+  return currentSite;
+}
+
+let siteOrigin: string | null = null;
+/** Where the selected site lives (its first host), for building link URLs. Null = this dashboard's origin. */
+export function setSiteOrigin(origin: string | null): void {
+  siteOrigin = origin;
+}
+export function getSiteOrigin(): string {
+  return siteOrigin ?? location.origin;
+}
+
+export function setSite(id: string): void {
+  currentSite = id;
+  try {
+    localStorage.setItem(SITE_KEY, JSON.stringify(id));
+  } catch {
+    /* ignore */
+  }
+  if (location.search) history.replaceState(null, '', `${BASE}${location.hash}`);
+}
+
 export class ApiError extends Error {
   constructor(
     public status: number,
@@ -13,6 +50,7 @@ export class ApiError extends Error {
 
 export async function api<T>(route: string, params: Record<string, string | number | boolean | undefined> = {}): Promise<T> {
   const qs = new URLSearchParams({ api: route });
+  if (currentSite !== 'default') qs.set('site', currentSite);
   for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== false) qs.set(k, v === true ? '1' : String(v));
   const res = await fetch(`${BASE}?${qs}`, { headers: { accept: 'application/json' }, credentials: 'same-origin' });
   const body = (await res.json().catch(() => ({}))) as { error?: string; message?: string };
@@ -21,7 +59,8 @@ export async function api<T>(route: string, params: Record<string, string | numb
 }
 
 export async function post<T = unknown>(route: string, body: unknown): Promise<T> {
-  const res = await fetch(`${BASE}?api=${encodeURIComponent(route)}`, {
+  const site = currentSite !== 'default' ? `&site=${encodeURIComponent(currentSite)}` : '';
+  const res = await fetch(`${BASE}?api=${encodeURIComponent(route)}${site}`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', accept: 'application/json' },
     credentials: 'same-origin',
@@ -35,7 +74,7 @@ export async function post<T = unknown>(route: string, body: unknown): Promise<T
 export type Load<T> = { data: T | null; error: Error | null; loading: boolean; reload: () => void };
 
 export function useApi<T>(route: string | null, params: Record<string, string | number | boolean | undefined> = {}): Load<T> {
-  const key = route ? `${route}?${JSON.stringify(params)}` : '';
+  const key = route ? `${currentSite}:${route}?${JSON.stringify(params)}` : '';
   const [state, setState] = useState<{ data: T | null; error: Error | null; loading: boolean }>({ data: null, error: null, loading: true });
   const [nonce, setNonce] = useState(0);
   useEffect(() => {

@@ -1,0 +1,50 @@
+# Dossier with Postgres 17. Start with:
+#   DOSSIER_ADMIN_TOKEN=$(openssl rand -base64 24) POSTGRES_PASSWORD=$(openssl rand -hex 16) docker compose up -d
+# Dashboard: http://localhost:8787/api/admin   Tracker: <script defer src="https://<this host>/api/collect"></script>
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: dossier
+      POSTGRES_DB: dossier
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+    volumes:
+      - dossier-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dossier -d dossier"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  dossier:
+    build: .
+    image: ${DOSSIER_IMAGE:-dossier:local}
+    # image: ghcr.io/trevor050/dossier:0.4   # once published
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    # Apply pending migrations, then serve. Behind Cloudflare (Tunnel or proxy) add:
+    #   "--trust-proxy", "cf-connecting-ip"
+    command: ["serve", "--migrate"]
+    environment:
+      DATABASE_URL: postgres://dossier:${POSTGRES_PASSWORD}@db:5432/dossier
+      DOSSIER_ADMIN_TOKEN: ${DOSSIER_ADMIN_TOKEN:?set DOSSIER_ADMIN_TOKEN}
+      DOSSIER_ALLOWED_HOSTS: ${DOSSIER_ALLOWED_HOSTS:-}
+      # Dashboard behind Cloudflare Access instead of (or as well as) the token:
+      # DOSSIER_AUTH: cloudflare-access
+      # DOSSIER_CF_TEAM_DOMAIN: yourteam.cloudflareaccess.com
+      # DOSSIER_CF_AUD: <application audience tag>
+    ports:
+      - "${DOSSIER_PORT:-8787}:8787"
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    mem_limit: 512m
+
+volumes:
+  dossier-db:

@@ -812,7 +812,13 @@ ul.plain {
   }
   .filters {
     margin-left: auto;
-    gap: 10px;
+    gap: 6px 10px;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    min-width: 0;
+  }
+  .filters select {
+    max-width: 10em;
   }
   .page {
     padding: 16px 16px 48px;
