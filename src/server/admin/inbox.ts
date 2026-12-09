@@ -357,7 +357,8 @@ export function visitSource(s: { link_label: string | null; ref_tag: string | nu
 
 async function visitBefore(db: Db, siteId: string, sid: string, until: Date): Promise<VisitContext | null> {
   const { rows } = await db.query<Record<string, unknown>>(
-    `SELECT s.sid, s.vid, s.started_at, s.page, s.referrer, s.ref_tag, s.device, s.geo, s.ipinfo, COALESCE(s.is_bot, false) AS is_bot, s.staff,
+    `SELECT s.sid, s.vid, s.started_at, s.page, s.pages, s.active_seconds, s.referrer, s.ref_tag, s.device, s.geo, s.ipinfo,
+            COALESCE(s.is_bot, false) AS is_bot, s.staff,
             l.label AS link_label, v.label, v.display_name
        FROM sessions s LEFT JOIN links l ON l.id = s.link_id LEFT JOIN visitors v ON v.vid = s.vid
       WHERE s.sid = $1 AND s.site_id = $2`,
@@ -377,7 +378,9 @@ async function visitBefore(db: Db, siteId: string, sid: string, until: Date): Pr
   const rolled = pv.length ? rollupPageViews(pv) : null;
   const pages: string[] = [];
   for (const p of views.map((v) => v.page).filter((p): p is string => !!p)) if (pages[pages.length - 1] !== p) pages.push(p);
-  const list = pages.length ? pages : (rolled?.pages ?? []);
+  // Sessions without per-page rows (trackers before 0.2.1, imports) fall back to the session's cached totals.
+  const cachedPages = Array.isArray(s.pages) ? (s.pages as unknown[]).filter((p): p is string => typeof p === 'string') : [];
+  const list = pages.length ? pages : rolled?.pages.length ? rolled.pages : cachedPages;
   const landing = list[0] ?? (typeof s.page === 'string' ? s.page : null);
   const device = (s.device ?? {}) as Record<string, unknown>;
   const geo = ((s.geo ?? s.ipinfo) ?? {}) as Record<string, unknown>;
@@ -390,8 +393,8 @@ async function visitBefore(db: Db, siteId: string, sid: string, until: Date): Pr
     landing,
     source: visitSource({ link_label: text(s.link_label), ref_tag: text(s.ref_tag), referrer: text(s.referrer), landing }),
     pages: list.slice(0, 50),
-    views: Math.max(views.length, pv.length),
-    engaged_seconds: rolled ? rolled.active_seconds : null,
+    views: Math.max(views.length, pv.length, list.length),
+    engaged_seconds: rolled ? rolled.active_seconds : Number(s.active_seconds) > 0 ? Number(s.active_seconds) : null,
     device: [text(device.browser), text(device.os) && `on ${text(device.os)}`, text(device.type) && `(${text(device.type)})`].filter(Boolean).join(' ') || null,
     place: [text(geo.city), text(geo.region), text(geo.country)].filter(Boolean).join(', ') || null,
     is_bot: s.is_bot === true,
