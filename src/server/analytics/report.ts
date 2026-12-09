@@ -50,6 +50,8 @@ export type ReportOpts = {
   segment?: string | null;
   /** Quality filter: likely humans (default), every visit, or engaged visits only. */
   quality?: 'humans' | 'all' | 'engaged';
+  /** Test hook: cap on detail rows per load (default in visits.ts). */
+  maxKeptEvents?: number;
   now?: Date;
 };
 
@@ -72,6 +74,7 @@ async function setup(db: Db, o: ReportOpts) {
     goals: o.config.goals,
     ownHosts: o.site.hosts,
     tz: w.tz,
+    ...(o.maxKeptEvents ? { maxKeptEvents: o.maxKeptEvents } : {}),
   };
   const labels = new Map<string, string>([...o.config.goals.map((g): [string, string] => [g.name, g.label]), ...Object.entries(CONTACT_CONVERSIONS)]);
   return { w, base, first, labels };

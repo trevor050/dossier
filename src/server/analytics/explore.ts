@@ -32,6 +32,7 @@ async function setup(db: Db, o: ReportOpts) {
     goals: o.config.goals,
     ownHosts: o.site.hosts,
     tz: w.tz,
+    ...(o.maxKeptEvents ? { maxKeptEvents: o.maxKeptEvents } : {}),
   };
   const targets = targetSegments(o.site.settings);
   return { w, first, base, L, goalLabels, targets };
@@ -492,7 +493,7 @@ type ActionEntry = {
   /** The latest eligible no-session events, for the occurrence list and value breakdowns. */
   unattached: Unattached[];
 };
-type ActionSet = Map<string, ActionEntry>;
+type ActionSet = Map<string, ActionEntry> & { truncated?: boolean };
 const UNATTACHED_PREVIEW = 5_000;
 
 /**
@@ -527,6 +528,8 @@ async function collectActions(
   if (early.length) {
     const seen = new Set(visits.map((v) => v.sid));
     const more = await loadSegment(db, o, { ...base, from: new Date(0), to: w.to, eventTypes: types, onlySids: early.map((r) => r.sid) });
+    // A cap reached while loading these visits makes the action totals partial: say so.
+    if (more.truncated) set.truncated = true;
     all = [...visits];
     for (const v of more.visits) if (!seen.has(v.sid)) all.push(v);
   }
@@ -703,7 +706,7 @@ export async function actions(db: Db, o: ReportOpts & { type?: string | null }) 
       occurrences: occurrences.slice(0, 150),
     };
   }
-  return { window: windowInfo(w, first, truncated), types: list, detail };
+  return { window: windowInfo(w, first, truncated || set.truncated === true), types: list, detail };
 }
 
 // ---- brief ------------------------------------------------------------------------------
@@ -932,8 +935,8 @@ export async function brief(db: Db, o: ReportOpts) {
   }
 
   return {
-    window: windowInfo(w, first, truncated),
-    truncated,
+    window: windowInfo(w, first, truncated || actionSet.truncated === true),
+    truncated: truncated || actionSet.truncated === true,
     checks: await dataChecks(db, o.siteId, now(o)),
     kpis: k,
     prev: pk,

@@ -2508,3 +2508,7 @@ table.t td a:hover {
     width: 0;
   }
 }
+.span .partial {
+  color: var(--warn);
+  font-weight: 600;
+}

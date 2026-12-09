@@ -81,7 +81,12 @@ export function RangeLine({ w, extra }: { w: WindowInfo; extra?: ComponentChildr
     <p class="span">
       {span(w.from, w.to)}
       {w.prev ? ` · compared with ${span(w.prev.from, w.prev.to)}` : w.range !== 'all' && w.first_data ? ` · no comparison: tracking began ${dayLabel(w.first_data, w.tz)}` : ''} · times in {city}
-      {w.truncated && ' · showing the first 100,000 visits'}
+      {w.truncated && (
+        <b class="partial" title="The range holds more visits or event details than one view loads (100,000 visits, 300,000 detail rows). Narrow the range for complete figures.">
+          {' '}
+          · partial: this range is too large to load in full
+        </b>
+      )}
       {extra}
     </p>
   );
