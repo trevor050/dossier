@@ -3,7 +3,7 @@ import { createAdminHandler } from '../src/server/admin/handler.js';
 import * as analytics from '../src/server/analytics/report.js';
 import * as explore from '../src/server/analytics/explore.js';
 import { attribute, normPath, ownHostMatcher } from '../src/server/analytics/channel.js';
-import { dayKey, dayStart, resolveWindow } from '../src/server/analytics/range.js';
+import { dayKey, dayStart, resolveWindow, wallClock } from '../src/server/analytics/range.js';
 import { quantile } from '../src/server/analytics/stats.js';
 import { getConfig } from '../src/server/config.js';
 import { createPgliteDb, type Db } from '../src/server/db.js';
@@ -130,7 +130,16 @@ describe('range', () => {
     const w = resolveWindow('7d', 'America/New_York', at, new Date('2026-01-01T00:00:00Z'));
     expect(w.from.toISOString()).toBe('2026-03-02T05:00:00.000Z');
     expect(w.prev?.from.toISOString()).toBe('2026-02-23T05:00:00.000Z');
-    expect(w.prev!.to.getTime() - w.prev!.from.getTime()).toBe(at.getTime() - w.from.getTime());
+    // Same local wall-clock time (11:00) on the prior period's last day, across the DST change (review P2 #8).
+    expect(w.prev!.to.toISOString()).toBe('2026-03-01T16:00:00.000Z');
+    const fall = resolveWindow('7d', 'America/New_York', new Date('2026-11-01T16:00:00Z'), new Date('2026-01-01T00:00:00Z'));
+    expect(fall.prev!.to.toISOString()).toBe('2026-10-25T15:00:00.000Z');
+    const today = resolveWindow('today', 'America/New_York', at, new Date('2026-01-01T00:00:00Z'));
+    expect(today.prev!.from.toISOString()).toBe('2026-03-07T05:00:00.000Z');
+    expect(today.prev!.to.toISOString()).toBe('2026-03-07T16:00:00.000Z');
+    // Skipped and repeated local times.
+    expect(wallClock('2026-03-08', '02:30:00.000', 'America/New_York').toISOString()).toBe('2026-03-08T07:30:00.000Z');
+    expect(wallClock('2026-11-01', '01:30:00.000', 'America/New_York').toISOString()).toBe('2026-11-01T05:30:00.000Z');
     expect(resolveWindow('7d', 'UTC', at, new Date('2026-03-01T00:00:00Z')).prev).toBeNull();
     expect(resolveWindow('all', 'Bad/Zone', at, null).tz).toBe('UTC');
   });

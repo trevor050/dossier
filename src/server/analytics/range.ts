@@ -72,6 +72,28 @@ export function dayStart(key: string, tz: string): Date {
   return new Date(t);
 }
 
+/** Local time of day (HH:MM:SS.mmm) of an instant. */
+export function localTimeOf(at: Date, tz: string): string {
+  const t = at.getTime();
+  return new Date(t + offsetAt(t, tz)).toISOString().slice(11, 23);
+}
+
+/**
+ * The instant a local date and time happen in `tz`. A time that does not exist (skipped by
+ * a spring-forward change) resolves with the offset in force before the change, so it lands
+ * just after the gap; a repeated time (fall back) resolves to its first occurrence.
+ */
+export function wallClock(key: string, time: string, tz: string): Date {
+  const guess = Date.parse(`${key}T${time}Z`);
+  const a = guess - offsetAt(guess - DAY_MS / 2, tz);
+  const b = guess - offsetAt(a, tz);
+  // When the two disagree the time is skipped or repeated; take the earlier instant that maps back, else the first guess.
+  const back = (t: number) => new Date(t + offsetAt(t, tz)).toISOString().slice(0, 23) === `${key}T${time}`;
+  if (back(Math.min(a, b))) return new Date(Math.min(a, b));
+  if (back(Math.max(a, b))) return new Date(Math.max(a, b));
+  return new Date(a);
+}
+
 export function addDays(key: string, n: number): string {
   return new Date(Date.parse(`${key}T00:00:00Z`) + n * DAY_MS).toISOString().slice(0, 10);
 }
@@ -96,8 +118,9 @@ export function resolveWindow(range: RangeKey, tzIn: string | null | undefined, 
   const n = range === 'today' ? 1 : range === '7d' ? 7 : range === '30d' ? 30 : 90;
   const from = dayStart(addDays(today, -(n - 1)), tz);
   const prevFrom = dayStart(addDays(today, -(2 * n - 1)), tz);
-  // The prior period ends at the same point in its last day as now does in today.
-  const prevTo = new Date(from.getTime() - (dayStart(today, tz).getTime() + DAY_MS - now.getTime()));
+  // The prior period ends at the same local wall-clock time on its last day as now does today,
+  // so a DST change between the two does not shift the cutoff by an hour.
+  const prevTo = wallClock(addDays(today, -n), localTimeOf(now, tz), tz);
   // Data that starts during the first day of the prior period still makes a fair comparison.
   const prev = firstData && firstData.getTime() < prevFrom.getTime() + DAY_MS ? { from: prevFrom, to: prevTo } : null;
   return { range, tz, from, to: now, prev, hourly: range === 'today' };
