@@ -36,7 +36,71 @@ export type SiteSettings = {
   link_params?: string;
   opt_out_param?: string;
   sections?: string;
+  /** Dashboard brand: logo as an https URL or a data:image URL (max 100 KB). */
+  brand_logo?: string;
+  /** Dashboard accent colors, `#rrggbb`. The second one colors secondary chart series. */
+  brand_accent?: string;
+  brand_accent_2?: string;
+  /** IANA time zone for day boundaries and times in the dashboard (default: UTC). */
+  timezone?: string;
+  /** Configured funnels for the Funnels view. */
+  funnels?: FunnelDef[];
 };
+
+/** A funnel step matches a page (exact path, or a prefix ending in `*`) or an event type. */
+export type FunnelStep = { label: string; page?: string; event?: string };
+export type FunnelDef = { name: string; steps: FunnelStep[] };
+
+const HEX_RE = /^#[0-9a-f]{6}$/i;
+const LOGO_DATA_RE = /^data:image\/(png|jpeg|gif|webp|svg\+xml);base64,[A-Za-z0-9+/=]+$/;
+
+function parseLogo(v: unknown): string | undefined {
+  if (typeof v !== 'string') return undefined;
+  const s = v.trim();
+  if (LOGO_DATA_RE.test(s)) return s.length <= 140_000 ? s : undefined;
+  return /^https:\/\/[^\s"'<>]{4,2000}$/i.test(s) ? s : undefined;
+}
+
+function parseTimezone(v: unknown): string | undefined {
+  if (typeof v !== 'string' || !/^[A-Za-z_]+(\/[A-Za-z0-9_+-]+){0,2}$/.test(v.trim())) return undefined;
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: v.trim() });
+    return v.trim();
+  } catch {
+    return undefined;
+  }
+}
+
+/** Funnels arrive as JSON (from the CLI) or as an array; anything malformed is dropped whole. */
+export function parseFunnels(v: unknown): FunnelDef[] | undefined {
+  let raw = v;
+  if (typeof raw === 'string') {
+    try {
+      raw = JSON.parse(raw);
+    } catch {
+      return undefined;
+    }
+  }
+  if (!Array.isArray(raw) || !raw.length || raw.length > 10) return undefined;
+  const out: FunnelDef[] = [];
+  for (const f of raw) {
+    if (!f || typeof f !== 'object') return undefined;
+    const name = typeof f.name === 'string' ? f.name.trim().slice(0, 60) : '';
+    if (!name || !Array.isArray(f.steps) || f.steps.length < 2 || f.steps.length > 10) return undefined;
+    const steps: FunnelStep[] = [];
+    for (const st of f.steps as unknown[]) {
+      if (!st || typeof st !== 'object') return undefined;
+      const s = st as Record<string, unknown>;
+      const page = typeof s.page === 'string' && /^\/[^\s]{0,200}$/.test(s.page) ? s.page : undefined;
+      const event = typeof s.event === 'string' && /^[A-Za-z][A-Za-z0-9_:.-]{0,63}$/.test(s.event) ? s.event : undefined;
+      if (!page === !event) return undefined;
+      const label = typeof s.label === 'string' && s.label.trim() ? s.label.trim().slice(0, 60) : (page ?? event)!;
+      steps.push({ label, ...(page ? { page } : { event }) });
+    }
+    out.push({ name, steps });
+  }
+  return out;
+}
 
 export type Site = {
   id: string;
@@ -70,6 +134,11 @@ const SETTING_PARSERS: { [K in keyof SiteSettings]-?: (v: unknown) => SiteSettin
   link_params: (v) => (typeof v === 'string' && /^[A-Za-z0-9_,-]{1,100}$/.test(v) ? v : undefined),
   opt_out_param: (v) => (typeof v === 'string' && /^[A-Za-z0-9_-]{1,40}$/.test(v) ? v : undefined),
   sections: (v) => (typeof v === 'string' && v.length <= 200 && v.trim() ? v.trim() : undefined),
+  brand_logo: parseLogo,
+  brand_accent: (v) => (typeof v === 'string' && HEX_RE.test(v.trim()) ? v.trim().toLowerCase() : undefined),
+  brand_accent_2: (v) => (typeof v === 'string' && HEX_RE.test(v.trim()) ? v.trim().toLowerCase() : undefined),
+  timezone: parseTimezone,
+  funnels: parseFunnels,
 };
 
 function numberIn(v: unknown, min: number, max: number): number | undefined {
