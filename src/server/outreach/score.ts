@@ -119,7 +119,7 @@ export const ACCOUNT_KINDS: ReadonlySet<OrgKind> = new Set(['target', 'education
 
 export const DEFAULT_TARGET_WORDS = [
   'school', 'district', 'board of ed', 'boe', 'township', 'twp', 'borough', 'boro', 'city of', 'county', 'municipal',
-  'k12', 'police', 'library', 'public schools', 'regional', 'academy', 'charter school', 'isd', 'usd', 'government',
+  'k12', 'police', 'library', 'public schools', 'regional schools', 'charter school', 'isd', 'usd', 'government',
   'fire dept', 'fire district', 'authority', 'commission',
 ];
 

@@ -164,7 +164,12 @@ function strArray(v: unknown, max = 100): string[] {
   return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && x.length <= 128).slice(0, max) : [];
 }
 
-function publicSite(s: Site) {
+async function sitesWithSends(db: Db): Promise<Set<string>> {
+  const { rows } = await db.query<{ site_id: string }>(`SELECT DISTINCT site_id FROM sends`);
+  return new Set(rows.map((r) => r.site_id));
+}
+
+function publicSite(s: Site, outreach: ReadonlySet<string> = new Set()) {
   return {
     id: s.id,
     name: s.name,
@@ -174,6 +179,8 @@ function publicSite(s: Site) {
     timezone: s.settings.timezone ?? null,
     // The query parameter links use on this site (first of link_params; `to` by default).
     link_param: s.settings.link_params?.split(',')[0]?.trim() || 'to',
+    // Has outreach sends: the dashboard shows Prospects and Campaigns.
+    outreach: outreach.has(s.id),
   };
 }
 
@@ -197,7 +204,8 @@ export function createAdminHandler(options: AdminOptions = {}): Handler {
         if (auth.ok && db) {
           try {
             await assertSchemaReady(db);
-            sites = (await loadSites(db)).map(publicSite);
+            const withSends = await sitesWithSends(db);
+            sites = (await loadSites(db)).map((s) => publicSite(s, withSends));
           } catch {
             // reported by the data routes
           }
@@ -296,8 +304,10 @@ export function createAdminHandler(options: AdminOptions = {}): Handler {
             return json(await api.content(db, { ...scope, days: days(url, 30) }));
           case 'settings':
             return json(await api.settings(db, config, site));
-          case 'sites':
-            return json({ sites: (await loadSites(db)).map(publicSite) });
+          case 'sites': {
+            const withSends = await sitesWithSends(db);
+            return json({ sites: (await loadSites(db)).map((s) => publicSite(s, withSends)) });
+          }
           case 'links':
             return json({ links: await api.links(db, siteId) });
           default:

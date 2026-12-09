@@ -25,7 +25,18 @@ export type SiteBrand = {
   accent2: string | null;
 };
 
-export type SiteInfo = { id: string; name: string; hosts: string[]; team: boolean; brand: SiteBrand; timezone: string | null };
+export type SiteInfo = {
+  id: string;
+  name: string;
+  hosts: string[];
+  team: boolean;
+  brand: SiteBrand;
+  timezone: string | null;
+  /** Query parameter of this site's links (`to`, or the first of its link_params). */
+  link_param?: string;
+  /** The site has outreach sends (Prospects and Campaigns tabs). */
+  outreach?: boolean;
+};
 
 export type Status = {
   demo: boolean;

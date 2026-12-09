@@ -3,4 +3,5 @@
  * write a module that calls `registerView(...)` and import it here: one line per view.
  */
 import './people.js';
+import './outreach.js';
 import './legacy.js';
