@@ -25,6 +25,7 @@ In `'link'` mode a link tag the browser has not kept before makes it a tracked v
 
 | Feature | What is sent | What is never sent |
 | --- | --- | --- |
+| Clicks (always on) | For links, buttons and `[data-track]` elements: the destination host and path, the `data-track` name, and the element's label (its `aria-label`, else its visible text, at most 60 characters) | Anything typed into a form, values of inputs, and any text inside an element marked `data-dossier-private` |
 | `vitals` | Five timing numbers (LCP, INP, CLS, FCP, TTFB) and the page path, once per page load | Anything about page content or the interactions themselves |
 | `errors` (on by default) | The error message (up to 300 characters), the script path without its query string, line and column; at most five per page load | Stack traces, query strings, variable values |
 | `notFound()` / the 404 meta tag | The missing path, and the referring site's host or `internal` | The full referring URL |

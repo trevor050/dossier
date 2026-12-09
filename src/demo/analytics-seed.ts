@@ -206,9 +206,10 @@ export async function seedAnalyticsDemo(db: Db, now = Date.now()): Promise<void>
           events.push({ at: at - 3, type: 'click_link', data: { host: 'tel', path: '+15555550142' } });
           converted = true;
         }
-        if (r() < 0.12) events.push({ at: at - 4, type: 'click_target', data: { target: 'book-assessment', group: 'cta' } });
+        if (r() < 0.12) events.push({ at: at - 4, type: 'click_target', data: { target: 'book-assessment', group: 'cta', label: 'Book a free assessment' } });
+        if (r() < 0.2) events.push({ at: at - 7, type: 'click_target', data: { label: pick(['See packages', 'Compare plans', 'Download the board brief']) } });
         if (r() < 0.06) events.push({ at: at - 2, type: 'booking_started', data: { slot: 'next week' } });
-        if (r() < 0.08) events.push({ at: at - 1, type: 'click_link', data: { host: 'partner.example', path: '/grants' } });
+        if (r() < 0.08) events.push({ at: at - 1, type: 'click_link', data: { host: 'partner.example', path: '/grants', label: 'State security grants' } });
         if (r() < 0.1) {
           events.push({ at: at - 6, type: 'chat_click', data: {} });
           if (r() < 0.85) events.push({ at: at - 5, type: 'chat_ready', data: {} });
@@ -271,7 +272,7 @@ export async function seedAnalyticsDemo(db: Db, now = Date.now()): Promise<void>
       cookieless: true,
       spaViews: true,
       pages: path.map((p, i) => ({ path: p, at: i * 40, active: 30, spa: i > 0, sections: SECTIONS[p]?.slice(0, 3).map(([k, l]) => [k, 10, l] as [string, number, string]) })),
-      events: [{ at: 20, type: 'click_target', data: { target: 'see-packages', group: 'hero' } }],
+      events: [{ at: 20, type: 'click_target', data: { label: 'See packages' } }],
     });
   }
 

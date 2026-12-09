@@ -123,7 +123,7 @@ export function story(v: Visit, L: Labeler) {
       ts: new Date(c.ts).toISOString(),
       type: `click:${c.type}`,
       label,
-      detail: c.type === 'button' ? L.value(c.label) : c.target.replace(/^(tel|mailto):/, ''),
+      detail: c.type === 'button' ? L.value(c.label) : c.type === 'outbound' && c.label !== c.target ? `${c.label} (${c.target})` : c.target.replace(/^(tel|mailto):/, ''),
       conversion: c.type === 'phone' || c.type === 'email',
     });
   }

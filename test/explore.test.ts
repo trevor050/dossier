@@ -29,7 +29,10 @@ const VISITS: SyntheticVisit[] = [
       { path: '/services/penetration-testing', at: 20, active: 130, scroll: 85, sections: [['overview', 60, 'Overview'], ['pricing', 30, 'Pricing']] },
       { path: '/packages', at: 160, active: 8, scroll: 30 },
     ],
-    events: [{ at: 120, type: 'scan_lookup', data: { domain: 'maplegrove.k12.example', grade: 'C' } }],
+    events: [
+      { at: 120, type: 'scan_lookup', data: { domain: 'maplegrove.k12.example', grade: 'C' } },
+      { at: 150, type: 'click_target', data: { label: 'See packages' } },
+    ],
   },
   {
     sid: 'story-k12-2',
@@ -158,8 +161,10 @@ describe('decision-first views', () => {
       'Home:12',
       'Penetration testing:130',
       '!Scan lookup',
+      '!Clicked',
       'Packages:8',
     ]);
+    expect(k12.steps.find((s) => s.kind === 'event' && s.label === 'Clicked')).toMatchObject({ detail: 'See packages' });
     const town = r.stories.find((s) => s.sid === 'story-town-1')!;
     expect(town.who.returning).toBe(false);
     expect(town.source.label).toBe('Email: fall');

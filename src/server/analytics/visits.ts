@@ -153,7 +153,9 @@ export function clickOf(data: Record<string, unknown> | null, isOwn: (h: string)
     type = 'button';
     target = '(button)';
   }
-  return { type, target, label: (named ?? (type === 'link' ? target : type === 'button' ? '(unnamed)' : target)).slice(0, 80) };
+  // data-track name first, then the visible label the tracker reads (since 0.4), then the destination.
+  const text = str(data?.label);
+  return { type, target, label: (named ?? text ?? (type === 'link' ? target : type === 'button' ? '(unnamed)' : target)).slice(0, 80) };
 }
 
 function safeDecode(s: string): string {
