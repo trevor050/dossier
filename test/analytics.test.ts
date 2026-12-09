@@ -610,6 +610,18 @@ describe('review re-check: loader scale and legacy pages', () => {
     expect(r.visits.every((v) => v.conversions.has('contact_sent'))).toBe(true);
   });
 
+  it('marks the result truncated when the detail cap fills at a page boundary, and pages through every row', async () => {
+    const { loadVisits } = await import('../src/server/analytics/visits.js');
+    const q = { siteId: 'keepcap', from: ago(120), to: now, includeBots: false, includeStaff: false, host: null, goals: [{ name: 'contact_sent', label: 'Contact' }], ownHosts: [], eventTypes: ['scan_lookup'] };
+    const capped = await loadVisits(db, { ...q, maxKeptEvents: 2, pageRows: 2 });
+    expect(capped.truncated).toBe(true);
+    expect(capped.visits.reduce((n, v) => n + v.events.length, 0)).toBe(2);
+    const paged = await loadVisits(db, { ...q, pageRows: 1 });
+    expect(paged.truncated).toBe(false);
+    expect(paged.visits.reduce((n, v) => n + v.events.length, 0)).toBe(6);
+    expect(paged.visits.every((v) => v.conversions.has('contact_sent'))).toBe(true);
+  });
+
   it('never files an old-tracker click under a page that started after it (P2 re-check #4)', async () => {
     await createSite(db, { id: 'legacy', hosts: ['legacy.example'] });
     const site = (await getSite(db, 'legacy'))!;
