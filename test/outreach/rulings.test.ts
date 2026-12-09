@@ -272,6 +272,63 @@ describe('re-check of the rulings', () => {
     }
   });
 
+  /** A fresh database whose sends table holds CRM duplicates, then migration 8 re-run over it. */
+  async function migratedWithDuplicates(rows: Array<{ key: string; ext: string; updated: string; excluded?: boolean; door1?: boolean }>) {
+    const fresh = await createPgliteDb();
+    await migrate(fresh);
+    await fresh.exec(`DROP INDEX idx_sends_external`);
+    const { rows: c } = await fresh.query<{ id: string }>(`INSERT INTO campaigns (site_id, name) VALUES ('default', 'wave') RETURNING id`);
+    for (const r of rows) {
+      await fresh.query(
+        `INSERT INTO sends (site_id, campaign_id, manifest, send_key, email, arm, external_id, updated_at, sent_at, excluded, door1)
+         VALUES ('default', $1, 'attio:w', $2 || '@x.example|wave|a', $2 || '@x.example', 'A', $3, $4, '2026-12-01T10:00:00Z', $5, $6)`,
+        [c[0]!.id, r.key, r.ext, r.updated, r.excluded === true, r.door1 === true],
+      );
+    }
+    await fresh.exec(`DELETE FROM dossier_migrations WHERE id = 8`);
+    await migrate(fresh);
+    return fresh;
+  }
+
+  test("I: a sync that uses a superseded copy's email updates the keeper (the copy's key is an alias)", async () => {
+    const fresh = await migratedWithDuplicates([
+      { key: 'old', ext: 'dup-1', updated: '2026-12-01' },
+      { key: 'new', ext: 'dup-1', updated: '2026-12-03' },
+    ]);
+    try {
+      const result = await syncFromCrm(fresh, 'default', {
+        source: 'attio:w',
+        pull: async () => [{ externalId: 'dup-1', email: 'old@x.example', campaign: 'wave', arm: 'A', stage: 'Door 1', sent: new Date('2026-12-01T10:00:00Z') }],
+      });
+      expect(result).toMatchObject({ created: 0, updated: 1, skipped: [] });
+      const active = await listSends(fresh, 'default');
+      expect(active).toHaveLength(1);
+      expect(active[0]).toMatchObject({ email: 'old@x.example', external_id: 'dup-1', door1: true, replied: true, stage: 'Door 1' });
+      const { rows } = await fresh.query<{ send_key: string; superseded_by: string | null }>(`SELECT send_key, superseded_by FROM sends ORDER BY id`);
+      expect(rows[0]!.send_key).toMatch(/^superseded:\d+:old@x\.example\|wave\|a$/);
+      expect(Number(rows[0]!.superseded_by)).toBe(active[0]!.id);
+      expect(rows[1]).toMatchObject({ send_key: 'old@x.example|wave|a', superseded_by: null });
+    } finally {
+      await fresh.close();
+    }
+  });
+
+  test('J: an excluded duplicate makes the keeper excluded (sticky), so nothing counts as sent', async () => {
+    const fresh = await migratedWithDuplicates([
+      { key: 'old', ext: 'dup-1', updated: '2026-12-01', excluded: true },
+      { key: 'new', ext: 'dup-1', updated: '2026-12-03' },
+    ]);
+    try {
+      const { rows } = await fresh.query<{ email: string; excluded: boolean; superseded_by: string | null }>(`SELECT email, excluded, superseded_by FROM sends ORDER BY email`);
+      expect(rows.find((r) => r.email === 'new@x.example')).toMatchObject({ excluded: true, superseded_by: null });
+      const m = await buildOutreachModel({ db: fresh, site: (await getSite(fresh, 'default'))!, now: NOW });
+      expect(campaigns(m, ALL).totals.sent).toBe(0);
+      expect(campaigns(m, ALL).rollups.campaign.reduce((n, r) => n + r.sent, 0)).toBe(0);
+    } finally {
+      await fresh.close();
+    }
+  });
+
   test("B: a link opened before its own send is not evidence and never borrows the prospect's earlier send", async () => {
     await importSends(db, 'r', {
       filename: 'w.csv',

@@ -361,15 +361,27 @@ export async function upsertSends(db: Db, siteId: string, source: string, inputs
       ).rows[0];
     }
     existing ??= (await db.query<Existing>(`SELECT * FROM sends WHERE site_id = $1 AND manifest = $2 AND send_key = $3`, [siteId, manifest, sendKey])).rows[0];
-    // A superseded duplicate stands for the row it was merged into.
+    // A superseded duplicate stands for the row it was merged into; its key is an alias of that row,
+    // and outcomes reached through it merge stickily (it was a copy of the same record).
+    let viaAlias = false;
     if (existing?.superseded_by) {
       existing = (await db.query<Existing>(`SELECT * FROM sends WHERE id = $1`, [existing.superseded_by])).rows[0];
+      viaAlias = true;
     }
     if (existing && existing.send_key !== sendKey) {
-      const taken = await db.query(`SELECT 1 FROM sends WHERE site_id = $1 AND manifest = $2 AND send_key = $3 AND id <> $4`, [siteId, manifest, sendKey, existing.id]);
-      if (taken.rows.length) {
+      const { rows: holders } = await db.query<{ id: string | number; superseded_by: string | number | null }>(
+        `SELECT id, superseded_by FROM sends WHERE site_id = $1 AND manifest = $2 AND send_key = $3 AND id <> $4`,
+        [siteId, manifest, sendKey, existing.id],
+      );
+      const holder = holders[0];
+      if (holder && Number(holder.superseded_by) !== Number(existing.id)) {
         result.skipped.push({ row: line, reason: `record ${fields.external_id} now has ${email}, which another send of this source already uses` });
         continue;
+      }
+      if (holder) {
+        // The keeper takes this identity back from its own superseded copy; the copy keeps its old key as provenance.
+        await db.query(`UPDATE sends SET send_key = 'superseded:' || id || ':' || send_key WHERE id = $1`, [holder.id]);
+        viaAlias = true;
       }
     }
 
@@ -414,7 +426,7 @@ export async function upsertSends(db: Db, siteId: string, source: string, inputs
     }
 
     const prev = existing ? Object.fromEntries(OUTCOME_KEYS.map((k) => [k, existing[k] === true])) as SendOutcomes : noOutcomes();
-    const finalOutcomes: SendOutcomes = opts.outcomes === 'sticky' ? Object.fromEntries(OUTCOME_KEYS.map((k) => [k, outcomes[k] || prev[k]])) as SendOutcomes : outcomes;
+    const finalOutcomes: SendOutcomes = opts.outcomes === 'sticky' || viaAlias ? Object.fromEntries(OUTCOME_KEYS.map((k) => [k, outcomes[k] || prev[k]])) as SendOutcomes : outcomes;
     // Empty values keep what is stored.
     const merged = {
       name: fields.name || existing?.name || '', title: fields.title || existing?.title || '', org: fields.org || existing?.org || '',
