@@ -36,7 +36,113 @@ export type SiteSettings = {
   link_params?: string;
   opt_out_param?: string;
   sections?: string;
+  /** Dashboard brand: logo as an https URL or a data:image URL (max 100 KB). */
+  brand_logo?: string;
+  /** Dashboard accent colors, `#rrggbb`. The second one colors secondary chart series. */
+  brand_accent?: string;
+  brand_accent_2?: string;
+  /** IANA time zone for day boundaries and times in the dashboard (default: UTC). */
+  timezone?: string;
+  /** Configured funnels for the Funnels view. */
+  funnels?: FunnelDef[];
+  /** Human labels for codes shown in the dashboard: `page:/path`, `event:type`, `section:key`, `value:raw`. */
+  labels?: Record<string, string>;
+  /** Content groups: pages matching `match` (exact path, or a prefix ending in `*`) count as `label`. */
+  page_groups?: Array<{ label: string; match: string }>;
+  /** Which network segments count as target organizations (default `k12,gov`). */
+  target_segments?: string;
+  /** ISO country codes the site serves (`US,CA`). Visits from elsewhere with no interaction are not counted as likely humans. */
+  home_countries?: string;
 };
+
+export const WHO_SEGMENT_KEYS = ['k12', 'gov', 'higher-ed', 'business', 'isp', 'mobile', 'hosting', 'unknown'] as const;
+
+function parseJson(v: unknown): unknown {
+  if (typeof v !== 'string') return v;
+  try {
+    return JSON.parse(v);
+  } catch {
+    return undefined;
+  }
+}
+
+function parseLabels(v: unknown): Record<string, string> | undefined {
+  const raw = parseJson(v);
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const entries = Object.entries(raw as Record<string, unknown>).filter(
+    (e): e is [string, string] => typeof e[1] === 'string' && e[0].length <= 200 && e[1].trim().length > 0 && e[1].length <= 80,
+  );
+  return entries.length && entries.length <= 500 ? Object.fromEntries(entries.map(([k, l]) => [k, l.trim()])) : undefined;
+}
+
+function parsePageGroups(v: unknown): Array<{ label: string; match: string }> | undefined {
+  const raw = parseJson(v);
+  if (!Array.isArray(raw) || !raw.length || raw.length > 50) return undefined;
+  const out: Array<{ label: string; match: string }> = [];
+  for (const g of raw) {
+    if (!g || typeof g !== 'object') return undefined;
+    const { label, match } = g as Record<string, unknown>;
+    if (typeof label !== 'string' || !label.trim() || label.length > 60) return undefined;
+    if (typeof match !== 'string' || !/^\/[^\s]{0,200}$/.test(match)) return undefined;
+    out.push({ label: label.trim(), match });
+  }
+  return out;
+}
+
+/** A funnel step matches a page (exact path, or a prefix ending in `*`) or an event type. */
+export type FunnelStep = { label: string; page?: string; event?: string };
+export type FunnelDef = { name: string; steps: FunnelStep[] };
+
+const HEX_RE = /^#[0-9a-f]{6}$/i;
+const LOGO_DATA_RE = /^data:image\/(png|jpeg|gif|webp|svg\+xml);base64,[A-Za-z0-9+/=]+$/;
+
+function parseLogo(v: unknown): string | undefined {
+  if (typeof v !== 'string') return undefined;
+  const s = v.trim();
+  if (LOGO_DATA_RE.test(s)) return s.length <= 140_000 ? s : undefined;
+  return /^https:\/\/[^\s"'<>]{4,2000}$/i.test(s) ? s : undefined;
+}
+
+function parseTimezone(v: unknown): string | undefined {
+  if (typeof v !== 'string' || !/^[A-Za-z_]+(\/[A-Za-z0-9_+-]+){0,2}$/.test(v.trim())) return undefined;
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: v.trim() });
+    return v.trim();
+  } catch {
+    return undefined;
+  }
+}
+
+/** Funnels arrive as JSON (from the CLI) or as an array; anything malformed is dropped whole. */
+export function parseFunnels(v: unknown): FunnelDef[] | undefined {
+  let raw = v;
+  if (typeof raw === 'string') {
+    try {
+      raw = JSON.parse(raw);
+    } catch {
+      return undefined;
+    }
+  }
+  if (!Array.isArray(raw) || !raw.length || raw.length > 10) return undefined;
+  const out: FunnelDef[] = [];
+  for (const f of raw) {
+    if (!f || typeof f !== 'object') return undefined;
+    const name = typeof f.name === 'string' ? f.name.trim().slice(0, 60) : '';
+    if (!name || !Array.isArray(f.steps) || f.steps.length < 2 || f.steps.length > 10) return undefined;
+    const steps: FunnelStep[] = [];
+    for (const st of f.steps as unknown[]) {
+      if (!st || typeof st !== 'object') return undefined;
+      const s = st as Record<string, unknown>;
+      const page = typeof s.page === 'string' && /^\/[^\s]{0,200}$/.test(s.page) ? s.page : undefined;
+      const event = typeof s.event === 'string' && /^[A-Za-z][A-Za-z0-9_:.-]{0,63}$/.test(s.event) ? s.event : undefined;
+      if (!page === !event) return undefined;
+      const label = typeof s.label === 'string' && s.label.trim() ? s.label.trim().slice(0, 60) : (page ?? event)!;
+      steps.push({ label, ...(page ? { page } : { event }) });
+    }
+    out.push({ name, steps });
+  }
+  return out;
+}
 
 export type Site = {
   id: string;
@@ -70,6 +176,23 @@ const SETTING_PARSERS: { [K in keyof SiteSettings]-?: (v: unknown) => SiteSettin
   link_params: (v) => (typeof v === 'string' && /^[A-Za-z0-9_,-]{1,100}$/.test(v) ? v : undefined),
   opt_out_param: (v) => (typeof v === 'string' && /^[A-Za-z0-9_-]{1,40}$/.test(v) ? v : undefined),
   sections: (v) => (typeof v === 'string' && v.length <= 200 && v.trim() ? v.trim() : undefined),
+  brand_logo: parseLogo,
+  brand_accent: (v) => (typeof v === 'string' && HEX_RE.test(v.trim()) ? v.trim().toLowerCase() : undefined),
+  brand_accent_2: (v) => (typeof v === 'string' && HEX_RE.test(v.trim()) ? v.trim().toLowerCase() : undefined),
+  timezone: parseTimezone,
+  funnels: parseFunnels,
+  labels: parseLabels,
+  page_groups: parsePageGroups,
+  home_countries: (v) => {
+    if (typeof v !== 'string') return undefined;
+    const codes = v.split(',').map((x) => x.trim().toUpperCase()).filter(Boolean);
+    return codes.length && codes.length <= 50 && codes.every((c) => /^[A-Z]{2}$/.test(c)) ? codes.join(',') : undefined;
+  },
+  target_segments: (v) => {
+    if (typeof v !== 'string') return undefined;
+    const keys = v.split(',').map((x) => x.trim()).filter(Boolean);
+    return keys.length && keys.every((k) => (WHO_SEGMENT_KEYS as readonly string[]).includes(k)) ? keys.join(',') : undefined;
+  },
 };
 
 function numberIn(v: unknown, min: number, max: number): number | undefined {

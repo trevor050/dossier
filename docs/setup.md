@@ -143,7 +143,7 @@ import { dossier } from '../scripts/dossier';
 document.querySelector('a[href^="mailto:"]')?.addEventListener('click', () => dossier.track('contact_intent', { kind: 'email' }));
 ```
 
-With Astro's client router (`<ClientRouter />`) navigations are `pushState` calls; Dossier records them as `pageview` events within the same page load. Without it, every page is a fresh load and gets its own summary; the collector adds them together.
+With Astro's client router (`<ClientRouter />`) navigations are `pushState` calls. Since 0.4 each navigation to another path starts a new page view: the tracker reports the outgoing page's engaged time, scroll and sections, then measures the next page from zero, so client-routed pages get the same per-page numbers as full page loads. A change of query string or hash alone stays in the same page view. Without a client router, every page is a fresh load and gets its own summary; either way the collector adds them together for the visit.
 
 Two things to check on Astro projects:
 

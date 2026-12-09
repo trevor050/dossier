@@ -1,42 +1,11 @@
 import { render } from 'preact';
-import { useEffect, useState } from 'preact/hooks';
-import type { LinkSummary, PersonSummary } from '../src/server/admin/people.js';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import './styles.css';
-import { ApiError, api, getSite, href, plural, post, setSite, setSiteOrigin, useApi, useRoute } from './lib.js';
-import { BotsView, ContentView, MapView, SettingsView } from './views-other.js';
-import { LinkView, NewLinkForm, PersonView, SessionView } from './views-person.js';
-import { PersonRow, LinkRow } from './rows.js';
-
-type SiteInfo = { id: string; name: string; hosts: string[]; team: boolean };
-
-type Status = {
-  demo: boolean;
-  authed: boolean;
-  auth_via: 'demo' | 'token' | 'access' | null;
-  email: string | null;
-  auth_modes: Array<'token' | 'cloudflare-access'>;
-  access_configured: boolean;
-  db_configured: boolean;
-  token_configured: boolean;
-  token_too_short: boolean;
-  sites: SiteInfo[];
-  team_exclusion: boolean;
-};
-
-export type Overview = {
-  days: number;
-  links: LinkSummary[];
-  people: PersonSummary[];
-  hidden_bot_sessions: number;
-  hidden_staff_sessions: number;
-};
-
-const RANGES: Array<[number, string]> = [
-  [7, '7 days'],
-  [30, '30 days'],
-  [90, '90 days'],
-  [3650, 'All time'],
-];
+import { ApiError, api, ago, post, setSite, setSiteOrigin, useNow, useRefresh } from './lib.js';
+import { allStrips, allViews, viewFor, type RangeKey, type SiteInfo, type Status, type ViewContext } from './registry.js';
+import { go, hv, link, useHash } from './state.js';
+import { SEGMENT_LABELS, SegmentSelect } from './segments.js';
+import './views/index.js';
 
 function readPref<T>(key: string, fallback: T): T {
   try {
@@ -149,50 +118,141 @@ function Login({ onDone }: { onDone: () => void }) {
   );
 }
 
-const NAV: Array<[string, string]> = [
-  ['', 'People'],
-  ['map', 'Map'],
-  ['content', 'Content'],
-  ['bots', 'Bots'],
-  ['settings', 'Settings'],
+const RANGES: Array<[RangeKey, string, number]> = [
+  ['today', 'Today', 1],
+  ['7d', '7 days', 7],
+  ['30d', '30 days', 30],
+  ['90d', '90 days', 90],
+  ['all', 'All', 3650],
 ];
+
+const DEFAULT_ACCENT = '#f08a4b';
+const DEFAULT_ACCENT_2 = '#e8d27f';
+
+/** The tab a site opens on when the URL names none: the last one used, else Overview. */
+function defaultTab(): string {
+  const remembered = readPref<string>('tab', 'brief');
+  return viewFor(remembered) && !viewFor(remembered)?.hidden ? remembered : 'brief';
+}
+
+function Brand({ site }: { site: SiteInfo }) {
+  const named = site.id !== 'default' || site.name !== 'Default';
+  return (
+    <a class="brand" href={link({ t: 'brief' })}>
+      {site.brand.logo ? <img src={site.brand.logo} alt="" /> : !named && <Wordmark />}
+      {named && <span class="brand-name">{site.name}</span>}
+      <span class="brand-sub">analytics</span>
+    </a>
+  );
+}
+
+function Seg<T extends string>({ value, options, onPick, label }: { value: T; options: Array<[T, string]>; onPick: (v: T) => void; label: string }) {
+  return (
+    <div class="seg" role="group" aria-label={label}>
+      {options.map(([v, text]) => (
+        <button type="button" aria-pressed={value === v} onClick={() => onPick(v)}>
+          {text}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+const QUALITY: Array<[string, string]> = [
+  ['', 'Likely humans'],
+  ['engaged', 'Engaged visits'],
+  ['all', 'All visits'],
+];
+
+/** Which visits count: likely humans by default (no bots, empty or automated-looking visits). */
+function QualitySelect({ value, class: cls = '' }: { value: string; class?: string }) {
+  return (
+    <select
+      class={`pick ${value ? 'on' : ''} ${cls}`}
+      value={value}
+      onChange={(e) => go({ qt: (e.target as HTMLSelectElement).value || null }, { keep: true })}
+      aria-label="Which visits count"
+      title="Likely humans leaves out bots, hosting networks and far-away visits that never interacted, and visits that reported nothing"
+    >
+      {QUALITY.map(([k, l]) => (
+        <option value={k}>{l}</option>
+      ))}
+    </select>
+  );
+}
 
 function Shell({ status }: { status: Status }) {
   const demo = status.demo;
-  const route = useRoute();
-  const [days, setDays] = useState<number>(() => readPref('days', 30));
-  const [bots, setBots] = useState<boolean>(() => readPref('bots', false));
-  const [staff, setStaff] = useState<boolean>(() => readPref('staff', false));
-  // An unknown remembered site (deleted, or another instance) falls back to the first one.
-  const [site, pickSite] = useState<string>(() => (status.sites.some((s) => s.id === getSite()) ? getSite() : (status.sites[0]?.id ?? 'default')));
-  useEffect(() => writePref('days', days), [days]);
-  useEffect(() => writePref('bots', bots), [bots]);
-  useEffect(() => writePref('staff', staff), [staff]);
-  useEffect(() => setSite(site), [site]);
-  const host = status.sites.find((s) => s.id === site)?.hosts.find((h) => !h.startsWith('*.'));
-  setSiteOrigin(host ? `https://${host}` : null);
-  const changeSite = (id: string) => {
-    setSite(id);
-    pickSite(id);
-    location.hash = '#/';
-  };
+  const hash = useHash();
+  const { at, refresh } = useRefresh(60_000);
+  const now = useNow(10_000);
 
-  const [section = '', id] = route;
-  const top = ['p', 'l', 's'].includes(section) ? '' : section;
+  // Site: the URL wins, then the remembered one, then the first site.
+  const remembered = readPref<string>('site', 'default');
+  const siteId = [hash.site, remembered].find((id) => id && status.sites.some((s) => s.id === id)) ?? status.sites[0]?.id ?? 'default';
+  const site: SiteInfo = status.sites.find((s) => s.id === siteId) ?? {
+    id: 'default',
+    name: 'Default',
+    hosts: [],
+    team: false,
+    brand: { logo: null, accent: null, accent2: null },
+    timezone: null,
+  };
+  setSite(site.id);
+  useEffect(() => writePref('site', site.id), [site.id]);
+  const firstHost = site.hosts.find((h) => !h.startsWith('*.'));
+  setSiteOrigin(firstHost ? `https://${firstHost}` : null);
+
+  const t = hash.t ?? defaultTab();
+  const view = viewFor(t) ?? viewFor('brief') ?? allViews()[0]!;
+  useEffect(() => {
+    if (!view.hidden) writePref('tab', view.id);
+  }, [view.id]);
+
+  const range = (RANGES.find(([k]) => k === hv(hash, 'r'))?.[0] ?? '30d') as RangeKey;
+  const days = RANGES.find(([k]) => k === range)![2];
+  const hosts = site.hosts.filter((h) => !h.startsWith('*.') && !/^(localhost|127\.0\.0\.1)(:|$)/.test(h));
+  const host = hosts.includes(hash.h ?? '') ? hash.h! : '';
+  const bots = hash.b === '1';
+  const staff = hash.staff === '1';
+  const segment = SEGMENT_LABELS.has(hash.seg ?? '') ? hash.seg! : '';
+  const quality = hash.qt === 'all' || hash.qt === 'engaged' ? hash.qt : '';
+  const ctx: ViewContext = {
+    status,
+    site,
+    range,
+    days,
+    host,
+    bots,
+    staff,
+    segment,
+    quality,
+    hash,
+    query: { range, ...(segment ? { seg: segment } : {}), ...(quality ? { qt: quality } : {}), ...(host ? { host } : {}), ...(bots ? { bots } : {}), ...(staff ? { staff } : {}), refresh: at },
+  };
+  const [sheet, setSheet] = useState(false);
+  const tabsRef = useRef<HTMLElement>(null);
+  // Keep the open tab visible in the scrolling tab strip.
+  useEffect(() => {
+    tabsRef.current?.querySelector('a.on')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [view.id]);
+  const filterCount = (host ? 1 : 0) + (bots ? 1 : 0) + (staff ? 1 : 0) + (quality ? 1 : 0);
+
+  // Per-site brand colors.
+  useEffect(() => {
+    const root = document.documentElement;
+    root.style.setProperty('--accent', site.brand.accent ?? DEFAULT_ACCENT);
+    root.style.setProperty('--accent-2', site.brand.accent2 ?? DEFAULT_ACCENT_2);
+    document.title = site.id === 'default' && site.name === 'Default' ? 'Dossier' : `${site.name} · Dossier`;
+  }, [site.id, site.brand.accent, site.brand.accent2]);
+
   const logout = async () => {
     await post('logout', {}).catch(() => {});
     location.reload();
   };
-
-  let view;
-  if (section === 'p' && id) view = <PersonView id={id} />;
-  else if (section === 'l' && id) view = <LinkView id={id} />;
-  else if (section === 's' && id) view = <SessionView sid={id} />;
-  else if (section === 'map') view = <MapView bots={bots} staff={staff} />;
-  else if (section === 'content') view = <ContentView days={days} staff={staff} />;
-  else if (section === 'bots') view = <BotsView days={Math.max(days, 7)} />;
-  else if (section === 'settings') view = <SettingsView demo={demo} />;
-  else view = <Home days={days} bots={bots} staff={staff} />;
+  const activeTab = view.tab ?? view.id;
+  const tabs = allViews().filter((v) => !v.hidden && (!v.when || v.when(ctx)));
+  const age = Math.max(0, now - at);
 
   return (
     <>
@@ -201,127 +261,171 @@ function Shell({ status }: { status: Status }) {
           Demo mode. Everyone here is made up; open <a href="/" target="_blank" rel="noreferrer">the sample site</a> to add yourself.
         </div>
       )}
-      <header class="topbar">
-        <a class="home" href="#/">
-          <Wordmark />
-        </a>
-        <nav>
-          {NAV.map(([key, label]) => (
-            <a href={href(...(key ? [key] : []))} class={top === key ? 'on' : ''}>
-              {label}
+      <header class="hd">
+        <div class="hd1">
+          <Brand site={site} />
+          <div class="ctl">
+            {status.sites.length > 1 && (
+              <select
+                class="pick site-pick wide-only"
+                value={site.id}
+                onChange={(e) => go({ site: (e.target as HTMLSelectElement).value, t: view.hidden ? 'brief' : view.id, h: null })}
+                aria-label="Site"
+              >
+                {status.sites.map((s) => (
+                  <option value={s.id}>{s.name}</option>
+                ))}
+              </select>
+            )}
+            <span class="wide-only">
+              <Seg label="Date range" value={range} options={RANGES.map(([k, l]) => [k, l])} onPick={(r) => go({ r }, { keep: true })} />
+            </span>
+            <select class="pick narrow-only" value={range} onChange={(e) => go({ r: (e.target as HTMLSelectElement).value }, { keep: true })} aria-label="Date range">
+              {RANGES.map(([k, l]) => (
+                <option value={k}>{k === 'today' || k === 'all' ? l : `Last ${l}`}</option>
+              ))}
+            </select>
+            <SegmentSelect value={segment} onPick={(v) => go({ seg: v || null }, { keep: true })} />
+            <QualitySelect value={quality} class="wide-only" />
+            {hosts.length > 1 && (
+              <select class={`pick wide-only ${host ? 'on' : ''}`} value={host} onChange={(e) => go({ h: (e.target as HTMLSelectElement).value || null }, { keep: true })} aria-label="Host">
+                <option value="">All hosts</option>
+                {hosts.map((h) => (
+                  <option value={h}>{h}</option>
+                ))}
+              </select>
+            )}
+            <button
+              type="button"
+              class="tg wide-only"
+              aria-pressed={bots}
+              onClick={() => go({ b: bots ? null : '1' }, { keep: true })}
+              title="Automated traffic: crawlers, link previews, headless browsers, uptime monitors"
+            >
+              Bots {bots ? 'included' : 'excluded'}
+            </button>
+            {status.team_exclusion && (
+              <button
+                type="button"
+                class="tg wide-only"
+                aria-pressed={staff}
+                onClick={() => go({ staff: staff ? null : '1' }, { keep: true })}
+                title="Visits from networks that opened a team site or signed in to this dashboard that day"
+              >
+                Team {staff ? 'included' : 'excluded'}
+              </button>
+            )}
+            <button type="button" class={`tg narrow-only ${filterCount ? 'on' : ''}`} aria-expanded={sheet} onClick={() => setSheet(true)}>
+              Filters{filterCount ? ` · ${filterCount}` : ''}
+            </button>
+          </div>
+          <div class="hd-end">
+            <button type="button" class={`upd ${age > 600_000 ? 'stale' : ''}`} onClick={refresh} title="Data refreshes every minute. Click to refresh now.">
+              {age > 600_000 ? 'Stale: updated ' : 'Updated '}
+              {ago(new Date(at).toISOString(), now)}
+            </button>
+            <a class={`icon-link ${view.id === 'settings' ? 'on' : ''}`} href={link({ t: 'settings' })} title="Settings" aria-label="Settings">
+              <svg viewBox="0 0 20 20" aria-hidden="true">
+                <path d="M10 6.8a3.2 3.2 0 1 0 0 6.4 3.2 3.2 0 0 0 0-6.4Zm7 4.4v-2.4l-2-.5a5.6 5.6 0 0 0-.6-1.4l1.1-1.8-1.7-1.7-1.8 1.1c-.4-.3-.9-.5-1.4-.6L10.1 2H7.7l-.5 2a5.6 5.6 0 0 0-1.4.6L4 3.5 2.3 5.2l1.1 1.8c-.3.4-.5.9-.6 1.4l-2 .5v2.4l2 .5c.1.5.3 1 .6 1.4l-1.1 1.8L4 16.7l1.8-1.1c.4.3.9.5 1.4.6l.5 2h2.4l.5-2c.5-.1 1-.3 1.4-.6l1.8 1.1 1.7-1.7-1.1-1.8c.3-.4.5-.9.6-1.4l2-.5Z" />
+              </svg>
+            </a>
+            {!demo &&
+              (status.auth_via === 'access' ? (
+                <a class="link wide-only" href="/cdn-cgi/access/logout" title={status.email ?? undefined}>
+                  Sign out
+                </a>
+              ) : (
+                <button class="link wide-only" onClick={logout}>
+                  Sign out
+                </button>
+              ))}
+          </div>
+        </div>
+        <nav class="tabs" aria-label="Views" ref={tabsRef}>
+          {tabs.map((v) => (
+            <a href={link({ t: v.id })} aria-current={activeTab === v.id ? 'page' : undefined} class={activeTab === v.id ? 'on' : ''}>
+              {v.label}
+              {v.badge && <v.badge ctx={ctx} />}
             </a>
           ))}
         </nav>
-        <div class="filters">
-          {status.sites.length > 1 && (
-            <select value={site} onChange={(e) => changeSite((e.target as HTMLSelectElement).value)} aria-label="Site">
-              {status.sites.map((s) => (
-                <option value={s.id}>{s.name}</option>
-              ))}
-            </select>
-          )}
-          <select value={days} onChange={(e) => setDays(Number((e.target as HTMLSelectElement).value))} aria-label="Time range">
-            {RANGES.map(([d, label]) => (
-              <option value={d}>{label}</option>
-            ))}
-          </select>
-          <label class="check">
-            <input type="checkbox" checked={bots} onChange={(e) => setBots((e.target as HTMLInputElement).checked)} /> Bots
-          </label>
-          {status.team_exclusion && (
-            <label class="check" title="Visits from networks seen on a team site or signed in to this dashboard today">
-              <input type="checkbox" checked={staff} onChange={(e) => setStaff((e.target as HTMLInputElement).checked)} /> Team
-            </label>
-          )}
-          {!demo &&
-            (status.auth_via === 'access' ? (
-              <a class="link" href="/cdn-cgi/access/logout" title={status.email ?? undefined}>
-                Sign out
-              </a>
-            ) : (
-              <button class="link" onClick={logout}>
-                Sign out
-              </button>
-            ))}
-        </div>
+        {segment && (
+          <div class="seg-banner">
+            Showing <b>{SEGMENT_LABELS.get(segment)}</b> only
+            <button type="button" class="link" onClick={() => go({ seg: null }, { keep: true })}>
+              Show everyone
+            </button>
+          </div>
+        )}
       </header>
-      <main class="page" key={site}>
-        {view}
+      {sheet && (
+        <div class="sheet-back" onClick={() => setSheet(false)}>
+          <div class="sheet" role="dialog" aria-modal="true" aria-label="Filters" onClick={(e) => e.stopPropagation()}>
+            <div class="sheet-head">
+              <h2>Filters</h2>
+              <button type="button" class="link" onClick={() => setSheet(false)}>
+                Done
+              </button>
+            </div>
+            {status.sites.length > 1 && (
+              <label class="field">
+                Site
+                <select class="pick" value={site.id} onChange={(e) => go({ site: (e.target as HTMLSelectElement).value, t: view.hidden ? 'brief' : view.id, h: null })}>
+                  {status.sites.map((s) => (
+                    <option value={s.id}>{s.name}</option>
+                  ))}
+                </select>
+              </label>
+            )}
+            <label class="field">
+              Count
+              <QualitySelect value={quality} />
+            </label>
+            {hosts.length > 1 && (
+              <label class="field">
+                Host
+                <select class="pick" value={host} onChange={(e) => go({ h: (e.target as HTMLSelectElement).value || null }, { keep: true })}>
+                  <option value="">All hosts</option>
+                  {hosts.map((h) => (
+                    <option value={h}>{h}</option>
+                  ))}
+                </select>
+              </label>
+            )}
+            <label class="switch">
+              <input type="checkbox" checked={bots} onChange={() => go({ b: bots ? null : '1' }, { keep: true })} />
+              Include bots
+            </label>
+            {status.team_exclusion && (
+              <label class="switch">
+                <input type="checkbox" checked={staff} onChange={() => go({ staff: staff ? null : '1' }, { keep: true })} />
+                Include team traffic
+              </label>
+            )}
+            {!demo && (
+              <p>
+                {status.auth_via === 'access' ? (
+                  <a class="link" href="/cdn-cgi/access/logout">
+                    Sign out{status.email ? ` (${status.email})` : ''}
+                  </a>
+                ) : (
+                  <button class="link" onClick={logout}>
+                    Sign out
+                  </button>
+                )}
+              </p>
+            )}
+          </div>
+        </div>
+      )}
+      {allStrips().map((s) => (
+        <s.component ctx={ctx} />
+      ))}
+      <main class="page" key={`${site.id}:${view.id}`}>
+        <view.component ctx={ctx} />
       </main>
     </>
   );
 }
-
-function Home({ days, bots, staff }: { days: number; bots: boolean; staff: boolean }) {
-  const { data, error, loading, reload } = useApi<Overview>('overview', { days, bots, staff });
-  const [creating, setCreating] = useState(false);
-  if (error) return <p class="error">{error.message}</p>;
-  if (!data) return loading ? <p class="muted">Loading…</p> : null;
-
-  // Most recently active first; links nobody has opened yet go last.
-  const links = data.links
-    .filter((l) => !l.archived)
-    .sort((a, b) => (b.last_seen ?? '').localeCompare(a.last_seen ?? '') || b.created_at.localeCompare(a.created_at));
-  const opened = links.filter((l) => l.opened).length;
-
-  return (
-    <>
-      <section class="block">
-        <div class="block-head">
-          <h2>Links you sent</h2>
-          <span class="muted">
-            {links.length ? `${opened} of ${links.length} opened` : 'One link per person, so you know exactly who looked'}
-          </span>
-          <button class="primary small" onClick={() => setCreating((c) => !c)}>
-            {creating ? 'Close' : 'New link'}
-          </button>
-        </div>
-        {creating && (
-          <NewLinkForm
-            onCreated={() => {
-              setCreating(false);
-              reload();
-            }}
-          />
-        )}
-        {links.length ? (
-          <ul class="rows">
-            {links.map((l) => (
-              <LinkRow link={l} />
-            ))}
-          </ul>
-        ) : (
-          !creating && (
-            <p class="empty">
-              No links yet. Create one per recipient (for example <code>colgate-admissions</code>), send them their own URL, and this list
-              tells you whether they opened it, for how long, and what they looked at.
-            </p>
-          )
-        )}
-      </section>
-
-      <section class="block">
-        <div class="block-head">
-          <h2>Everyone else</h2>
-          <span class="muted">
-            {plural(data.people.length, 'person', 'people')} without a link in the last {days >= 3650 ? 'forever' : `${days} days`}
-            {data.hidden_bot_sessions > 0 && ` · ${plural(data.hidden_bot_sessions, 'bot visit')} hidden`}
-            {data.hidden_staff_sessions > 0 && ` · ${plural(data.hidden_staff_sessions, 'team visit')} hidden`}
-          </span>
-        </div>
-        {data.people.length ? (
-          <ul class="rows">
-            {data.people.map((p) => (
-              <PersonRow person={p} />
-            ))}
-          </ul>
-        ) : (
-          <p class="empty">Nobody yet. Visits show up here a few seconds after someone opens your site.</p>
-        )}
-      </section>
-    </>
-  );
-}
-
 
 render(<App />, document.getElementById('app')!);
