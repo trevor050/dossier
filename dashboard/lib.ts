@@ -105,11 +105,12 @@ export function duration(seconds: number | null | undefined): string {
   return `${h}h ${String(m % 60).padStart(2, '0')}m`;
 }
 
-export function ago(iso: string | null | undefined): string {
+export function ago(iso: string | null | undefined, now = Date.now()): string {
   if (!iso) return 'never';
-  const diff = Date.now() - Date.parse(iso);
+  const diff = now - Date.parse(iso);
   const s = Math.round(diff / 1000);
-  if (s < 45) return 'just now';
+  if (s < 10) return 'just now';
+  if (s < 60) return `${s}s ago`;
   const m = Math.round(s / 60);
   if (m < 60) return `${m}m ago`;
   const h = Math.round(m / 60);
@@ -168,20 +169,39 @@ export async function copy(text: string): Promise<boolean> {
   }
 }
 
-// ---- routing -----------------------------------------------------------------
+// ---- routing & refresh ----------------------------------------------------------
 
-export function useRoute(): string[] {
-  const read = () => location.hash.replace(/^#\/?/, '').split('/').filter(Boolean).map(decodeURIComponent);
-  const [route, setRoute] = useState(read);
+export { href } from './state.js';
+
+/** Current time, re-rendering every `ms` (for "updated 12s ago"). */
+export function useNow(ms: number): number {
+  const [now, setNow] = useState(Date.now());
   useEffect(() => {
-    const on = () => {
-      setRoute(read());
-      window.scrollTo(0, 0);
-    };
-    window.addEventListener('hashchange', on);
-    return () => window.removeEventListener('hashchange', on);
-  }, []);
-  return route;
+    const id = setInterval(() => setNow(Date.now()), ms);
+    return () => clearInterval(id);
+  }, [ms]);
+  return now;
 }
 
-export const href = (...parts: string[]) => `#/${parts.map(encodeURIComponent).join('/')}`;
+/**
+ * A refresh stamp that advances every `ms` while the tab is visible (and when it becomes
+ * visible again after a while). Views pass it in their request params so data reloads.
+ */
+export function useRefresh(ms: number): { at: number; refresh: () => void } {
+  const [at, setAt] = useState(Date.now());
+  useEffect(() => {
+    const tick = () => {
+      if (document.visibilityState === 'visible') setAt(Date.now());
+    };
+    const id = setInterval(tick, ms);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') setAt((prev) => (Date.now() - prev > ms ? Date.now() : prev));
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      clearInterval(id);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [ms]);
+  return { at, refresh: () => setAt(Date.now()) };
+}
