@@ -15,6 +15,7 @@ import * as explore from '../analytics/explore.js';
 import { parseRange } from '../analytics/range.js';
 import { deleteMessages, inboxBadge, inboxItem, inboxList } from './inbox.js';
 import { IMPORT_BODY_BYTES, OUTREACH_GET_ROUTES, OUTREACH_POST_ROUTES, OutreachInputError, outreachGet, outreachPost } from '../outreach/api.js';
+import { ALERT_GET_ROUTES, ALERT_POST_ROUTES, ALERT_WRITE_ROUTES, AlertInputError, alertsGet, alertsPost } from '../alerts/api.js';
 
 export type AdminOptions = {
   db?: Db;
@@ -277,6 +278,11 @@ export function createAdminHandler(options: AdminOptions = {}): Handler {
         }
       }
 
+      if (req.method === 'GET' && ALERT_GET_ROUTES.includes(route)) {
+        const data = await alertsGet(db, site, route, url);
+        return data ? json(data) : json({ error: 'not_found' }, { status: 404 });
+      }
+
       if (req.method === 'GET') {
         const includeBots = url.searchParams.get('bots') === '1';
         if (route.startsWith('analytics.')) {
@@ -413,6 +419,16 @@ export function createAdminHandler(options: AdminOptions = {}): Handler {
         return json({ error: 'Disabled in demo mode' }, { status: 403 });
       }
       const body = await readJsonObject(req, route === 'outreach_import' ? IMPORT_BODY_BYTES : 16_384);
+      if (ALERT_POST_ROUTES.includes(route)) {
+        if (demo && ALERT_WRITE_ROUTES.includes(route)) return json({ error: 'Disabled in demo mode' }, { status: 403 });
+        try {
+          const data = await alertsPost(db, site, route, body);
+          return data ? json(data) : json({ error: 'not_found' }, { status: 404 });
+        } catch (err) {
+          if (err instanceof AlertInputError) return json({ error: err.message }, { status: 400 });
+          throw err;
+        }
+      }
       if (OUTREACH_POST_ROUTES.includes(route)) {
         try {
           const data = await outreachPost(db, site, route, body);

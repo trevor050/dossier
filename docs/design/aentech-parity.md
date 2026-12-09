@@ -26,9 +26,9 @@ Status: `-` not built · `built` built, not compared · `behind` · `par` · `be
 | Outreach | Manifest import, tokens, per-send records | outreach-links.py | built | |
 | Outreach | Matching: token > own-domain scan > org > city; ambiguity; unconfirmed sends | aen_prospects.py | built | parity script zero-diff |
 | Outreach | Rollups: ground truth vs inferred, small-n | aen_prospects.py | built | |
-| Alerts | Form/chat pings with text, "not emailed" warning | visits-alerts.py | - | |
-| Alerts | Prospect alerts: likely visit, own-domain scan (urgent), /contacted check, return | visits-alerts.py | - | |
-| Alerts | Per-channel delivery, throttle, mention safety, minimal mode | visits-alerts.py | - | |
+| Alerts | Form/chat pings with text, "not emailed" warning | visits-alerts.py | built | rules `inbox-forms`, `inbox-chats` (shadow on orange); same keys as the reference on all history (below) |
+| Alerts | Prospect alerts: likely visit, own-domain scan (urgent), /contacted check, return | visits-alerts.py | built | rule `leads`; sender checks agree; prospect kinds untested on real data (no confirmed sends yet) |
+| Alerts | Per-channel delivery, throttle, mention safety, minimal mode | visits-alerts.py | built | per-channel retries with backoff, delivery log incl. shadow; email (Resend) channel not ported |
 | Dashboard | Overview: KPIs vs prior period, insights with n gates, trend | portal | built | Brief (sentences linking to evidence) + KPIs with deltas + trend; quality tiers |
 | Dashboard | Prospects (score, confidence + evidence, timeline) | portal | built | |
 | Dashboard | Campaigns (by arm/sender/domain/campaign/segment) | portal | built | |
@@ -106,3 +106,71 @@ History: 4,749 archive lines from 2026-11-15. aeneastech.com only, team traffic 
 - Network organization and ASN are only on lines since about Dec 8 (when the site started logging them), so Accounts and the "Who" breakdown are mostly "unknown network" for older history. Not fixable for the past; new lines carry it.
 - Section reading depth from sparse deltas: the beacon reports only the sections that gained time since the last hide, so a section's position is inferred from the lines it appears in. Reach can then grow further down the page (e.g. +50 on a later section). The portal has the same limitation. A DOM-order hint from the beacon would fix both.
 - Nothing is matched to prospects yet because no wave-1 send has a `sent_at`. Fill it in the manifest (or the CRM) and re-run `dossier outreach import` on orange.
+
+## Alerts side by side (from 2026-12-09)
+
+Dossier's rules engine (`docs/alerts.md`) runs on the orange instance in **shadow mode only**: `DOSSIER_ALERTS=shadow` in its compose file (dossier and cli services), no `DOSSIER_ALERT_*` channel variables set, and the `aentech` preset installed with every rule in shadow. Each message it would send is composed and written to `alert_deliveries` with status `shadow`; nothing leaves the box. visits-alerts.py, its cron line, state and `alerts.env` are untouched.
+
+### What visits-alerts.py alerts on
+
+Visit-log moments, grouped into one digest per subject (a prospect, a target organization by network name, or one visit), at most one per subject every 30 minutes unless a moment is urgent or forced; a session must be 90 s old ("settled"); only events of the last 24 h are new; sent keys are kept 8 days; the first run marks everything older than 15 minutes as sent. Bots, the demo/staff host, team networks (opened the staff site that UTC day, `AEN_STAFF_NETWORK_ORGS`, staff lines) and mail-scanner sessions (3+ tokens from one network in 10 minutes, cloud/security vendors, sub-second single-page visits without interaction) never alert.
+
+| Kind | Fires when | Key | Throttle |
+| --- | --- | --- | --- |
+| first | first settled use of an outreach token | `first:<token>` | digest |
+| return | token used again on a later Eastern day | `return:<token>:<day>` | digest |
+| likely | tokenless visit resolves to one prospect, confidence >= 0.6, confirmed send | `likely:<sid>:<pid>` | digest |
+| ambiguous | visit (or a scan of a shared domain) fits 2+ prospects equally | `ambiguous:<sid>` | digest (urgent for scans) |
+| verify | someone opens /contacted (plus "used the sender check" on its form) | `verify:<sid>` | never throttled |
+| optout | a prospect clicks the "No thanks" mailto | `optout:<sid>` | digest |
+| intent | prospect or target org: intent page view, tel/mailto click, call-to-action click, form start/submit, chat open, scanner use | `intent:<sid>:<what>` | digest |
+| ownscan | a prospect's domain scanned after a confirmed send, resolved to that prospect | `ownscan:<sid>` / `ownscan:n:<net>:<domain>:<day>` | urgent |
+| chat | a visit starts a chat | `chat:<sid>` | urgent; dropped unless the subject is a named lead (the inbox alert pings it) |
+| contact | contact form server line | `contact:<ts>:<net>` | urgent; same drop rule |
+
+Inbox moments: every form (one message each, never throttled; "EMAIL NOT DELIVERED" headline and ntfy priority 5 when the email failed; `[staff test]` / `[demo]` prefixes, still sent; a prospect line from email, email domain or place), and chat lines (one message per conversation per run with its new lines, only when a visitor or pre-chat form line is among them; "New chat" for the first one). Delivery is tracked per line and channel; a failed channel is retried alone next minute. Channels: ntfy (minimal text on public ntfy.sh), a Discord or Slack webhook (Discord: markdown and mention escaping, `allowed_mentions: {parse: []}`, 1,990-character pieces), email through Resend.
+
+### Parity
+
+| Element | visits-alerts.py | Dossier | Status |
+| --- | --- | --- | --- |
+| Every alert kind above, with the same dedupe key | yes | yes (`aen_` session ids) | par |
+| Digest per subject, 30-min throttle, urgent/forced bypass, 90 s settle, 24 h window, 8-day dedupe, 15-min first-run backfill | yes | yes, per rule | par |
+| Mail-scanner exclusion | yes | same three rules | par |
+| Team exclusion | staff-site network that UTC day, as of the run | stored team flags (Access sign-ins, `?isaentech`, staff-site networks) | par (see differences) |
+| Inbox form/chat messages, prefixes, "not delivered" headline | yes | yes | par |
+| Prospect line on inbox messages | email, email domain, place match | email, email domain, joined visit's match | behind on place-only matches |
+| Mention/markdown safety, control characters | visitor text in inbox messages | visitor text everywhere, digests too | better |
+| Per-channel delivery, never duplicate a delivered channel | yes, retried every minute for 8 days | yes, backoff 1 to 30 min, 8 attempts, permanent 4xx stops | par |
+| Minimal detail on public ntfy.sh | yes | yes (`detail: auto`) | par |
+| Email channel (Resend) | yes | not ported (generic webhook instead) | behind if AenTech uses it |
+| Delivery log, shadow mode, test sends, rules per site | no | yes | better |
+
+### Comparison on the real archive (2026-11-15 to 2026-12-09 10:00 UTC)
+
+Both sides were replayed every 15 minutes over the whole archive, each moment counted once: visits-alerts.py by `scripts/aentech-alerts-reference.py` (imports the script read-only, never sends or writes), Dossier by `dossier alerts detect --rules`. `scripts/aentech-alerts-compare.mjs` maps ids and diffs the keys.
+
+```sh
+ssh orange 'python3 -B - --from 2026-11-15T00:00:00Z --to 2026-12-09T10:00:00Z --step 15' < scripts/aentech-alerts-reference.py > ref.json
+ssh orange 'cd ~/dossier && docker compose run --rm -T cli alerts detect --site aentech --from 2026-11-15T00:00:00Z --to 2026-12-09T10:00:00Z --step 15 --rules --json' > dossier.json
+ssh orange 'cd ~/dossier && docker compose run --rm -T cli alerts log --site aentech --mode shadow --json' > shadow.json
+node scripts/aentech-alerts-compare.mjs ref.json dossier.json shadow.json
+```
+
+| Alert kind | visits-alerts.py | Dossier | Same key |
+| --- | --- | --- | --- |
+| Form submission | 1 | 1 | 1 |
+| Chat conversation | 1 | 1 | 1 |
+| Sender check (/contacted) | 10 | 8 | 8 |
+| Every other kind | 0 | 0 | - |
+
+The reference's own state file (last 8 days) lists 3 visit keys and 2 inbox lines: the 2 inbox lines and 2 of the sender checks are the ones above; the third key is a contact line its first run marked as handled (bookkeeping, never sent; Dossier leaves it out too because it has no named lead).
+
+**Every difference, explained**
+
+- **2 sender checks only in the reference (2026-12-09 01:39 and 03:21 UTC).** Both came from a network that opened the staff site at 04:37 the same day. visits-alerts.py decides at run time, so it pinged on the team's own visits; the importer marks a network as team for its whole UTC day, so in this replay Dossier knew better in hindsight. Live, both would have pinged: a network only becomes team when it signs in. Not an improvement to claim.
+- **No prospect, intent or scan alerts on either side.** No wave-1 send has a `sent_at` (no confirmed send means no match, by design in both), and network organizations are only on lines since Dec 8, with no target-organization traffic since. These kinds are covered by tests on synthetic data only; compare again after sends are confirmed.
+- **Target organizations by name.** The reference matches its own word list (school, district, township, police, library, "state of new jersey" ...); Dossier uses the site's `target_words` (default list differs slightly: no "education"/"fire"/"village of", adds "public schools", "fire district" ...) plus the `k12`/`gov` segments. Set `target_words` on the aentech site to the reference list before cutover if exact parity matters. NJEDGE-style research and education networks get a per-visit subject in both.
+- **Prospect matching** uses Dossier's attribution (the Prospects tab's rulings: strict tiers, inferred sends through a used link) instead of the reference's `Book.resolve`; they can differ on edge cases once sends are confirmed.
+
+Unexplained differences: none.
