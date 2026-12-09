@@ -60,6 +60,8 @@ export async function updateSettings(db: Db, patch: Partial<Record<keyof Setting
 
 export type PruneResult = {
   sessions: number;
+  /** Server events that never joined a session (attached ones go with their session). */
+  server_events: number;
   replay_chunks: number;
   visitors: number;
   identity_edges: number;
@@ -93,6 +95,13 @@ export async function pruneExpired(db: Db, settings: Settings, batch = 1000): Pr
           ORDER BY started_at LIMIT $2)`,
       [settings.retention_bot_days, batch],
     ));
+
+  const server_events = await count(
+    db,
+    `DELETE FROM events WHERE id IN (
+       SELECT id FROM events WHERE sid IS NULL AND ts < NOW() - ($1::int * INTERVAL '1 day') ORDER BY ts LIMIT $2)`,
+    [settings.retention_human_days, batch],
+  );
 
   const replay_chunks = await count(
     db,
@@ -130,8 +139,10 @@ export async function pruneExpired(db: Db, settings: Settings, batch = 1000): Pr
 
   // Cookieless salts are normally removed when the next day's is made; this covers quiet sites.
   await db.query(`DELETE FROM dossier_salts WHERE day < CURRENT_DATE - 1`);
+  // Team networks only matter on their own day (their hashes never recur); keep a week for inspection.
+  await db.query(`DELETE FROM team_networks WHERE day < CURRENT_DATE - 7`);
 
-  return { sessions, replay_chunks, visitors, identity_edges, cache_rows };
+  return { sessions, server_events, replay_chunks, visitors, identity_edges, cache_rows };
 }
 
 /**
@@ -148,6 +159,8 @@ export async function deleteVisitors(db: Db, vids: string[]): Promise<{ visitors
     session_cookie_id: string | null;
     fingerprint_id: string | null;
   }>(`SELECT sid, ip, user_agent, session_cookie_id, fingerprint_id FROM sessions WHERE vid = ANY($1::text[])`, [vids]);
+  const { rows: siteRows } = await db.query<{ site_id: string }>(`SELECT DISTINCT site_id FROM visitors WHERE vid = ANY($1::text[])`, [vids]);
+  const siteIds = siteRows.map((r) => r.site_id);
   const { rows: ipRows } = await db.query<{ ip: string }>(
     `SELECT DISTINCT si.ip FROM session_ips si JOIN sessions s ON s.sid = si.sid WHERE s.vid = ANY($1::text[])`,
     [vids],
@@ -162,7 +175,11 @@ export async function deleteVisitors(db: Db, vids: string[]): Promise<{ visitors
   const ips = new Set<string>(ipRows.map((r) => r.ip));
   for (const s of sessions) if (s.ip) ips.add(s.ip);
 
-  await db.query(`DELETE FROM identity_edges WHERE a = ANY($1::text[]) OR b = ANY($1::text[])`, [[...nodes]]);
+  // Only the visitors' own sites: the same network node on another site is someone else's evidence.
+  await db.query(`DELETE FROM identity_edges WHERE site_id = ANY($2::text[]) AND (a = ANY($1::text[]) OR b = ANY($1::text[]))`, [
+    [...nodes],
+    siteIds,
+  ]);
   const removed = await count(db, `DELETE FROM visitors WHERE vid = ANY($1::text[])`, [vids]);
 
   if (ips.size) {
