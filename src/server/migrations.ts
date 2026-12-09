@@ -444,7 +444,10 @@ export const MIGRATIONS: Migration[] = [
         delivery TEXT CHECK (delivery IN ('sent', 'send_failed', 'not_sent')),
         provider TEXT,
         staff BOOLEAN NOT NULL DEFAULT false,
-        -- Not foreign keys: a message outlives the session and visitor it was joined to.
+        -- Deliberately not foreign keys: a message outlives the session and visitor it was joined to
+        -- (retention deletes sessions, never messages), and a composite (site_id, session_id) key
+        -- cannot SET NULL only session_id before Postgres 15. storeMessage only joins sessions of
+        -- the message's own site; readers treat a missing session as "deleted by retention".
         session_id TEXT,
         visitor_id TEXT,
         joined_by TEXT,
