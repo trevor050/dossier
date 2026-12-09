@@ -121,6 +121,8 @@ export type VisitQuery = {
   maxSessions?: number;
   /** Cap on detail rows kept (tests); default MAX_KEPT_EVENTS. */
   maxKeptEvents?: number;
+  /** Rows per keyset page (tests); default 10,000. */
+  pageRows?: number;
   /** Only these sessions (still subject to site, window, bots, team and host). */
   onlySids?: string[];
 };
@@ -234,11 +236,9 @@ export async function loadVisits(db: Db, q: VisitQuery): Promise<{ visits: Visit
   const sids = sessions.map((r) => String(r.sid));
   const goalNames = q.goals.map((g) => g.name);
   const extra = [...new Set([...(q.eventTypes ?? []), ...(q.clicks ? ['click_target', 'click_link'] : [])])];
-  const types = ['pageview', ...goalNames, ...extra];
-  const goalSet = new Set(goalNames);
-  const extraSet = new Set(extra);
   const keepCap = q.maxKeptEvents ?? MAX_KEPT_EVENTS;
   let kept = 0;
+  let detailTotal = 0;
   let truncated = sessionsTruncated;
 
   type Row = Record<string, unknown>;
@@ -255,7 +255,7 @@ export async function loadVisits(db: Db, q: VisitQuery): Promise<{ visits: Visit
   };
 
   const BATCH = 2000;
-  const PAGE = 10_000;
+  const PAGE = q.pageRows ?? 10_000;
   for (let i = 0; i < sids.length; i += BATCH) {
     const batch = sids.slice(i, i + BATCH);
     let after: Row | null = null;
@@ -275,41 +275,69 @@ export async function loadVisits(db: Db, q: VisitQuery): Promise<{ visits: Visit
       if (rows.length < PAGE) break;
       after = rows[rows.length - 1]!;
     }
+    // Conversions need only the first event of each goal type (and of phone/email clicks)
+    // per visit, and interactions only a count: both are aggregated in SQL, so a range with
+    // millions of goal or click events transfers one row per visit and type.
+    const firsts = await db.query<Row>(
+      `SELECT DISTINCT ON (f.sid, f.k) f.sid, f.k, f.ts, f.type, f.data, f.page, f.source
+         FROM (SELECT e.sid, e.ts, e.type, e.data, e.page, e.source, e.id,
+                      CASE WHEN e.type = ANY($4::text[]) THEN e.type ELSE e.data->>'host' END AS k
+                 FROM events e
+                WHERE e.sid = ANY($1::text[]) AND e.ts <= $2::timestamptz AND ($3::boolean OR e.staff = false)
+                  AND (e.type = ANY($4::text[])
+                       OR (e.type IN ('click_link', 'click_target') AND e.data->>'host' IN ('tel', 'mailto')))) f
+        ORDER BY f.sid, f.k, f.ts, f.id`,
+      [batch, q.to.toISOString(), q.includeStaff, goalNames],
+    );
+    for (const r of firsts.rows) accs.get(String(r.sid))?.firsts.set(String(r.k), r);
+    // Clicks and form starts are always counted: they are evidence of a person for the quality tier.
+    const counts = await db.query<{ sid: string; n: number }>(
+      `SELECT e.sid, COUNT(*)::int AS n FROM events e
+        WHERE e.sid = ANY($1::text[]) AND e.ts <= $2::timestamptz AND ($3::boolean OR e.staff = false)
+          AND e.type IN ('click_link', 'click_target', 'form_start', 'form_submit')
+        GROUP BY e.sid`,
+      [batch, q.to.toISOString(), q.includeStaff],
+    );
+    for (const r of counts.rows) {
+      const acc = accs.get(String(r.sid));
+      if (acc) acc.interactions += Number(r.n);
+    }
+    // Page views and the detail rows asked for are streamed in key order; once the detail cap
+    // is reached only page views are read (they are never dropped).
     after = null;
     for (;;) {
-      // Clicks and form starts are always read: they are evidence of a person for the quality tier.
+      const streamTypes = kept >= keepCap ? ['pageview'] : ['pageview', ...extra];
       const { rows }: { rows: Row[] } = await db.query<Row>(
         `SELECT e.id, e.sid, e.ts, e.ts::text AS k_ts, e.type, e.data, e.page, e.source
            FROM events e
           WHERE e.sid = ANY($1::text[]) AND e.ts <= $2::timestamptz
             AND ($3::boolean OR e.staff = false)
-            AND (e.type = ANY($4::text[]) OR e.type IN ('click_link', 'click_target', 'form_start', 'form_submit'))
+            AND e.type = ANY($4::text[])
             AND ($5::text IS NULL OR (e.sid, e.ts, e.id) > ($5::text, $6::timestamptz, $7::bigint))
           ORDER BY e.sid, e.ts, e.id
           LIMIT ${PAGE}`,
-        [batch, q.to.toISOString(), q.includeStaff, types, after ? String(after.sid) : null, after ? String(after.k_ts) : null, after ? String(after.id) : null],
+        [batch, q.to.toISOString(), q.includeStaff, streamTypes, after ? String(after.sid) : null, after ? String(after.k_ts) : null, after ? String(after.id) : null],
       );
       for (const r of rows) {
         const acc = accs.get(String(r.sid));
         if (!acc) continue;
-        const type = String(r.type);
-        if (type === 'pageview') {
-          acc.pageviews.push(r);
-          continue;
-        }
-        const isClick = type === 'click_link' || type === 'click_target';
-        if (isClick || type === 'form_start' || type === 'form_submit') acc.interactions++;
-        if (goalSet.has(type) && !acc.firsts.has(type)) acc.firsts.set(type, r);
-        if (isClick) {
-          const host = str((r.data as Row | null)?.host);
-          if ((host === 'tel' || host === 'mailto') && !acc.firsts.has(host)) acc.firsts.set(host, r);
-        }
-        if (extraSet.has(type)) keep(acc.rows, r);
+        if (r.type === 'pageview') acc.pageviews.push(r);
+        else keep(acc.rows, r);
       }
       if (rows.length < PAGE) break;
       after = rows[rows.length - 1]!;
     }
+    if (extra.length) {
+      const { rows } = await db.query<{ n: number }>(
+        `SELECT COUNT(*)::int AS n FROM events e
+          WHERE e.sid = ANY($1::text[]) AND e.ts <= $2::timestamptz AND ($3::boolean OR e.staff = false) AND e.type = ANY($4::text[])`,
+        [batch, q.to.toISOString(), q.includeStaff, extra],
+      );
+      detailTotal += Number(rows[0]?.n ?? 0);
+    }
   }
+  // Some detail rows were left out: say so (counts and conversions above stay exact).
+  if (detailTotal > kept) truncated = true;
 
   const visits: Visit[] = [];
   for (const s of sessions) {
