@@ -54,9 +54,16 @@ export async function overview(db: Db, config: DossierConfig, opts: ViewScope & 
        FROM sessions WHERE site_id = $2 AND started_at > NOW() - ($1::int * INTERVAL '1 day')`,
     [opts.days, opts.siteId],
   );
+  // Outreach links (one per send) live on the Prospects view, not in this list.
+  const { rows: outreach } = await db.query<{ link_id: string }>(
+    `SELECT DISTINCT link_id FROM sends WHERE site_id = $1 AND link_id IS NOT NULL`,
+    [opts.siteId],
+  );
+  const outreachIds = new Set(outreach.map((r) => r.link_id));
   return {
     days: opts.days,
-    links: summarizeLinks(links, index),
+    links: summarizeLinks(links.filter((l) => !outreachIds.has(l.id)), index),
+    outreach_links: outreachIds.size,
     people: others,
     hidden_bot_sessions: opts.includeBots ? 0 : Number(rows[0]?.n ?? 0),
     hidden_staff_sessions: opts.includeStaff ? 0 : Number(rows[0]?.staff ?? 0),

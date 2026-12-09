@@ -1,0 +1,283 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'vitest';
+import { Book, staffNetworks } from '../../src/outreach/index.js';
+import type { Attribution, OutreachEvent, OutreachMap } from '../../src/outreach/index.js';
+import { createAdminHandler } from '../../src/server/admin/handler.js';
+import { createPgliteDb, type Db } from '../../src/server/db.js';
+import { migrate } from '../../src/server/migrations.js';
+import { buildOutreachModel, invalidateOutreach } from '../../src/server/outreach/model.js';
+import { bookFromSends, importSends, listSends } from '../../src/server/outreach/sends.js';
+import { accountDetail, accounts, campaigns, hot, prospectDetail, prospects } from '../../src/server/outreach/views.js';
+import { createSite, getSite, invalidateSites, updateSite, type Site } from '../../src/server/sites.js';
+import { at, ev, fixture, manifest, manifestName } from './helpers.js';
+import { storeEvents } from './store-helpers.js';
+
+const TOKEN = 'test-admin-token-0123456789';
+let db: Db;
+const NOW = Date.UTC(2026, 11, 10, 12);
+const ALL = { from: -Infinity, to: Infinity };
+
+beforeAll(async () => {
+  process.env.DOSSIER_ADMIN_TOKEN = TOKEN;
+  db = await createPgliteDb();
+  await migrate(db);
+  await createSite(db, { id: 'acme', hosts: ['acme.example'] });
+  await createSite(db, { id: 'other', hosts: ['other.example'] });
+});
+
+afterAll(() => db.close());
+
+beforeEach(async () => {
+  await db.exec(`TRUNCATE visitors, links, sends, campaigns CASCADE`);
+  await db.exec(`DELETE FROM events`);
+  invalidateOutreach(db);
+});
+
+async function site(id = 'acme'): Promise<Site> {
+  invalidateSites(db);
+  return (await getSite(db, id))!;
+}
+
+/** outreach.json entries as an importable CSV with a token column (planned 09:00 ET on the `sent` date). */
+function outreachCsv(map: OutreachMap): string {
+  const rows = Object.entries(map).map(([token, o]) =>
+    [token, o.email ?? '', o.name ?? '', o.org ?? '', o.title ?? '', o.campaign ?? '', o.segment ?? '', o.sent ? `${o.sent} 09:00` : '']
+      .map((v) => `"${String(v).replace(/"/g, '""')}"`)
+      .join(','),
+  );
+  return ['token,email,name,org,title,campaign,segment,planned_at', ...rows].join('\n');
+}
+
+const fixtureMap = () => JSON.parse(fixture('outreach.json')) as OutreachMap;
+const fixtureEvents = () =>
+  fixture('visits.jsonl')
+    .split('\n')
+    .filter(Boolean)
+    .map((l) => JSON.parse(l) as OutreachEvent);
+
+async function importFixtures(siteId = 'acme') {
+  const m = await importSends(db, siteId, { filename: manifestName, csv: fixture(manifestName) });
+  const o = await importSends(db, siteId, { filename: 'outreach.json.csv', csv: outreachCsv(fixtureMap()) });
+  return { m, o };
+}
+
+/** Attribution keyed by email so pids (link codes vs email hashes) do not matter. */
+function byEmail(book: Book, result: Attribution) {
+  const out: Record<string, unknown> = {};
+  for (const [pid, a] of Object.entries(result.by_prospect)) {
+    const p = book.byPid.get(pid)!;
+    const { last: _last, sends, ...rest } = a;
+    out[p.email || pid] = { ...rest, sends: Object.values(sends).sort((x, y) => JSON.stringify(x).localeCompare(JSON.stringify(y))) };
+  }
+  return out;
+}
+
+describe('import', () => {
+  test('manifest rows become campaigns, sends and links, idempotently', async () => {
+    const { m, o } = await importFixtures();
+    expect(m).toMatchObject({ rows: 13, created: 12, updated: 0, unchanged: 0 });
+    expect(m.skipped).toEqual([{ row: 10, reason: 'no email and no token' }]);
+    expect(m.campaigns.sort()).toEqual(['CYBERJIF-PILOT', 'NJSIG-A-Dollar', 'NJSIG-B-LiveSignal', 'SMB-A-DMARC', 'SNIPER-1A']);
+    expect(o.created).toBe(7);
+    expect(o.links.map((l) => l.token).sort()).toEqual(Object.keys(fixtureMap()).sort());
+
+    const again = await importFixtures();
+    expect(again.m).toMatchObject({ created: 0, updated: 0, unchanged: 12 });
+    expect(again.o).toMatchObject({ created: 0, updated: 0, unchanged: 7 });
+    expect(again.m.links.map((l) => l.token)).toEqual(m.links.map((l) => l.token));
+
+    const changed = fixture(manifestName).replace('2026-12-09 10:20,,,,,Shares', '2026-12-09 10:20,,yes,,,Shares');
+    const third = await importSends(db, 'acme', { filename: manifestName, csv: changed });
+    expect(third).toMatchObject({ created: 0, updated: 1, unchanged: 11 });
+    const sends = await listSends(db, 'acme');
+    expect(sends.find((s) => s.org === 'Wexley Public Schools')?.replied).toBe(true);
+    const { rows } = await db.query<{ n: number }>(`SELECT COUNT(*)::int AS n FROM links WHERE site_id = 'acme'`);
+    expect(rows[0]!.n).toBe(19);
+  });
+
+  test('flexible columns: first/last, company, campaign, towns, domains, token', async () => {
+    const csv = [
+      'First Name,Last Name,Work Email,Company,Campaign,Segment,Towns,Website,Code,Sent At',
+      'Ada,Lovelace,ada@engine.example,Analytical Engines LLC,spring,Business,Halden;Ostry,www.engine.example,ada0001,2026-12-01T10:00:00Z',
+    ].join('\n');
+    const r = await importSends(db, 'acme', { filename: 'spring.csv', csv });
+    expect(r.created).toBe(1);
+    const [s] = await listSends(db, 'acme');
+    expect(s).toMatchObject({
+      name: 'Ada Lovelace', email: 'ada@engine.example', org: 'Analytical Engines LLC', campaign: 'spring', segment: 'business',
+      towns: ['Halden', 'Ostry'], domains: ['engine.example'], link_id: 'ada0001', sent_at: '2026-12-01T10:00:00.000Z',
+    });
+    const book = bookFromSends(await listSends(db, 'acme'));
+    expect(book.prospects[0]!.places).toEqual(new Set(['halden', 'ostry']));
+    expect(book.byToken.get('ada0001')?.email).toBe('ada@engine.example');
+  });
+
+  test('a token that belongs to another site is refused', async () => {
+    await importSends(db, 'other', { filename: 'x.csv', csv: 'email,token\nx@y.example,tok12345' });
+    const r = await importSends(db, 'acme', { filename: 'x.csv', csv: 'email,token\nz@y.example,tok12345' });
+    expect(r.created).toBe(0);
+    expect(r.skipped[0]!.reason).toMatch(/another site/);
+  });
+
+  test('stored sends build the same prospects as the reference loader', async () => {
+    await importSends(db, 'acme', { filename: manifestName, csv: fixture(manifestName) });
+    const mine = bookFromSends(await listSends(db, 'acme'), { ownDomains: ['aeneastech.com', 'aen.tech', 'aeneastechnologies.com'] });
+    const ref = Book.load({}, [manifest()]);
+    const strip = (b: Book) =>
+      b.prospects
+        .map((p) => {
+          const { pid: _pid, token: _token, tokens: _tokens, ...rest } = p.toDict();
+          return rest;
+        })
+        .sort((a, b) => a.email.localeCompare(b.email));
+    expect(strip(mine)).toEqual(strip(ref));
+  });
+});
+
+describe('attribution on stored events', () => {
+  test('matches the matcher run directly on the same events (fixture log)', async () => {
+    await importFixtures();
+    // The reference's built-in AenTech defaults, as site settings.
+    await updateSite(db, 'acme', {
+      settings: {
+        campaign_pages: '/njsig-deductible,/cyber-jif-deductible,/contacted,/scan,/packages,/procurement',
+        own_domains: 'aeneastech.com,aen.tech,aeneastechnologies.com',
+        home_region: 'US:NJ|New Jersey',
+      },
+    });
+    const events = fixtureEvents();
+    const staff = staffNetworks(events);
+    await storeEvents(db, 'acme', events, { staffKeys: staff, links: new Set(Object.keys(fixtureMap())) });
+
+    const ref = Book.load(fixtureMap(), [manifest()]);
+    const expected = byEmail(ref, ref.attributeAll(events));
+    const model = await buildOutreachModel({ db, site: await site(), now: NOW });
+    const mine = byEmail(model.book, model.book.attributeAll(await reloadEvents(model)));
+    expect(mine).toEqual(expected);
+    expect(Object.keys(expected).length).toBeGreaterThan(2);
+  });
+
+  test('scenarios: token, own-domain scan, org, unconfirmed, team and bot traffic', async () => {
+    await importFixtures();
+    const tokens = new Set(Object.keys(fixtureMap()));
+    const harlow = (await listSends(db, 'acme')).find((s) => s.org === 'Harlow Twp')!;
+    await storeEvents(
+      db,
+      'acme',
+      [
+        // A tokened visit to the contact page, then a contact form sent by the backend.
+        ev(at(9, 15), { s: 'sess-token', n: 'nh_a', p: '/cyber-jif-deductible', q: `o=h7t2pq4c`, city: 'Hamilton', rg: 'NJ' }),
+        ev(at(9, 15, 2), { s: 'sess-token', n: 'nh_a', p: '/contact' }),
+        ev(at(9, 15, 5), { k: 'contact', s: 'sess-token', n: 'nh_a', p: '/contact', e: 'general' }),
+        // A scan of Fernbrook's own domain from an unattached server event, after the send.
+        ev(at(9, 16), { k: 'lookup', n: 'nh_b', d: 'portal.fernbrook-sd.example', norg: 'Some ISP' }),
+        // A visit from Harlow's own network organization (no token).
+        ev(at(9, 17), { s: 'sess-org', n: 'nh_c', p: '/', org: 'AS64512 Harlow Township' }),
+        ev(at(9, 17, 1), { s: 'sess-org', n: 'nh_c', p: '/contacted', org: 'AS64512 Harlow Township' }),
+        // Tarrow's send is only planned: the visit is "not counted, send not confirmed".
+        ev(at(9, 18), { s: 'sess-planned', n: 'nh_d', p: '/', org: 'Tarrow Borough School District' }),
+        // Team and bot sessions with a token never count.
+        ev(at(9, 19), { s: 'sess-team', n: 'nh_e', p: '/', q: 'o=k3m9x2ab', staff: true }),
+        ev(at(9, 20), { s: 'sess-bot', n: 'nh_f', p: '/', q: 'o=r5w8n3vd', bot: true }),
+        // A consumer ISP visitor and a target org with no prospect.
+        ev(at(9, 21), { s: 'sess-isp', n: 'nh_g', p: '/', org: 'AS7922 Comcast Cable Communications, LLC' }),
+        ev(at(9, 22), { s: 'sess-acct', n: 'nh_h', p: '/pricing', org: 'AS64999 Brindle County Library' }),
+      ],
+      { links: tokens },
+    );
+    await updateSite(db, 'acme', { settings: { sender_check_page: '/contacted', intent_pages: '/pricing=15,/contact=10' } });
+    const model = await buildOutreachModel({ db, site: await site(), now: NOW });
+
+    const p = prospects(model, ALL);
+    const byOrg = Object.fromEntries(p.prospects.map((r) => [r.org, r]));
+    expect(byOrg['Township of Hamilton']!.confidence).toBeGreaterThanOrEqual(0.99);
+    expect(byOrg['Township of Hamilton']).toMatchObject({ link_opened: true, conv: ['contact'], intent: 3 });
+    expect(byOrg['Township of Hamilton']!.reasons[0]).toContain('their link was opened');
+    expect(byOrg['Fernbrook School District']?.confidence).toBeGreaterThanOrEqual(0.95);
+    expect(byOrg['Harlow Twp']).toMatchObject({ confidence: 0.85, sender_check: true, link_opened: false });
+    expect(byOrg['Montclair Public Schools']).toBeUndefined();
+    expect(byOrg['Ruiz Law LLC']).toBeUndefined();
+    expect(p.not_counted).toEqual([
+      expect.objectContaining({ why: 'unconfirmed', candidates: [expect.objectContaining({ label: 'Lee Marsh, Tarrow Borough School District' })] }),
+    ]);
+
+    // Lead score: /cyber-jif-deductible (+1 other), /contact (+10), contact (+40), engaged 30 s (+1).
+    expect(byOrg['Township of Hamilton']!.score).toBe(52);
+
+    const detail = prospectDetail(model, byOrg['Township of Hamilton']!.pid)!;
+    expect(detail.visits[0]!.timeline.map((t) => t.text)).toEqual(['Viewed /cyber-jif-deductible', 'Viewed /contact', 'Contact: contact from /contact']);
+    expect(detail.sends).toHaveLength(1);
+
+    const c = campaigns(model, ALL);
+    expect(c.totals).toMatchObject({ sent: 11, planned_unconfirmed: 8, sender_checks: 1, sender_checks_matched: 1, link_visits: 1, matched_prospects: 3 });
+    const pilot = c.rollups.arm.find((r) => r.key === 'CYBERJIF-PILOT')!;
+    expect(pilot).toMatchObject({ sent: 2, inferred_visited_prospects: 1, sender_checks: 1, small_n: true });
+    // Ground truth equals the reference rollup on the same manifest.
+    const ref = Book.load(fixtureMap(), [manifest()]).rollup({}, 'arm');
+    for (const r of ref) {
+      const row = c.rollups.arm.find((x) => x.key === r.arm)!;
+      expect([row.sent, row.bounced, row.replied, row.calls_booked]).toEqual([r.sent, r.bounced, r.replied, r.calls_booked]);
+    }
+
+    const a = accounts(model, ALL);
+    const orgs = a.accounts.map((x) => x.org);
+    expect(orgs).toContain('Harlow Township');
+    expect(orgs).toContain('Brindle County Library');
+    expect(orgs).not.toContain('Comcast Cable Communications, LLC');
+    expect(a.accounts.find((x) => x.org === 'Harlow Township')).toMatchObject({ target: true, asn: 64512, prospects: [{ label: 'Jamie Reyes, Harlow Twp' }] });
+    expect(a.kinds['consumer ISP']).toBe(1);
+    expect(accountDetail(model, 'Harlow Township', 64512)?.visits).toHaveLength(1);
+
+    const h = hot(model);
+    expect(h.items.map((i) => i.who)).toEqual(expect.arrayContaining(['Bob Smith', 'Jamie Reyes', 'Brindle County Library']));
+    expect(h.sender_checks.day).toBe(1);
+    expect(harlow.link_id).toBeTruthy();
+  });
+});
+
+async function reloadEvents(model: Awaited<ReturnType<typeof buildOutreachModel>>) {
+  const { loadOutreachEvents, loadSessions } = await import('../../src/server/outreach/adapter.js');
+  const since = new Date(model.generated - 400 * 86_400_000);
+  const sessions = await loadSessions(db, 'acme', since);
+  return loadOutreachEvents(db, 'acme', sessions, { since });
+}
+
+describe('admin API', () => {
+  const call = (path: string, init: RequestInit = {}) =>
+    createAdminHandler({ db })(
+      new Request(`https://dash.example/api/admin${path}`, {
+        ...init,
+        headers: { authorization: `Bearer ${TOKEN}`, origin: 'https://dash.example', host: 'dash.example', 'content-type': 'application/json', ...init.headers },
+      }),
+    );
+
+  test('import, list, views and send updates are site scoped', async () => {
+    const res = await call('?api=outreach_import&site=acme', { method: 'POST', body: JSON.stringify({ filename: manifestName, csv: fixture(manifestName) }) });
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as { created: number }).created).toBe(12);
+    const sends = (await (await call('?api=sends&site=acme')).json()) as { sends: Array<{ id: number; org: string }> };
+    expect(sends.sends).toHaveLength(12);
+    expect(((await (await call('?api=sends&site=other')).json()) as { sends: unknown[] }).sends).toHaveLength(0);
+
+    for (const route of ['prospects', 'campaigns', 'accounts', 'hot']) {
+      const r = await call(`?api=${route}&site=acme&days=30`);
+      expect(r.status, route).toBe(200);
+    }
+    const campaigns = (await (await call('?api=campaigns&site=acme&days=3650')).json()) as { totals: { sent: number } };
+    expect(campaigns.totals.sent).toBe(11);
+
+    const tarrow = sends.sends.find((s) => s.org.startsWith('Tarrow'))!;
+    const upd = await call('?api=send&site=acme', { method: 'POST', body: JSON.stringify({ id: tarrow.id, sent_at: '2026-12-09T15:15:00Z' }) });
+    expect(upd.status).toBe(200);
+    const after = (await (await call('?api=campaigns&site=acme&days=3650')).json()) as { totals: { sent: number } };
+    expect(after.totals.sent).toBe(12);
+    expect((await call('?api=send&site=other', { method: 'POST', body: JSON.stringify({ id: tarrow.id, bounced: true }) })).status).toBe(404);
+    expect((await call('?api=prospect&site=acme&id=nope')).status).toBe(404);
+  });
+
+  test('outreach links stay off the Links list', async () => {
+    await importSends(db, 'acme', { filename: manifestName, csv: fixture(manifestName) });
+    const overview = (await (await call('?api=overview&site=acme')).json()) as { links: unknown[]; outreach_links: number };
+    expect(overview.links).toHaveLength(0);
+    expect(overview.outreach_links).toBe(12);
+  });
+});

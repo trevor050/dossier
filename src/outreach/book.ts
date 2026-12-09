@@ -41,6 +41,29 @@ export interface MatchOptions {
 export interface AttributionOptions {
   threshold?: number;
   staffNets?: StaffNetworks;
+  /** Called once per unit (session or orphan network group) after it is resolved. Does not change the result. */
+  onUnit?: (unit: UnitResult) => void;
+}
+
+/** One unit's resolution, for callers that need per-visit detail (dashboards, timelines). */
+export interface UnitResult {
+  unit: string;
+  events: readonly OutreachEvent[];
+  resolution: Resolution;
+  /** The send a matched unit counts for, as keyed in `ProspectAttribution.sends`. */
+  sendKey: string | null;
+  converted: boolean;
+  linkOpened: boolean;
+}
+
+/** Where a site's visitors are expected to be. Visits from elsewhere through a token suggest a forward. */
+export interface HomeRegion {
+  /** Region codes or names as the geo data reports them, compared case-insensitively. */
+  regions: readonly string[];
+  /** Country code of the home region. */
+  country: string;
+  /** Human label used in reasons, e.g. "New Jersey". */
+  label: string;
 }
 
 export interface BookOptions {
@@ -48,7 +71,15 @@ export interface BookOptions {
   assumePlannedSent?: boolean;
   /** Hosts whose daily network hashes are excluded. Defaults to the reference's staff host. */
   staffHosts?: readonly string[];
+  /** Pages that only campaign recipients are expected to open (city and K-12 signals). Defaults to the reference's. */
+  campaignPages?: Iterable<string>;
+  /** The sender's own domains: a scan of one of them never points at a prospect. Defaults to the reference's. */
+  ownDomains?: Iterable<string>;
+  /** Home region for the city signal bonus and forward detection; null disables both. Defaults to New Jersey. */
+  homeRegion?: HomeRegion | null;
 }
+
+export const DEFAULT_HOME_REGION: HomeRegion = { regions: ["NJ", "NEW JERSEY"], country: "US", label: "New Jersey" };
 
 interface SendAttribution {
   inferred_visits: number;
@@ -208,7 +239,7 @@ function loadProspects(outreach: OutreachMap, manifests: readonly Manifest[], as
   return prospects;
 }
 
-const isCampaignPage = (path: string | null | undefined) => CAMPAIGN_PAGES.has(path?.replace(/\/+$/, "") ?? "");
+const pageKey = (path: string | null | undefined) => path?.replace(/\/+$/, "") ?? "";
 
 function afterSend(p: Prospect, first: number, limit = Infinity): [within: boolean, note: string] {
   const confirmed = p.confirmedSend;
@@ -234,11 +265,18 @@ function firstTime(events: readonly OutreachEvent[]): number {
   return first === Infinity ? NaN : first;
 }
 
-function sendKey(p: Prospect, s: Send): string {
+/** True when a unit's events include a conversion: contact, chat start or visitor message, or a form submit. */
+export function isConverted(evs: readonly OutreachEvent[]): boolean {
+  return evs.some(e => e.k === "contact" || (e.k === "chat" && (e.e === "start" || e.e === "vmsg")) || (e.k === "form" && e.e === "submit"));
+}
+
+/** Key of a send in `ProspectAttribution.sends`. */
+export function sendKey(p: Prospect, s: Send): string {
   return `${p.pid}|${s.manifest}|${s.order}|${s.token ?? ""}`;
 }
 
 class ForwardEvidence {
+  constructor(private readonly home: HomeRegion | null) {}
   private readonly cities = new Set<string>();
   private readonly networkByDay = new Map<string, string>();
   private readonly outside = new Set<string>();
@@ -252,10 +290,12 @@ class ForwardEvidence {
       else this.networkByDay.set(day, e.n);
     }
     if (e.city) this.cities.add(e.city);
+    const home = this.home;
+    if (!home) return;
     const rg = e.rg?.toUpperCase();
     const country = e.c?.toUpperCase();
-    if ((country && country !== "US") || (rg && rg !== "NJ" && rg !== "NEW JERSEY")) {
-      this.outside.add(`used from ${[e.city, e.rg, e.c].filter(Boolean).join(", ")}, outside New Jersey`);
+    if ((country && country !== home.country.toUpperCase()) || (rg && !home.regions.some(r => r.toUpperCase() === rg))) {
+      this.outside.add(`used from ${[e.city, e.rg, e.c].filter(Boolean).join(", ")}, outside ${home.label}`);
     }
   }
 
@@ -304,9 +344,17 @@ export class Book {
   private readonly index = new Map<Prospect, number>();
   private readonly orgSignals = new Map<string, OrgSignal[]>();
   private readonly tokenLengths: number[];
+  private readonly campaignPages: ReadonlySet<string>;
+  private readonly ownDomains: ReadonlySet<string>;
+  private readonly home: HomeRegion | null;
+  private readonly homeRegions: ReadonlySet<string>;
 
   constructor(prospects: Iterable<Prospect> = [], private readonly options: BookOptions = {}) {
     this.prospects = Array.from(prospects);
+    this.campaignPages = new Set([...(options.campaignPages ?? CAMPAIGN_PAGES)].map(p => pageKey(p)));
+    this.ownDomains = new Set([...(options.ownDomains ?? OUR_DOMAINS)].map(d => d.toLowerCase()));
+    this.home = options.homeRegion === undefined ? DEFAULT_HOME_REGION : options.homeRegion;
+    this.homeRegions = new Set(this.home?.regions.map(r => r.toUpperCase()) ?? []);
     const tokenLengths = new Set<number>();
     for (const [i, p] of this.prospects.entries()) {
       if (!this.index.has(p)) this.index.set(p, i);
@@ -339,7 +387,7 @@ export class Book {
 
   domainMatch(domain: string): Prospect[] {
     let d = domain.trim().toLowerCase().replace(/\.+$/, "");
-    if (!d || OUR_DOMAINS.has(d)) return [];
+    if (!d || this.ownDomains.has(d)) return [];
     const hits = new Set<Prospect>();
     while (d) {
       for (const p of this.byDomain.get(d) ?? []) hits.add(p);
@@ -388,6 +436,10 @@ export class Book {
     return signals;
   }
 
+  private isCampaignPage(path: string | null | undefined): boolean {
+    return this.campaignPages.has(pageKey(path));
+  }
+
   match(events: readonly OutreachEvent[], { now, staffNets }: MatchOptions = {}): Match[] {
     const usable = events.filter(e => !e.bot && !isStaff(e, staffNets));
     if (!usable.length) return [];
@@ -401,10 +453,10 @@ export class Book {
     for (const e of usable) {
       const time = eventTime(e);
       if (time < first) first = time;
-      if (e.p && (e.k === "view" || e.k === "nf") && isCampaignPage(e.p)) campaignPages.add(e.p);
+      if (e.p && (e.k === "view" || e.k === "nf") && this.isCampaignPage(e.p)) campaignPages.add(e.p);
       if (e.city) cities.add(e.city);
       const rg = e.rg?.toUpperCase();
-      nj ||= rg === "NJ" || rg === "NEW JERSEY";
+      nj ||= rg !== undefined && this.homeRegions.has(rg);
       const org = visitorOrg(e);
       if (org) orgs.add(org);
       if (e.k === "view" && e.q && Number.isFinite(time)) {
@@ -457,7 +509,7 @@ export class Book {
           return gap >= 0 && gap <= K12_WINDOW;
         })) confidence += 0.05;
         confidence = Math.min(confidence, 0.7) / Math.sqrt(hits.length);
-        let reason = `visitor city ${city}${nj ? ", NJ" : ""} is ${p.org || "their town"}'s town`;
+        let reason = `visitor city ${city}${nj ? `, ${this.home!.regions[0]}` : ""} is ${p.org || "their town"}'s town`;
         if (pages) reason += `, viewed ${pages}`;
         if (hits.length > 1) reason += ` (one of ${hits.length} prospects there)`;
         add(p, confidence, reason + note);
@@ -486,7 +538,7 @@ export class Book {
   }
 
   k12Hint(events: readonly OutreachEvent[]): { county: string | null; candidates: Prospect[]; reason: string } | null {
-    if (!events.some(e => words(visitorOrg(e)).includes("njedge")) || !events.some(e => e.k === "view" && isCampaignPage(e.p))) return null;
+    if (!events.some(e => words(visitorOrg(e)).includes("njedge")) || !events.some(e => e.k === "view" && this.isCampaignPage(e.p))) return null;
     const first = firstTime(events);
     const recent = this.prospects.filter(p => p.segment === "school" && !p.bounced && p.sends.some(s => {
       const gap = s.sent ? first - s.sent.getTime() : NaN;
@@ -512,7 +564,7 @@ export class Book {
   }
 
   forwardedSuspect(_prospect: Prospect, tokenEvents: readonly OutreachEvent[]): string[] {
-    const evidence = new ForwardEvidence();
+    const evidence = new ForwardEvidence(this.home);
     for (const e of tokenEvents) evidence.add(e);
     return evidence.reasons();
   }
@@ -539,22 +591,24 @@ export class Book {
       for (const pid of tokenPids) {
         let evidence = forward.get(pid);
         if (!evidence) {
-          evidence = new ForwardEvidence();
+          evidence = new ForwardEvidence(this.home);
           forward.set(pid, evidence);
         }
         for (const e of evs) evidence.add(e);
       }
 
       const res = resolve(this.match(evs), options.threshold);
-      if (res.status === "none") continue;
-      let converted = false;
+      if (res.status === "none") {
+        options.onUnit?.({ unit, events: evs, resolution: res, sendKey: null, converted: isConverted(evs), linkOpened: false });
+        continue;
+      }
+      const converted = isConverted(evs);
       let last: string | null = null;
       for (const e of evs) {
-        converted ||= e.k === "contact" || (e.k === "chat" && (e.e === "start" || e.e === "vmsg"))
-          || (e.k === "form" && e.e === "submit");
         if (e.ts && (!last || e.ts > last)) last = e.ts;
       }
       if (res.status === "ambiguous") {
+        options.onUnit?.({ unit, events: evs, resolution: res, sendKey: null, converted, linkOpened: false });
         ambiguous.push({
           unit, last, inferred_converted: converted,
           candidates: res.candidates.map(m => ({
@@ -575,11 +629,12 @@ export class Book {
       if (last && (!a.last || last > a.last)) a.last = last;
       for (const r of res.reasons) if (!a.reasons.includes(r)) a.reasons.push(r);
       const snd = p.sendFor(res.candidates[0]?.tokens[0], firstTime(evs));
-      if (snd) {
-        const key = sendKey(p, snd);
+      const key = snd ? sendKey(p, snd) : null;
+      if (key) {
         const sa = a.sends[key] ??= newSendAttribution();
         recordVisit(sa, converted, link);
       }
+      options.onUnit?.({ unit, events: evs, resolution: res, sendKey: key, converted, linkOpened: link });
     }
     for (const [pid, a] of byProspect) {
       a.forwarded_reasons = forward.get(pid)?.reasons() ?? [];

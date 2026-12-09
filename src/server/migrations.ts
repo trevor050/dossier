@@ -395,6 +395,60 @@ export const MIGRATIONS: Migration[] = [
       ]),
     ],
   },
+  {
+    id: 6,
+    name: 'outreach-campaigns-sends',
+    sql: `
+      -- Outreach campaigns of a site. Arm, sender and segment are defaults for the campaign's sends.
+      CREATE TABLE IF NOT EXISTS campaigns (
+        id BIGSERIAL PRIMARY KEY,
+        site_id TEXT NOT NULL REFERENCES sites(id),
+        name TEXT NOT NULL,
+        arm TEXT,
+        sender TEXT,
+        segment TEXT,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        UNIQUE (site_id, name)
+      );
+
+      -- One row per email sent (or planned) to one person. The person's tracked link is a
+      -- Dossier link; its code is the outreach token. send_key keeps manifest imports idempotent.
+      CREATE TABLE IF NOT EXISTS sends (
+        id BIGSERIAL PRIMARY KEY,
+        site_id TEXT NOT NULL REFERENCES sites(id),
+        campaign_id BIGINT REFERENCES campaigns(id) ON DELETE SET NULL,
+        link_id TEXT REFERENCES links(id) ON DELETE SET NULL,
+        manifest TEXT NOT NULL DEFAULT '',
+        send_key TEXT NOT NULL,
+        send_order TEXT NOT NULL DEFAULT '',
+        email TEXT NOT NULL DEFAULT '',
+        name TEXT NOT NULL DEFAULT '',
+        title TEXT NOT NULL DEFAULT '',
+        org TEXT NOT NULL DEFAULT '',
+        county TEXT NOT NULL DEFAULT '',
+        segment TEXT,
+        towns TEXT[] NOT NULL DEFAULT '{}',
+        domains TEXT[] NOT NULL DEFAULT '{}',
+        cc TEXT[] NOT NULL DEFAULT '{}',
+        arm TEXT NOT NULL DEFAULT '',
+        sender TEXT NOT NULL DEFAULT '',
+        planned_at TIMESTAMPTZ,
+        sent_at TIMESTAMPTZ,
+        bounced BOOLEAN NOT NULL DEFAULT false,
+        replied BOOLEAN NOT NULL DEFAULT false,
+        reply_type TEXT NOT NULL DEFAULT '',
+        call_booked BOOLEAN NOT NULL DEFAULT false,
+        notes TEXT NOT NULL DEFAULT '',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        UNIQUE (site_id, manifest, send_key)
+      );
+      CREATE INDEX IF NOT EXISTS idx_sends_site_campaign ON sends(site_id, campaign_id);
+      CREATE INDEX IF NOT EXISTS idx_sends_link ON sends(link_id) WHERE link_id IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS idx_sends_site_email ON sends(site_id, lower(email));
+    `,
+  },
 ];
 
 export const LATEST_MIGRATION = MIGRATIONS[MIGRATIONS.length - 1]!.id;
