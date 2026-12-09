@@ -53,6 +53,8 @@ export type SiteSettings = {
   target_segments?: string;
   /** ISO country codes the site serves (`US,CA`). Visits from elsewhere with no interaction are not counted as likely humans. */
   home_countries?: string;
+  /** Store chat text and pre-chat form fields sent by the tracker's `chatCapture` (`?kind=chat`) in the inbox. Default off. */
+  chat_capture?: boolean;
 };
 
 export const WHO_SEGMENT_KEYS = ['k12', 'gov', 'higher-ed', 'business', 'isp', 'mobile', 'hosting', 'unknown'] as const;
@@ -193,6 +195,7 @@ const SETTING_PARSERS: { [K in keyof SiteSettings]-?: (v: unknown) => SiteSettin
     const keys = v.split(',').map((x) => x.trim()).filter(Boolean);
     return keys.length && keys.every((k) => (WHO_SEGMENT_KEYS as readonly string[]).includes(k)) ? keys.join(',') : undefined;
   },
+  chat_capture: (v) => (typeof v === 'boolean' ? v : v === 'true' ? true : v === 'false' ? false : undefined),
 };
 
 function numberIn(v: unknown, min: number, max: number): number | undefined {

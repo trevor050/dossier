@@ -59,7 +59,8 @@ For anonymous visitors the collector computes `SHA-256(salt, site, IP, user agen
 | Reverse DNS hostname | Your DNS resolver (full IP storage only) | Network name, bot detection |
 | Notification log | The collector, when notifications are on | Making sure each link visit is announced once |
 | Web vitals, script errors, 404s, form and chat events (as enabled) | The tracker | Site quality and funnels |
-| Chat text and pre-chat form fields (only with `chatCapture: true`) | Your chat widget, through `dossier.chat()` | The inbox: keeping every conversation with you |
+| Chat text and pre-chat form fields (only with `chatCapture: true` and the site's `chat_capture` setting) | Your chat widget, through `dossier.chat()` | The inbox: keeping every conversation with you |
+| Inbox messages (only if a site's backend posts them) | Your backend, with the site's server key | Keeping every form submission, with whether its email went out |
 | Site id | Which of your sites the visit belongs to, from the page's origin | Keeping each site's data separate |
 | Daily network hash | The collector: `SHA-256(network salt of the day, network)`, where the network is the full IPv4 address or the IPv6 /64 | Recognizing team traffic and attaching server events to visits, for one UTC day ([below](#multi-site-and-team-exclusion)) |
 | Server events (only if a site's backend sends them) | Your backend, with the site's server key | Events a browser cannot report (a delivered form, a payment) |
@@ -95,8 +96,19 @@ This depends on where you and your visitors are, so take it as orientation, not 
 - **Replay masking**: every input value is masked; `data-dossier-mask` masks text, `data-dossier-block` excludes an element entirely. Replay is off unless you set a sample rate, and never runs for anonymous visitors.
 - **Fingerprinting**: off unless you set `fingerprint: true`, and never for anonymous visitors.
 - **Retention**: configurable in Settings (defaults: 365 days for human visits, 30 for bots, 30 for replays), for every site of the instance at once. Expired rows are deleted during normal traffic, from Settings → "Run cleanup now", or with `npx dossier prune`. Cached IP lookups expire after 30 days, daily salts after one day.
-- **Deletion**: "Delete all data" on a person removes their visitor records, sessions, events, replays, IP history, identity links, notification log and cached lookups for IPs nobody else used.
+- **Deletion**: "Delete all data" on a person removes their visitor records, sessions, events, replays, IP history, identity links, inbox messages joined to them, notification log and cached lookups for IPs nobody else used. `dossier inbox rm --email` deletes everything an email address sent.
 - **Bots** are kept for 30 days by default so you can review the filter, and are never added to the identity graph or announced in notifications.
+
+## Inbox
+
+The [inbox](inbox.md) stores what people send you: form submissions your backend posts and, on sites that turn on `chat_capture`, chat lines from the tracker. Per message it keeps:
+
+- what the sender wrote: subject, name, email, organization, phone, the message, other form fields, and for chats who wrote each line;
+- the topic, the page it was sent from and the site's host, and whether your notification email went out (and through which provider);
+- the session and visitor it was joined to (if any), the day's network hash, the network organization name (from the local table or the joined visit), and city, region and country (sent by your backend, from the platform's location headers, or copied from the joined visit);
+- whether it was a team test, and when it arrived.
+
+An IP address sent with a message is used in memory to compute the network hash and look up the network organization, and is never stored. Messages are kept until you delete them: they are not covered by the retention windows, because they are correspondence, not analytics. Delete one message or conversation from the dashboard or `dossier inbox rm`, everything from an email address with `dossier inbox rm --email`, and "Delete all data" on a person also deletes the messages joined to them. Mention the contact form and chat in your privacy notice as you would without Dossier.
 
 ## Multi-site and team exclusion
 
