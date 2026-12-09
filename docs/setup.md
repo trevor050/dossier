@@ -409,3 +409,19 @@ For headings, the key is the heading's `id` if it has one, otherwise a slug of i
 **Notifications do not arrive.** Run `npx dossier notify-test` with the same environment: it prints the detected format and the error. If the test works but real visits do not notify, the visit was probably scored as a bot (check the Bots page), the link had already been opened within `DOSSIER_NOTIFY_RETURN_HOURS`, or the tag did not match a link you created. Failed sends are recorded in the `link_notices` table with the error.
 
 **No locations.** Off Vercel there are no geo headers; enable an enrichment provider or live without the map. With `DOSSIER_IP_STORAGE=none` or cookieless visits only Vercel's geo headers are used.
+
+## Local network organization table
+
+The optional ASN table maps IP addresses to the network's ASN and organization using a local copy of [iptoasn's ip2asn-combined data](https://iptoasn.com/) (public domain under PDDL 1.0). Build it with:
+
+```sh
+npx dossier enrich build-asn --strict
+# Alternatively, build from a downloaded TSV or TSV.gz:
+npx dossier enrich build-asn --input ./ip2asn-combined.tsv.gz --out ./data/dossier-asn.bin --strict
+```
+
+The default path is `data/dossier-asn.bin` under the process working directory; set `DOSSIER_ASN_DATA` to use another path. Rebuild periodically to update the data and restart the process to load the new table. The file is loaded once on first lookup. Without `--strict`, a build failure warns and exits successfully; with it, the command fails. Missing or unreadable tables disable lookups. IPv6 ranges are approximated at /64 precision, so finer divisions can be attributed to the wrong network. Network classifications are keyword heuristics, not proof of an organization's identity.
+
+For Docker, run `npx dossier enrich build-asn --strict` in a build stage and copy the resulting `data/dossier-asn.bin` into the runtime image at the path used by `DOSSIER_ASN_DATA`. This downloads a public dataset during the image build, not during visitor lookups.
+
+The lookup module is available for integration; this version does not yet connect it to the collector or store its results.

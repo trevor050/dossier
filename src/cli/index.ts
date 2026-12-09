@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { randomBytes } from 'node:crypto';
+import { buildAsn } from './asn.js';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { dirname, join, resolve } from 'node:path';
@@ -20,6 +21,7 @@ const HELP = `dossier ${VERSION}
 Usage: npx dossier <command> [options]
 
 Commands
+  enrich build-asn   Build the optional local network organization table
   init               Add api/collect.ts and api/admin.ts to this project (Vercel)
   migrate            Create or upgrade the Postgres tables (needs DATABASE_URL)
   demo               Run the dashboard on fake data, no database needed
@@ -107,6 +109,10 @@ async function main() {
   const port = Number(arg('port') ?? process.env.PORT ?? 8787);
 
   switch (cmd) {
+    case 'enrich':
+      if (process.argv[3] !== 'build-asn') throw new Error('Usage: dossier enrich build-asn [--out path] [--input tsv] [--strict]');
+      await buildAsn(process.argv.slice(4));
+      return;
     case 'init': {
       const dir = resolve(arg('dir') ?? '.');
       for (const [file, body] of Object.entries(SHIMS)) {
