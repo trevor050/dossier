@@ -7,6 +7,7 @@ import { clearSaltCache } from '../src/server/cookieless.js';
 import { createPgliteDb, type Db } from '../src/server/db.js';
 import { onInboxMessage, parseMessage, parseMessages, storeMessage, toInboxMessage, type InboxEvent } from '../src/server/messages.js';
 import { migrate } from '../src/server/migrations.js';
+import { storedEventType } from '../src/server/validate.js';
 import { clearTeamMemo } from '../src/server/network.js';
 import { deleteVisitors, getSettings, pruneExpired } from '../src/server/retention.js';
 import { createSite, getSite, invalidateSites, issueServerKey, updateSite } from '../src/server/sites.js';
@@ -415,6 +416,50 @@ describe('chat capture (?kind=chat)', () => {
     const other = freshIp();
     await visit('chatty-2', ['/'], other);
     expect((await chat({ vid: 'v-chatty-2', sid: 'chatty-2', text: 'hi' }, other)).status).toBe(204);
+  });
+
+  it('stores the tracker\'s chat widget events as the chat_* types the chat funnel reads', async () => {
+    const ip = freshIp();
+    const ev = (event: string, extra: Record<string, unknown> = {}, i = 0) => ({ type: 'chat', ts: ago(60 - i), seq: 10 + i, data: { event, ...extra } });
+    await browser(
+      'https://shop.example',
+      {
+        vid: 'v-funnel-1',
+        sid: 'funnel-1',
+        page: '/',
+        events: [
+          { type: 'visit', ts: ago(90), seq: 0, data: { path: '/' } },
+          ev('click', { engaged_ms: 1200 }, 1),
+          ev('ready', { ms: 800 }, 2),
+          ev('open', {}, 3),
+          ev('start', {}, 4),
+          ev('message', { from: 'visitor' }, 5),
+          ev('message', { from: 'bot' }, 6),
+          ev('message', { from: 'operator' }, 7),
+          ev('fail', { reason: 'timeout' }, 8),
+          ev('form', {}, 9),
+          ev('nonsense', {}, 10),
+        ],
+      },
+      ip,
+    );
+    const { rows } = await db.query<{ type: string; data: Record<string, unknown> }>(`SELECT type, data FROM events WHERE sid = 'funnel-1' ORDER BY seq`);
+    expect(rows.map((r) => r.type)).toEqual([
+      'visit',
+      'chat_click',
+      'chat_ready',
+      'chat_open',
+      'chat_start',
+      'chat_message',
+      'chat_reply',
+      'chat_reply',
+      'chat_fail',
+      'chat_form',
+      'chat',
+    ]);
+    expect(rows[2]!.data).toEqual({ event: 'ready', ms: 800 });
+    expect(storedEventType('click_target', { event: 'click' })).toBe('click_target');
+    expect(storedEventType('chat', null)).toBe('chat');
   });
 
   it('turns on and off with the site setting', async () => {

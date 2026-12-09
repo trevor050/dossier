@@ -641,7 +641,7 @@ dossier.chat({ event: 'message', from: 'operator', text }); // or from: 'bot'
 dossier.chat({ event: 'form', fields });              // a pre-chat form
 ```
 
-Every call is counted as a `chat` event (with `event`, `from`, and timing for `click`, `ready` and `fail`), which feeds the chat funnel. Message text and form fields are sent only when you set `chatCapture: true`: then each call that has them is also posted to `<collector>?kind=chat` for the inbox. Capturing chat text is personal data; say so in your privacy notice. The collector stores the text in the [inbox](inbox.md) only on sites with `chat_capture` turned on (`dossier site set <site> chat_capture=true`), at most 30 lines a minute per network; otherwise it discards the text.
+Every call is counted as an event, stored as `chat_<event>` (`chat_click`, `chat_ready`, `chat_fail`, `chat_open`, `chat_close`, `chat_start`, `chat_form`), with a message stored as `chat_message` from the visitor or `chat_reply` from an operator or bot. Each carries `event`, `from`, and timing for `click`, `ready` and `fail`, and together they feed the chat funnel. Message text and form fields are sent only when you set `chatCapture: true`: then each call that has them is also posted to `<collector>?kind=chat` for the inbox. Capturing chat text is personal data; say so in your privacy notice. The collector stores the text in the [inbox](inbox.md) only on sites with `chat_capture` turned on (`dossier site set <site> chat_capture=true`), at most 30 lines a minute per network; otherwise it discards the text.
 
 A Tidio example, loading the widget only after a click:
 
