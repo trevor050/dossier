@@ -164,7 +164,14 @@ function strArray(v: unknown, max = 100): string[] {
 }
 
 function publicSite(s: Site) {
-  return { id: s.id, name: s.name, hosts: s.hosts, team: s.settings.team === true };
+  return {
+    id: s.id,
+    name: s.name,
+    hosts: s.hosts,
+    team: s.settings.team === true,
+    brand: { logo: s.settings.brand_logo ?? null, accent: s.settings.brand_accent ?? null, accent2: s.settings.brand_accent_2 ?? null },
+    timezone: s.settings.timezone ?? null,
+  };
 }
 
 export function createAdminHandler(options: AdminOptions = {}): Handler {
