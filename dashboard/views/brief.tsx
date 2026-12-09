@@ -67,7 +67,7 @@ function BriefView({ ctx }: { ctx: ViewContext }) {
             <Delta cur={k.people} prev={p?.people} />
           </span>
           <span>
-            <Term label="Engaged" help="Median time the site was the visible tab while the visitor was active, over visits that reported timing." /> <b>{dur(k.median_engaged)}</b>{' '}
+            <Term label="Engaged" help="Median time the site was the visible tab while the visitor was active, over visits that reported timing. Comparison: prior-period visits count with the time they eventually reported, even past the cutoff; their pages and events stop at it." /> <b>{dur(k.median_engaged)}</b>{' '}
             <Delta cur={k.median_engaged} prev={p?.median_engaged} kind="time" />
           </span>
           <span>

@@ -117,10 +117,13 @@ export type VisitQuery = {
   tz?: string;
   /** ISO country codes for the "outside home countries" tier (empty = no such tier). */
   homeCountries?: string[];
+  /** Session cap (tests); default MAX_SESSIONS. */
+  maxSessions?: number;
 };
 
 export const CONTACT_CONVERSIONS = { tel: 'Phone clicks', mailto: 'Email clicks' } as const;
 
+/** Sessions per request. Beyond it the response says `truncated` and the dashboard shows it. */
 const MAX_SESSIONS = 100_000;
 
 const num = (v: unknown): number | null => {
@@ -202,37 +205,49 @@ export async function loadVisits(db: Db, q: VisitQuery): Promise<{ visits: Visit
        LEFT JOIN visitors v ON v.vid = s.vid
       WHERE ${where}
       ORDER BY s.started_at
-      LIMIT ${MAX_SESSIONS + 1}`,
+      LIMIT ${(q.maxSessions ?? MAX_SESSIONS) + 1}`,
     params,
   );
-  const truncated = sessions.length > MAX_SESSIONS;
-  if (truncated) sessions.length = MAX_SESSIONS;
+  const cap = q.maxSessions ?? MAX_SESSIONS;
+  const truncated = sessions.length > cap;
+  if (truncated) sessions.length = cap;
   if (!sessions.length) return { visits: [], truncated };
 
-  const { rows: loads } = await db.query<Record<string, unknown>>(
-    `SELECT sp.sid, sp.pvid, sp.started_at, sp.page,
-            sp.summary->'active_seconds' AS active, sp.summary->'max_scroll_pct' AS scroll, sp.summary->'sections' AS sections,
-            sp.summary->'interactions' AS interactions
-       FROM session_pages sp JOIN sessions s ON s.sid = sp.sid
-      WHERE ${where}
-      ORDER BY sp.sid, sp.started_at`,
-    params,
-  );
-
+  // Child facts are read for the selected sessions only, in batches, and bounded by the
+  // window's end: a comparison period ending at noon must not see clicks made at 12:02.
+  // Page-load summaries are cumulative, so a load that started before the end keeps the
+  // timing it eventually reported (documented for the prior-period comparison).
+  const sids = sessions.map((r) => String(r.sid));
   const goalNames = q.goals.map((g) => g.name);
   const extra = [...new Set([...(q.eventTypes ?? []), ...(q.clicks ? ['click_target', 'click_link'] : [])])];
-  const typeParam = params.length + 1;
-  const { rows: events } = await db.query<Record<string, unknown>>(
-    `SELECT e.sid, e.ts, e.type, e.data, e.page, e.source
-       FROM events e JOIN sessions s ON s.sid = e.sid
-      WHERE ${where}
-        AND (e.type = ANY($${typeParam}::text[])
-             OR (e.type IN ('click_link', 'click_target') AND e.data->>'host' IN ('tel', 'mailto'))
-             OR e.type IN ('form_start', 'form_submit'))
-      ORDER BY e.ts
-      LIMIT 500000`,
-    [...params, ['pageview', ...goalNames, ...extra]],
-  );
+  const types = ['pageview', ...goalNames, ...extra];
+  const loads: Record<string, unknown>[] = [];
+  const events: Record<string, unknown>[] = [];
+  const BATCH = 2000;
+  for (let i = 0; i < sids.length; i += BATCH) {
+    const batch = sids.slice(i, i + BATCH);
+    const l = await db.query<Record<string, unknown>>(
+      `SELECT sp.sid, sp.pvid, sp.started_at, sp.page,
+              sp.summary->'active_seconds' AS active, sp.summary->'max_scroll_pct' AS scroll, sp.summary->'sections' AS sections,
+              sp.summary->'interactions' AS interactions
+         FROM session_pages sp
+        WHERE sp.sid = ANY($1::text[]) AND sp.started_at <= $2::timestamptz
+        ORDER BY sp.sid, sp.started_at`,
+      [batch, q.to.toISOString()],
+    );
+    loads.push(...l.rows);
+    // Clicks and form starts are always read: they are evidence of a person for the quality tier.
+    const e = await db.query<Record<string, unknown>>(
+      `SELECT e.sid, e.ts, e.type, e.data, e.page, e.source
+         FROM events e
+        WHERE e.sid = ANY($1::text[]) AND e.ts <= $2::timestamptz
+          AND ($3::boolean OR e.staff = false)
+          AND (e.type = ANY($4::text[]) OR e.type IN ('click_link', 'click_target', 'form_start', 'form_submit'))
+        ORDER BY e.ts`,
+      [batch, q.to.toISOString(), q.includeStaff, types],
+    );
+    events.push(...e.rows);
+  }
 
   const loadsBySid = new Map<string, Record<string, unknown>[]>();
   for (const r of loads) {
@@ -325,7 +340,7 @@ export async function loadVisits(db: Db, q: VisitQuery): Promise<{ visits: Visit
       if (type === 'click_link' || type === 'click_target') {
         const host = str(data?.host);
         if ((host === 'tel' || host === 'mailto') && !conversions.has(host)) conversions.set(host, { ts, page: pageOf(e) });
-        if (q.clicks) clicks.push({ ts, page: pageOf(e), ...clickOf(data, isOwn) });
+        if (q.clicks || extraSet.has(type)) clicks.push({ ts, page: pageOf(e), ...clickOf(data, isOwn) });
         continue;
       }
       if (extraSet.has(type)) visitEvents.push({ ts, type, page: pageOf(e), view: viewOf(e), data, server: e.source === 'server' });
@@ -372,13 +387,17 @@ export async function loadVisits(db: Db, q: VisitQuery): Promise<{ visits: Visit
     v.how = howSegment(v.attribution.channel);
     [v.tier, v.tierReason] = tierOf(v, home);
   }
-  await markReturning(db, q.siteId, visits, q.tz ?? 'UTC');
+  await markReturning(db, q.siteId, visits, q.tz ?? 'UTC', q.includeStaff);
   return { visits, truncated };
 }
 
 const NAMED_ORG: ReadonlySet<WhoSegment> = new Set(['k12', 'gov', 'higher-ed', 'business']);
 
-async function markReturning(db: Db, siteId: string, visits: Visit[], tz: string): Promise<void> {
+/**
+ * Returning = seen on an earlier day in eligible human history: bots never establish a
+ * prior visit, and team traffic only does when team traffic is included.
+ */
+async function markReturning(db: Db, siteId: string, visits: Visit[], tz: string, includeStaff: boolean): Promise<void> {
   if (!visits.length) return;
   const vids = [...new Set(visits.map((v) => v.vid))];
   const orgs = [...new Set(visits.filter((v) => v.org && NAMED_ORG.has(v.who)).map((v) => v.org!))];
@@ -386,15 +405,19 @@ async function markReturning(db: Db, siteId: string, visits: Visit[], tz: string
   const firstOrg = new Map<string, number>();
   for (let i = 0; i < vids.length; i += 5000) {
     const { rows } = await db.query<{ vid: string; first: Date | string }>(
-      `SELECT vid, MIN(started_at) AS first FROM sessions WHERE site_id = $1 AND vid = ANY($2::text[]) GROUP BY vid`,
-      [siteId, vids.slice(i, i + 5000)],
+      `SELECT vid, MIN(started_at) AS first FROM sessions
+        WHERE site_id = $1 AND vid = ANY($2::text[]) AND NOT COALESCE(is_bot, false) AND ($3::boolean OR staff = false)
+        GROUP BY vid`,
+      [siteId, vids.slice(i, i + 5000), includeStaff],
     );
     for (const r of rows) firstVid.set(r.vid, ms(r.first));
   }
   if (orgs.length) {
     const { rows } = await db.query<{ net_org: string; first: Date | string }>(
-      `SELECT net_org, MIN(started_at) AS first FROM sessions WHERE site_id = $1 AND net_org = ANY($2::text[]) GROUP BY net_org`,
-      [siteId, orgs],
+      `SELECT net_org, MIN(started_at) AS first FROM sessions
+        WHERE site_id = $1 AND net_org = ANY($2::text[]) AND NOT COALESCE(is_bot, false) AND ($3::boolean OR staff = false)
+        GROUP BY net_org`,
+      [siteId, orgs, includeStaff],
     );
     for (const r of rows) firstOrg.set(r.net_org, ms(r.first));
   }

@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createAdminHandler } from '../src/server/admin/handler.js';
 import * as analytics from '../src/server/analytics/report.js';
+import * as explore from '../src/server/analytics/explore.js';
 import { attribute, normPath, ownHostMatcher } from '../src/server/analytics/channel.js';
 import { dayKey, dayStart, resolveWindow } from '../src/server/analytics/range.js';
 import { quantile } from '../src/server/analytics/stats.js';
@@ -440,5 +441,92 @@ describe('migration 6', () => {
     } finally {
       await fresh.close();
     }
+  });
+});
+
+describe('review fixes: loader facts', () => {
+  const site = async (id: string, settings: Record<string, unknown> = {}) => {
+    await createSite(db, { id, hosts: [`${id}.example`], settings: { goals: 'contact_sent:Contact', ...settings } });
+    return (await getSite(db, id))!;
+  };
+  const o = (s: Site, extra: Partial<analytics.ReportOpts> = {}): analytics.ReportOpts => ({ ...opts(), siteId: s.id, site: s, config: siteConfig(getConfig(), s), quality: 'humans', ...extra });
+
+  it('a staff-marked server goal on a customer session is not a conversion (P1 #3)', async () => {
+    const s = await site('staffgoal');
+    await writeVisit(db, 'staffgoal', { sid: 'staffgoal-1', vid: 'staffgoal-v', start: ago(20), pages: [{ path: '/', at: 0, active: 30 }] });
+    await db.query(`INSERT INTO events (sid, vid, ts, type, data, site_id, staff, source) VALUES ('staffgoal-1', 'staffgoal-v', $1, 'contact_sent', '{}'::jsonb, 'staffgoal', true, 'server')`, [ago(19).toISOString()]);
+    expect((await analytics.overview(db, o(s))).kpis).toMatchObject({ visits: 1, conversions: 0, conversion_rate: 0 });
+    expect((await analytics.overview(db, o(s, { includeStaff: true }))).kpis.conversions).toBe(1);
+  });
+
+  it('page and event facts stop at the window end (P2 #5)', async () => {
+    const s = await site('cutoff');
+    await writeVisit(db, 'cutoff', {
+      sid: 'cutoff-1',
+      vid: 'cutoff-v',
+      start: ago(60),
+      spaViews: true,
+      pages: [
+        { path: '/', at: 0, active: 30 },
+        { path: '/later', at: 120, active: 10, spa: true },
+      ],
+      events: [{ at: 180, type: 'contact_sent', data: {} }],
+    });
+    const before = await analytics.overview(db, o(s, { now: new Date(ago(60).getTime() + 90_000) }));
+    expect(before.kpis).toMatchObject({ visits: 1, pageviews: 1, conversions: 0 });
+    const after = await analytics.overview(db, o(s));
+    expect(after.kpis).toMatchObject({ pageviews: 2, conversions: 1 });
+  });
+
+  it('the quality tier does not depend on which view asked for clicks (P2 #6)', async () => {
+    const s = await site('tier', { home_countries: 'US' });
+    await writeVisit(db, 'tier', {
+      sid: 'tier-de-1',
+      vid: 'tier-v',
+      start: ago(20),
+      geo: { country: 'DE' },
+      pages: [{ path: '/', at: 0 }],
+      events: [{ at: 3, type: 'click_target', data: { label: 'Read more' } }],
+    });
+    const views = await Promise.all([
+      analytics.overview(db, o(s)).then((r) => r.kpis.visits),
+      explore.brief(db, o(s)).then((r) => r.kpis.visits),
+      explore.segments(db, o(s)).then((r) => r.total),
+      explore.visits(db, o(s)).then((r) => r.total),
+      analytics.behavior(db, o(s)).then((r) => r.clicks.length),
+    ]);
+    expect(views).toEqual([1, 1, 1, 1, 1]);
+  });
+
+  it('caps sessions visibly, and reads child facts for the kept sessions only (P2 #7)', async () => {
+    const s = await site('cap');
+    for (let i = 0; i < 3; i++) {
+      await writeVisit(db, 'cap', { sid: `cap-visit-${i}`, vid: `cap-v-${i}`, start: ago(50 - i), pages: [{ path: `/p${i}`, at: 0, active: 20 }], events: [{ at: 5, type: 'contact_sent' }] });
+    }
+    const { loadVisits } = await import('../src/server/analytics/visits.js');
+    const r = await loadVisits(db, { siteId: 'cap', from: ago(120), to: now, includeBots: false, includeStaff: false, host: null, goals: [{ name: 'contact_sent', label: 'Contact' }], ownHosts: [], maxSessions: 2 });
+    expect(r.truncated).toBe(true);
+    expect(r.visits.map((v) => [v.views.map((x) => x.path), v.conversions.size])).toEqual([
+      [['/p0'], 1],
+      [['/p1'], 1],
+    ]);
+    const full = await analytics.overview(db, o(s));
+    expect(full.window.truncated).toBe(false);
+    expect(full.kpis.conversions).toBe(3);
+  });
+
+  it('bot or team history does not make an organization or visitor "returning" (P2 #9)', async () => {
+    await site('history');
+    const org = 'Example School District';
+    await writeVisit(db, 'history', { sid: 'history-bot', vid: 'history-v1', start: ago(2 * 1440), org, isBot: true, pages: [{ path: '/', at: 0 }] });
+    await writeVisit(db, 'history', { sid: 'history-team', vid: 'history-v2', start: ago(2 * 1440 + 5), org, staff: true, pages: [{ path: '/', at: 0, active: 10 }] });
+    await writeVisit(db, 'history', { sid: 'history-now', vid: 'history-v3', start: ago(10), org, pages: [{ path: '/', at: 0, active: 10 }] });
+    await writeVisit(db, 'history', { sid: 'history-bot-vid', vid: 'history-v1', start: ago(9), org: 'Other Org', pages: [{ path: '/', at: 0, active: 10 }] });
+    const { loadVisits } = await import('../src/server/analytics/visits.js');
+    const q = { siteId: 'history', from: ago(60), to: now, includeBots: false, host: null, goals: [], ownHosts: [] };
+    const humans = await loadVisits(db, { ...q, includeStaff: false });
+    expect(Object.fromEntries(humans.visits.map((v) => [v.sid, v.returning]))).toEqual({ 'history-now': false, 'history-bot-vid': false });
+    const withTeam = await loadVisits(db, { ...q, includeStaff: true });
+    expect(withTeam.visits.find((v) => v.sid === 'history-now')!.returning).toBe(true);
   });
 });
