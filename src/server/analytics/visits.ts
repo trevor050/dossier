@@ -129,6 +129,10 @@ export type VisitQuery = {
 
 export const CONTACT_CONVERSIONS = { tel: 'Phone clicks', mailto: 'Email clicks' } as const;
 
+/** Events that count as interaction evidence: clicks and any form event. */
+export const INTERACTION_EVENT_SQL = `(e.type IN ('click_link', 'click_target') OR e.type LIKE 'form\\_%')`;
+export const isInteractionEvent = (type: string) => type === 'click_link' || type === 'click_target' || type.startsWith('form_');
+
 /** Sessions per request. Beyond it the response says `truncated` and the dashboard shows it. */
 const MAX_SESSIONS = 100_000;
 /** Event rows kept for detail (stories, actions, clicks). Counts and conversions are exact beyond it. */
@@ -278,23 +282,30 @@ export async function loadVisits(db: Db, q: VisitQuery): Promise<{ visits: Visit
     // Conversions need only the first event of each goal type (and of phone/email clicks)
     // per visit, and interactions only a count: both are aggregated in SQL, so a range with
     // millions of goal or click events transfers one row per visit and type.
+    // One event can be two conversions (a configured `click_link` goal that is also a phone
+    // click), so each branch emits its own key before the first row per visit and key is taken.
     const firsts = await db.query<Row>(
       `SELECT DISTINCT ON (f.sid, f.k) f.sid, f.k, f.ts, f.type, f.data, f.page, f.source
-         FROM (SELECT e.sid, e.ts, e.type, e.data, e.page, e.source, e.id,
-                      CASE WHEN e.type = ANY($4::text[]) THEN e.type ELSE e.data->>'host' END AS k
+         FROM (SELECT e.sid, e.ts, e.type, e.data, e.page, e.source, e.id, e.type AS k
                  FROM events e
                 WHERE e.sid = ANY($1::text[]) AND e.ts <= $2::timestamptz AND ($3::boolean OR e.staff = false)
-                  AND (e.type = ANY($4::text[])
-                       OR (e.type IN ('click_link', 'click_target') AND e.data->>'host' IN ('tel', 'mailto')))) f
+                  AND e.type = ANY($4::text[])
+               UNION ALL
+               SELECT e.sid, e.ts, e.type, e.data, e.page, e.source, e.id, e.data->>'host' AS k
+                 FROM events e
+                WHERE e.sid = ANY($1::text[]) AND e.ts <= $2::timestamptz AND ($3::boolean OR e.staff = false)
+                  AND e.type IN ('click_link', 'click_target') AND e.data->>'host' IN ('tel', 'mailto')) f
         ORDER BY f.sid, f.k, f.ts, f.id`,
       [batch, q.to.toISOString(), q.includeStaff, goalNames],
     );
     for (const r of firsts.rows) accs.get(String(r.sid))?.firsts.set(String(r.k), r);
-    // Clicks and form starts are always counted: they are evidence of a person for the quality tier.
+    // Interaction evidence for the quality tier: every click and every form event, whatever the
+    // view asked for (so a visit gets the same tier on every tab). INTERACTION_EVENT_SQL and
+    // isInteractionEvent are the same rule.
     const counts = await db.query<{ sid: string; n: number }>(
       `SELECT e.sid, COUNT(*)::int AS n FROM events e
         WHERE e.sid = ANY($1::text[]) AND e.ts <= $2::timestamptz AND ($3::boolean OR e.staff = false)
-          AND e.type IN ('click_link', 'click_target', 'form_start', 'form_submit')
+          AND ${INTERACTION_EVENT_SQL}
         GROUP BY e.sid`,
       [batch, q.to.toISOString(), q.includeStaff],
     );
