@@ -281,3 +281,60 @@ describe('admin API', () => {
     expect(overview.outreach_links).toBe(12);
   });
 });
+
+describe('recognition and CRM sync', () => {
+  test('a remembered browser that opened a link counts for that prospect later; a cookieless one does not', async () => {
+    await importFixtures();
+    const insert = async (sid: string, vid: string, hoursAfter: number, link: string | null, cookieless: boolean) => {
+      const t = new Date(at(9, 15).getTime() + hoursAfter * 3_600_000);
+      await db.query(`INSERT INTO visitors (vid, site_id) VALUES ($1, 'acme') ON CONFLICT DO NOTHING`, [vid]);
+      await db.query(
+        `INSERT INTO sessions (sid, vid, started_at, site_id, net_hash, link_id, cookieless, page, active_seconds) VALUES ($1, $2, $3, 'acme', $4, $5, $6, '/', 30)`,
+        [sid, vid, t, `nh_${sid}`, link, cookieless],
+      );
+      await db.query(`INSERT INTO events (sid, vid, ts, type, data, site_id, page) VALUES ($1, $2, $3, 'visit', '{"path":"/pricing"}', 'acme', '/pricing')`, [sid, vid, t]);
+    };
+    // Harlow's send is confirmed (sent_at in the manifest).
+    const harlow = (await listSends(db, 'acme')).find((s) => s.org === 'Harlow Twp')!;
+    await insert('sess-link-1', 'vid-remembered', 0, harlow.link_id, false);
+    await insert('sess-later-1', 'vid-remembered', 30, null, false);
+    await insert('sess-link-2', 'vid-cookieless', 0, harlow.link_id, true);
+    await insert('sess-later-2', 'vid-cookieless', 30, null, true);
+    const model = await buildOutreachModel({ db, site: await site(), now: NOW });
+    const later = model.records.find((r) => r.sid === 'sess-later-1')!;
+    expect(later).toMatchObject({ status: 'matched', pid: harlow.link_id, confidence: 0.95, linkOpened: false });
+    expect(later.reasons[0]).toMatch(/same browser that opened their link/);
+    expect(later.sendKey).toBeTruthy();
+    expect(model.records.find((r) => r.sid === 'sess-later-2')?.status ?? null).toBeNull();
+    expect(prospects(model, ALL).prospects.find((p) => p.pid === harlow.link_id)?.visits).toBe(3);
+  });
+
+  test('CRM records upsert by email + campaign + arm; stages fill outcome columns and stay sticky', async () => {
+    const { syncFromCrm } = await import('../../src/server/outreach/crm.js');
+    const records = (stage: string, sent: Date | null) => [
+      { externalId: 'entry-1', email: 'Pat@Example.org', name: 'Pat Doe', org: 'Brindle Schools', campaign: 'wave_1', arm: 'A', sender: 'me@sender.example', stage, sent, planned: at(8, 14) },
+      { externalId: 'entry-2', email: 'kim@example.org', name: 'Kim Roe', org: 'Ostry Township', campaign: 'wave_1', arm: 'B', stage: 'Sent', sent: null },
+    ];
+    const crm = (stage: string, sent: Date | null) => ({ source: 'attio:wave_1', pull: async () => records(stage, sent) });
+    const first = await syncFromCrm(db, 'acme', crm('Door 2', at(8, 15)));
+    expect(first).toMatchObject({ created: 2, warnings: [{ row: 2, reason: expect.stringMatching(/no sent time/) }] });
+    const second = await syncFromCrm(db, 'acme', crm('Call booked', at(8, 15)));
+    expect(second).toMatchObject({ created: 0, updated: 1, unchanged: 1 });
+    const pat = (await listSends(db, 'acme')).find((s) => s.email === 'pat@example.org')!;
+    expect(pat).toMatchObject({ stage: 'Call booked', replied: true, door2: true, call_booked: true, door1: false, external_id: 'entry-1', sent_at: at(8, 15).toISOString() });
+
+    const model = await buildOutreachModel({ db, site: await site(), now: NOW });
+    const door2 = campaigns(model, ALL).rollups.arm.find((r) => r.key === 'A')!;
+    expect(door2).toMatchObject({ sent: 1, replied: 1, door2: 1, calls_booked: 1 });
+    expect(campaigns(model, ALL).rollups.arm.find((r) => r.key === 'B')).toMatchObject({ sent: 0, planned_unconfirmed: 1 });
+    const { sendAnalytics } = await import('../../src/server/outreach/views.js');
+    const rows = sendAnalytics(model);
+    expect(rows.find((r) => r.external_id === 'entry-1')).toMatchObject({ source: 'attio:wave_1', visits: 0, lead_score: 0, hot: false, match_confidence: null });
+  });
+
+  test('excluded sends are never in a denominator', async () => {
+    await importSends(db, 'acme', { filename: 'x.csv', csv: 'email,campaign,sent_at,stage\na@b.example,c1,2026-12-01T10:00:00Z,Excluded\nb@b.example,c1,2026-12-01T10:00:00Z,Sent' });
+    const model = await buildOutreachModel({ db, site: await site(), now: NOW });
+    expect(campaigns(model, ALL).totals.sent).toBe(1);
+  });
+});

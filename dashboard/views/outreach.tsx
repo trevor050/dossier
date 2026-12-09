@@ -454,6 +454,7 @@ function AccountsView({ ctx }: { ctx: ViewContext }) {
       ),
     },
     { key: 'visits', label: 'Visits', num: true },
+    { key: 'days', label: 'Days', num: true, hideSm: true, title: 'Distinct days with a visit: an organization that keeps coming back' },
     { key: 'views', label: 'Pages', num: true, hideSm: true },
     { key: 'engaged', label: 'Engaged', num: true, hideSm: true, render: (r) => duration(r.engaged) },
     { key: 'intent', label: 'Deepest intent', hideSm: true, render: (r) => levels[r.intent] ?? '' },
@@ -607,7 +608,7 @@ function ProspectsBadge({ ctx }: { ctx: ViewContext }) {
 const hasOutreach = (ctx: ViewContext) => ctx.site.outreach === true;
 
 registerView({ id: 'prospects', label: 'Prospects', order: 30, component: ProspectsView, badge: ProspectsBadge, when: hasOutreach });
-registerView({ id: 'campaigns', label: 'Campaigns', order: 32, component: CampaignsView, when: hasOutreach });
-registerView({ id: 'accounts', label: 'Accounts', order: 34, component: AccountsView });
+registerView({ id: 'campaigns', label: 'Campaigns', order: 35, component: CampaignsView, when: hasOutreach });
+registerView({ id: 'accounts', label: 'Accounts', order: 40, component: AccountsView });
 registerStrip({ id: 'hot', order: 10, component: HotStrip });
 

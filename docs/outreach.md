@@ -1,0 +1,152 @@
+# Outreach attribution
+
+When you email people and they visit your site, Dossier can tell you who from the campaign visited, how sure it is, and what the visit showed. It keeps two kinds of numbers strictly apart:
+
+- **Ground truth**: what your send manifests or CRM say happened (sent, bounced, replied, call booked).
+- **Inferred**: site visits that Dossier matched to a prospect, each with a confidence and the evidence behind it.
+
+The two are never added together, and a match is evidence, not identification. A tracked link can be forwarded, and a town or a network can belong to someone else.
+
+## 1. Set up the site
+
+Outreach works per site. These settings tune it (`dossier site set <site> key=value`):
+
+| Setting | Example | What it does |
+| --- | --- | --- |
+| `link_params` | `o` | Query parameter of tracked links. The tracker captures it and removes it from the address bar. Default `to`. |
+| `sender_check_page` | `/contacted` | A page recipients open to check that your email is real. Visits to it are "sender checks" in Campaigns and the hot strip. |
+| `intent_pages` | `/pricing=15,/contact=10,/services/*=5` | Lead score weights and the "Deepest intent" steps. `/x/*` matches subpages. Default `/pricing=15,/contact=10`. |
+| `campaign_pages` | `/offer,/contacted,/pricing` | Pages mostly campaign recipients open. They strengthen the town signal (below). |
+| `own_domains` | `example.com,example-mail.com` | Your own domains. A scan of one never points at a prospect, and they never become a prospect's domain. |
+| `home_region` | `US:NJ\|New Jersey` | Country and region codes or names where your prospects are. Adds the region bonus to the town signal and flags a tracked link used from elsewhere as possibly forwarded. Unset: neither applies. |
+| `target_words` | `school,district,township,county` | Words that mark a network organization as a target account. Default: public-sector words (schools, districts, towns, counties, libraries, police, government). `-` turns it off. |
+| `conversion_events` | `contact,form_delivered` | Event names (from the tracker or your backend) that count as a contact conversion. Default `contact,form_delivered,contact_submitted`. |
+
+Network organizations (for Accounts and the organization signal) come from IP enrichment: IPinfo when configured, or the local ASN table (`dossier enrich build-asn`). Without either, prospects can still match through links and domain scans.
+
+## 2. Send manifests
+
+A manifest is the CSV a wave of emails goes out from, one row per email. Column names are flexible (case, spaces, dashes and underscores are ignored):
+
+| Column | Also accepted as | Notes |
+| --- | --- | --- |
+| `email` | `contact_email`, `work email` | Required, unless the row has a `token`. |
+| `name` | `contact_name`, or `first` + `last` | |
+| `org` | `org_name`, `organization`, `company`, `district`, `account` | |
+| `title` | `contact_title`, `job title` | |
+| `campaign` | `sequence`, `list` | Default: the row's `arm`, else the file name. |
+| `arm` | | A/B arm. |
+| `sender` | `sender_mailbox`, `from` | The mailbox the email went out from. |
+| `segment` | `type`, `vertical`, `sector` | `school`, `town`, `business`, or free text that maps to one. |
+| `county` | | May be `County/Town`, which also gives a town. |
+| `towns` | `town` | `;`-separated towns where the prospect's visitors are. **Replaces** the towns derived from a public body's name. |
+| `website`, `domains` | | Domains of the prospect besides their email domain. Domains in `notes` and every `cc` domain count too. |
+| `send_order` | `lead_number` | |
+| `send_window_et` | | With a file name that starts `YYYY-MM-DD`, gives the planned time. |
+| `planned_at` | `scheduled_send` | Planned time. |
+| `sent_at` | | **The actual send time.** |
+| `bounced`, `replied`, `door1`, `door2`, `call_booked`, `opted_out`, `excluded` | | `yes`, `y`, `true`, `1` or `x` count as true. |
+| `stage` | `status` | A pipeline stage (see section 7). |
+| `reply_type`, `notes`, `hook` | | Kept with the send. |
+| `token` | `code`, `o` | An existing link code to keep (for example tokens you already sent). Otherwise Dossier makes one. |
+| `page` | `landing_page` | Landing path of the person's link. |
+
+**A row without `sent_at` is planned, not sent.** It counts in no denominator and gets no visits until the send time is filled in. The dashboard shows how many sends are still unconfirmed. `--assume-sent` treats planned times as sent; that is a measurement compromise, so say so wherever you quote numbers made with it. Times without an offset are read as US Eastern time (the format of the reference manifests); write ISO times with an offset (`2026-12-09T09:24:00-05:00`) to avoid any doubt.
+
+## 3. Import and get the links
+
+```sh
+npx dossier outreach import 2026-12-09-wave1.csv --site acme --out wave1-links.csv
+npx dossier outreach list --site acme
+```
+
+- Each person gets a tracked link: a Dossier link whose code is their outreach token, for example `https://acme.example/?o=k3m9x2a`. `--out` writes one link per row (email, name, org, campaign, token, link). The file contains personal data: keep it private.
+- **Re-running is safe.** A send is keyed by (file name, email, campaign, arm). Changed cells update the send, empty cells keep what is stored, and outcome columns follow the file, so a corrected "bounced" clears. The same person in the same campaign keeps the same link across files.
+- `--campaign` sets one campaign for every row; `--page` sets the landing path for new links.
+- Without `DATABASE_URL`, the command uses the admin API (`DOSSIER_PUBLIC_URL` and `DOSSIER_ADMIN_TOKEN`).
+
+Outreach links stay off the People view's link list; their visits show on Prospects. Opening a link still triggers the usual link notifications when they are configured.
+
+Admin API (all take `?site=`): `GET ?api=prospects|campaigns|accounts&range=30d`, `GET ?api=prospect&id=<pid>`, `GET ?api=account&org=<name>&asn=<n>`, `GET ?api=hot`, `GET ?api=sends`, `GET ?api=send_analytics`, `POST ?api=outreach_import {filename, csv}`, `POST ?api=send {id, sent_at?, bounced?, replied?, door1?, door2?, call_booked?, opted_out?, excluded?, stage?}`.
+
+## 4. Backend events
+
+Two kinds of server events (`POST <collector>?kind=server`, see the self-hosting guide) feed outreach:
+
+- **Domain scans.** If your site has a lookup tool (a security scanner, a domain checker), send `{"name": "lookup", "props": {"domain": "mail.district.example", "org": "<scanned organization>", "outcome": "report_ready"}, "ip": "...", "page": "/scan"}`. A scan of a prospect's own domain after the send is strong evidence. Browser-side `track('scan', {domain})` works too.
+- **Conversions.** A delivered contact form (`contact`, `form_delivered`, or any name in `conversion_events`). It counts as a conversion on the matched visit.
+
+## 5. How a visit is matched
+
+Every visit (a browser session plus the server events joined to it, or a group of server events from one network on one day) is scored against every prospect. Signals combine as `1 - prod(1 - c)`:
+
+| Signal | Confidence |
+| --- | --- |
+| Their tracked link was opened | 0.99 (a forward looks the same) |
+| A scan of their email, cc, website or noted domain (or a subdomain) after the send | 0.95 (0.6 before the send) |
+| The visitor's network organization is their organization | 0.85 |
+| The network belongs to a school or town body named for their town | 0.7 |
+| The network organization shares most of its name with theirs | 0.6 |
+| The visitor's city is their town within 14 days after the send: 0.35, +0.15 in the home region, +0.15 on campaign pages, +0.05 within 72 h, at most 0.7, divided by the square root of the number of prospects in that town | up to 0.7 |
+| A later visit from the browser that opened their link (sites that remember browsers, not cookieless ones) | 0.95 |
+
+A visit counts for a prospect only when:
+
+- the best candidate reaches **0.6**,
+- their send is **confirmed** (a sent time, or their link used after the planned time; unconfirmed candidates are capped at 0.5), and
+- no other confirmed candidate is within 0.2 of it. A tracked link always wins over inferred signals.
+
+When two or more prospects reach 0.4 within 0.2 of each other, the visit is **ambiguous** and counts for nobody. Ambiguous visits and visits that point at an unconfirmed send are listed under "Visits not counted" with their candidates and evidence.
+
+Bots and team networks never reach the matcher. A tracked link opened from more than one network on one day, from two or more cities, or from outside the home region is flagged "maybe forwarded".
+
+## 6. The dashboard
+
+- **Prospects**: one row per prospect with matched visits in the range. Score, match confidence (hover for the evidence), "email link opened" when the match came through their link, "maybe forwarded", campaign, first visit, last activity, visits, pages, engaged time, deepest intent, inferred conversions, and ground-truth outcomes. Click a row for every send and the full visit timeline. Below: visits not counted.
+- **Campaigns**: results by arm, sender mailbox, sender domain, campaign or segment. Ground truth (sent, bounced, replied, reply rate, Door 1, Door 2, calls booked, opted out, planned but not sent) is all time; inferred columns (prospects who visited, visits, conversions, link opens, visit rate, sender checks) cover the range. Groups with fewer than 30 sent are marked "small n": differences between them are noise. A banner says how many sends are unconfirmed. With a `sender_check_page`, recent sender checks are listed with any "no thanks" clicks.
+- **Accounts**: organizations behind the visits, without consumer ISPs, mobile carriers and cloud or VPN networks. Target organizations are flagged; linked prospects are listed. Click a row for its visits.
+- **Hot right now**: prospects and target organizations active in the last 24 hours ("now" within the hour) and the sender checks of the last 24 hours, above every tab.
+
+Prospects and Campaigns appear once the site has sends. Deep links: `#t=prospects&id=<pid>`, `#t=accounts&org=<name>&asn=<n>`, `#t=campaigns&by=sender`.
+
+**Lead score.** A ranking aid, not a probability. Per visit: each intent page adds its weight (at most twice per rule), other pages +1 each (max 5), a phone or email link click +25, a form started +10, submitted +15, a contact conversion +40, a chat conversation +30, a domain scan +15, engaged time +1 per 30 seconds (max 20). A prospect or account adds its visits together, plus 10 per extra day it came back (max 30). The exact formula for the site is in the Score column's tooltip.
+
+## 7. CRM sync
+
+A CRM of record is a source of sends like a manifest. A connector implements `CrmSync` (`src/server/outreach/crm.ts`):
+
+```ts
+interface CrmSync {
+  readonly source: string;                 // e.g. 'attio:wave_1_outreach_dec_2026'
+  pull(): Promise<CrmSendRecord[]>;        // one record per contact email + campaign + arm
+  push?(rows: SendAnalytics[]): Promise<{ updated: number; failed: Array<{ externalId: string | null; error: string }> }>;
+}
+```
+
+`syncFromCrm` upserts what `pull` returns (keyed by source, email, campaign and arm, with the CRM's record id kept as `external_id`). Stages map to ground truth:
+
+| Stage | Sets |
+| --- | --- |
+| Drafted, Scheduled, Sent, No reply | nothing (sent only with an actual send time) |
+| Replied, Proposal, Won, Not interested | replied |
+| Door 1 | replied, door1 |
+| Door 2 | replied, door2 |
+| Call booked | replied, call booked |
+| Opt-out | opted out |
+| Bounced | bounced |
+| Excluded | excluded (never counted as sent) |
+
+Outcomes from a CRM are **sticky**: a contact that moves from Door 2 to Call booked keeps Door 2. A record counts as sent only with its actual send time; a "Sent" stage without one is stored as planned and reported as a warning.
+
+`pushToCrm` sends inferred activity back per send, never into the CRM's ground-truth fields: visits, last visit, engaged seconds, lead score, hot (active in 24 hours), checked our email (opened the sender check page), scanned own domain, link opened, and the best match confidence. `GET ?api=send_analytics` returns the same rows.
+
+## 8. Performance
+
+Attribution runs over the last 400 days of a site's stored events in one pass and is cached per site for a minute; after that, a request gets the previous result while a new one builds (up to ten minutes old). Imports and send updates through the admin API refresh it immediately; a CLI import against the database shows within about two minutes. On a laptop with a local Postgres, 300,000 events (about 43,000 visits, 400 sends) take about 1.5 seconds to build and under 100 ms to render all four views. `OUTREACH_BENCH=1 npx vitest run test/outreach/bench.test.ts` reproduces it (`OUTREACH_BENCH_PG=postgres://...` for a real database).
+
+## 9. Privacy
+
+- Manifests, link CSVs and the sends table identify people. Keep exports private and out of git.
+- Matching reads what Dossier already stores: daily network hashes, network organizations, city and region. It stores no IP address for this.
+- Show matches as what they are: "email link opened", "likely", with the confidence. Do not tell a prospect you saw them visit.
+- To stop tracking a recipient, delete their link (`dossier links rm <code> --site <site>`); later visits through it count for nobody.
