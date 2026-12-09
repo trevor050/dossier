@@ -37,8 +37,9 @@ async function setup(db: Db, o: ReportOpts) {
   return { w, first, base, L, goalLabels, targets };
 }
 
-function windowInfo(w: Window, first: Date | null) {
+function windowInfo(w: Window, first: Date | null, truncated = false) {
   return {
+    truncated,
     range: w.range,
     tz: w.tz,
     from: w.from.toISOString(),
@@ -220,7 +221,7 @@ export async function visits(
   const offset = Math.max(0, Math.trunc(o.offset ?? 0));
   const selected = o.sid ? all.find((v) => v.sid === o.sid) : undefined;
   return {
-    window: windowInfo(w, first),
+    window: windowInfo(w, first, truncated),
     truncated,
     total: newest.length,
     summary: stat(newest),
@@ -307,7 +308,7 @@ export async function segments(db: Db, o: ReportOpts & { focus?: string | null }
         .slice(0, 15),
     };
   }
-  return { window: windowInfo(w, first), truncated, total: all.length, rows, focus };
+  return { window: windowInfo(w, first, truncated), truncated, total: all.length, rows, focus };
 }
 
 // ---- flows ------------------------------------------------------------------------------
@@ -386,7 +387,7 @@ export async function flows(db: Db, o: ReportOpts & { path?: string | null; step
     .map(([k, vs]) => ({ steps: k.split('\n').map((p) => ({ path: p, label: L.page(p) })), visits: vs.length, converted: vs.filter((v) => v.conversions.size).length }))
     .sort((a, b) => b.visits - a.visits)
     .slice(0, 15);
-  return { window: windowInfo(w, first), truncated, total: all.length, columns, links: [...links.values()], focus, journeys };
+  return { window: windowInfo(w, first, truncated), truncated, total: all.length, columns, links: [...links.values()], focus, journeys };
 }
 
 // ---- attention ---------------------------------------------------------------------------
@@ -466,7 +467,7 @@ export async function attention(db: Db, o: ReportOpts & { path?: string | null }
     .slice(0, 500);
   const since = await trackingSince(db, o.siteId, ['section_view']);
   return {
-    window: windowInfo(w, first),
+    window: windowInfo(w, first, truncated),
     truncated,
     total: all.length,
     groups: groupRows,
@@ -785,7 +786,7 @@ export async function brief(db: Db, o: ReportOpts) {
   }
 
   return {
-    window: windowInfo(w, first),
+    window: windowInfo(w, first, truncated),
     truncated,
     checks: await dataChecks(db, o.siteId, now(o)),
     kpis: k,
