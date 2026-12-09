@@ -302,6 +302,28 @@ describe('site analytics', () => {
     expect(ov.kpis).toMatchObject({ visits: 1, pageviews: 3, median_engaged: 65 });
   });
 
+  it('files a click under the page it was sent from, even when the navigation shares its timestamp (review P2 #11)', async () => {
+    await createSite(db, { id: 'clicks', hosts: ['clicks.example'] });
+    const site = (await getSite(db, 'clicks'))!;
+    await writeVisit(db, 'clicks', {
+      sid: 'click-visit-1',
+      vid: 'click-visitor',
+      start: ago(30),
+      spaViews: true,
+      pages: [
+        { path: '/', at: 0, active: 9 },
+        { path: '/next', at: 10, active: 5, spa: true },
+      ],
+      events: [
+        { at: 9.5, type: 'click_target', data: { label: 'Almost' }, page: '/' },
+        { at: 10, type: 'click_target', data: { label: 'Same instant' }, page: '/' },
+        { at: 12, type: 'click_target', data: { label: 'On next' }, page: '/next' },
+      ],
+    });
+    const r = await analytics.behavior(db, { ...opts(), siteId: 'clicks', site, config: siteConfig(getConfig(), site) });
+    expect(Object.fromEntries(r.clicks.map((c) => [c.label, c.page]))).toEqual({ Almost: '/', 'Same instant': '/', 'On next': '/next' });
+  });
+
   it('insights stay quiet on small samples', async () => {
     const r = await analytics.overview(db, opts());
     expect(r.insights).toEqual([]);
