@@ -386,7 +386,7 @@ export async function seedDemo(db: Db): Promise<void> {
           await db.query(
             `INSERT INTO identity_edges (a, b, kind, weight, decay_lambda, first_seen_at, last_seen_at, hits)
              VALUES ($1, $2, $3, $4, $5, $6, $6, 1)
-             ON CONFLICT (a, b, kind) DO UPDATE SET last_seen_at = GREATEST(identity_edges.last_seen_at, EXCLUDED.last_seen_at)`,
+             ON CONFLICT (site_id, a, b, kind) DO UPDATE SET last_seen_at = GREATEST(identity_edges.last_seen_at, EXCLUDED.last_seen_at)`,
             [e.a, e.b, e.kind, e.weight, e.decayLambda, started],
           );
         }

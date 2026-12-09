@@ -15,6 +15,9 @@ import type { Db } from './db.js';
  *     product of its edges' effective weights;
  *   - independent short paths (two different shared signals) are combined with
  *     noisy-or: 1 - (1 - p1)(1 - p2).
+ *
+ * Edges belong to one site (`identity_edges.site_id`): the same network and browser on
+ * two sites of an instance are two unrelated nodes, so people never merge across sites.
  */
 
 export type IdentityEdgeKind = 'vid_scid' | 'vid_fp' | 'vid_ipua' | 'scid_fp' | 'scid_ipua' | 'fp_ipua';
@@ -225,23 +228,23 @@ export function clusterVisitors(
   return new Map(vids.map((v) => [v, find(v)]));
 }
 
-export async function upsertIdentityEdges(db: Db, edges: IdentityEdge[]): Promise<void> {
+export async function upsertIdentityEdges(db: Db, edges: IdentityEdge[], siteId = 'default'): Promise<void> {
   for (const e of edges) {
     await db.query(
-      `INSERT INTO identity_edges (a, b, kind, weight, decay_lambda, first_seen_at, last_seen_at, hits)
-       VALUES ($1, $2, $3, $4, $5, NOW(), NOW(), 1)
-       ON CONFLICT (a, b, kind) DO UPDATE SET
+      `INSERT INTO identity_edges (a, b, kind, weight, decay_lambda, first_seen_at, last_seen_at, hits, site_id)
+       VALUES ($1, $2, $3, $4, $5, NOW(), NOW(), 1, $6)
+       ON CONFLICT (site_id, a, b, kind) DO UPDATE SET
          last_seen_at = NOW(),
          hits = identity_edges.hits + 1,
          weight = GREATEST(identity_edges.weight, EXCLUDED.weight),
          decay_lambda = LEAST(identity_edges.decay_lambda, EXCLUDED.decay_lambda)`,
-      [e.a, e.b, e.kind, clamp01(e.weight), Math.max(0, e.decayLambda)],
+      [e.a, e.b, e.kind, clamp01(e.weight), Math.max(0, e.decayLambda), siteId],
     );
   }
 }
 
-/** Load edges that still carry meaningful weight. */
-export async function loadEdges(db: Db, minEffective = 0.02): Promise<StoredEdge[]> {
+/** Load one site's edges that still carry meaningful weight. */
+export async function loadEdges(db: Db, siteId = 'default', minEffective = 0.02): Promise<StoredEdge[]> {
   const { rows } = await db.query<{
     a: string;
     b: string;
@@ -252,9 +255,9 @@ export async function loadEdges(db: Db, minEffective = 0.02): Promise<StoredEdge
   }>(
     `SELECT a, b, kind, weight, decay_lambda, last_seen_at
        FROM identity_edges
-      WHERE weight * EXP(-decay_lambda * EXTRACT(EPOCH FROM (NOW() - last_seen_at))) >= $1
+      WHERE site_id = $2 AND weight * EXP(-decay_lambda * EXTRACT(EPOCH FROM (NOW() - last_seen_at))) >= $1
       LIMIT 50000`,
-    [minEffective],
+    [minEffective, siteId],
   );
   return rows.map((r) => ({
     a: r.a,

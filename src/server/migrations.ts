@@ -277,6 +277,88 @@ export const MIGRATIONS: Migration[] = [
       CREATE INDEX IF NOT EXISTS idx_sessions_link_updated ON sessions(link_id, updated_at DESC);
     `,
   },
+  {
+    id: 5,
+    name: 'sites-team-server-events',
+    sql: `
+      -- Sites: one instance, many sites. Data never crosses sites. 0.3 data becomes the 'default' site.
+      CREATE TABLE IF NOT EXISTS sites (
+        id TEXT PRIMARY KEY CHECK (id ~ '^[a-z0-9][a-z0-9-]{0,39}$'),
+        name TEXT NOT NULL,
+        hosts TEXT[] NOT NULL DEFAULT '{}',
+        settings JSONB NOT NULL DEFAULT '{}'::jsonb,
+        server_key_hash TEXT UNIQUE,
+        server_key_created_at TIMESTAMPTZ,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+      INSERT INTO sites (id, name) VALUES ('default', 'Default') ON CONFLICT (id) DO NOTHING;
+
+      ALTER TABLE visitors ADD COLUMN IF NOT EXISTS site_id TEXT NOT NULL DEFAULT 'default' REFERENCES sites(id);
+      ALTER TABLE sessions ADD COLUMN IF NOT EXISTS site_id TEXT NOT NULL DEFAULT 'default' REFERENCES sites(id);
+      ALTER TABLE events ADD COLUMN IF NOT EXISTS site_id TEXT NOT NULL DEFAULT 'default' REFERENCES sites(id);
+      ALTER TABLE session_pages ADD COLUMN IF NOT EXISTS site_id TEXT NOT NULL DEFAULT 'default';
+      ALTER TABLE session_ips ADD COLUMN IF NOT EXISTS site_id TEXT NOT NULL DEFAULT 'default';
+      ALTER TABLE replay_events ADD COLUMN IF NOT EXISTS site_id TEXT NOT NULL DEFAULT 'default';
+      ALTER TABLE identity_edges ADD COLUMN IF NOT EXISTS site_id TEXT NOT NULL DEFAULT 'default';
+      ALTER TABLE links ADD COLUMN IF NOT EXISTS site_id TEXT NOT NULL DEFAULT 'default' REFERENCES sites(id);
+      ALTER TABLE link_notices ADD COLUMN IF NOT EXISTS site_id TEXT NOT NULL DEFAULT 'default';
+
+      -- Identity edges never connect two sites: the same network + browser on two sites are two nodes.
+      ALTER TABLE identity_edges DROP CONSTRAINT IF EXISTS identity_edges_pkey;
+      ALTER TABLE identity_edges ADD PRIMARY KEY (site_id, a, b, kind);
+      DROP INDEX IF EXISTS idx_identity_edges_a;
+      DROP INDEX IF EXISTS idx_identity_edges_b;
+      CREATE INDEX IF NOT EXISTS idx_identity_edges_site_b ON identity_edges(site_id, b);
+
+      -- Link slugs are unique per site.
+      ALTER TABLE links DROP CONSTRAINT IF EXISTS links_slug_key;
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_links_site_slug ON links(site_id, slug);
+      -- Links used to verify a setup: badged in the dashboard and in notifications.
+      ALTER TABLE links ADD COLUMN IF NOT EXISTS test BOOLEAN NOT NULL DEFAULT false;
+
+      -- Cookieless salts are per site. The existing salt becomes the default site's, so ids made today stay stable.
+      ALTER TABLE dossier_salts ADD COLUMN IF NOT EXISTS site_id TEXT NOT NULL DEFAULT 'default';
+      ALTER TABLE dossier_salts DROP CONSTRAINT IF EXISTS dossier_salts_pkey;
+      ALTER TABLE dossier_salts ADD PRIMARY KEY (site_id, day);
+
+      -- Daily network hash (salted, unlinkable once the salt is deleted) and team flag.
+      ALTER TABLE sessions ADD COLUMN IF NOT EXISTS net_hash TEXT;
+      ALTER TABLE sessions ADD COLUMN IF NOT EXISTS staff BOOLEAN NOT NULL DEFAULT false;
+
+      -- Server events: sent by a site's backend with its server key. Attached to a session when one matches,
+      -- else stored with no session.
+      ALTER TABLE events ALTER COLUMN sid DROP NOT NULL;
+      ALTER TABLE events ALTER COLUMN vid DROP NOT NULL;
+      ALTER TABLE events ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT 'browser';
+      ALTER TABLE events ADD COLUMN IF NOT EXISTS staff BOOLEAN NOT NULL DEFAULT false;
+      ALTER TABLE events ADD COLUMN IF NOT EXISTS page TEXT;
+      ALTER TABLE events ADD COLUMN IF NOT EXISTS net_hash TEXT;
+      ALTER TABLE events ADD COLUMN IF NOT EXISTS joined_by TEXT;
+
+      -- Networks seen on a team site or on an authenticated dashboard request, per UTC day.
+      CREATE TABLE IF NOT EXISTS team_networks (
+        day DATE NOT NULL,
+        net_hash TEXT NOT NULL,
+        source TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (day, net_hash)
+      );
+
+      -- Indexes lead with site_id; the instance-wide ones they replace are dropped.
+      DROP INDEX IF EXISTS idx_sessions_started_at;
+      DROP INDEX IF EXISTS idx_sessions_is_bot_started_at;
+      CREATE INDEX IF NOT EXISTS idx_sessions_site_started ON sessions(site_id, started_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_sessions_site_net ON sessions(site_id, net_hash, started_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_sessions_net ON sessions(net_hash) WHERE net_hash IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS idx_visitors_site_seen ON visitors(site_id, last_seen_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_events_site_type_ts ON events(site_id, type, ts);
+      CREATE INDEX IF NOT EXISTS idx_events_site_ts ON events(site_id, ts);
+      CREATE INDEX IF NOT EXISTS idx_links_site_created ON links(site_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_replay_events_site_ts ON replay_events(site_id, ts);
+      CREATE INDEX IF NOT EXISTS idx_session_pages_site_page ON session_pages(site_id, page, started_at);
+    `,
+  },
 ];
 
 export const LATEST_MIGRATION = MIGRATIONS[MIGRATIONS.length - 1]!.id;

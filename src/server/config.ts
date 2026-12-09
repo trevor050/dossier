@@ -1,6 +1,10 @@
 /** Runtime configuration, read from environment variables on each call (cheap, and test friendly). */
 export type DossierConfig = {
   adminToken: string | null;
+  /** Dashboard sign-in methods (DOSSIER_AUTH, comma separated). Default: token. */
+  authModes: AuthMode[];
+  /** Cloudflare Access verification (DOSSIER_CF_TEAM_DOMAIN, DOSSIER_CF_AUD, DOSSIER_ADMIN_EMAILS). */
+  access: { teamDomain: string; audiences: string[]; allowedEmails: string[] };
   ipinfoToken: string | null;
   ipinfoApi: 'lite' | 'standard';
   ipwhois: boolean;
@@ -28,6 +32,7 @@ export type DossierConfig = {
 };
 
 export type IpStorage = 'full' | 'truncated' | 'none';
+export type AuthMode = 'token' | 'cloudflare-access';
 export type NotifyFormat = 'json' | 'ntfy' | 'discord' | 'slack';
 export type Goal = { name: string; label: string };
 
@@ -46,6 +51,21 @@ export function parseGoals(value: string | undefined): Goal[] {
   }
   return goals.slice(0, 20);
 }
+
+function authModes(value: string | undefined): AuthMode[] {
+  const modes = String(value ?? '')
+    .split(',')
+    .map((m) => m.trim().toLowerCase())
+    .map((m) => (m === 'cloudflare' || m === 'cf-access' || m === 'access' ? 'cloudflare-access' : m))
+    .filter((m): m is AuthMode => m === 'token' || m === 'cloudflare-access');
+  return modes.length ? [...new Set(modes)] : ['token'];
+}
+
+const list = (value: string | undefined) =>
+  String(value ?? '')
+    .split(/[\s,]+/)
+    .map((v) => v.trim())
+    .filter(Boolean);
 
 function ipStorage(value: string | undefined): IpStorage {
   const v = (value ?? '').trim().toLowerCase();
@@ -72,6 +92,12 @@ export function getConfig(env: NodeJS.ProcessEnv = process.env): DossierConfig {
   const production = env.NODE_ENV === 'production' || env.VERCEL_ENV === 'production';
   return {
     adminToken: (env.DOSSIER_ADMIN_TOKEN || env.ADMIN_TOKEN || '').trim() || null,
+    authModes: authModes(env.DOSSIER_AUTH),
+    access: {
+      teamDomain: (env.DOSSIER_CF_TEAM_DOMAIN ?? '').trim(),
+      audiences: list(env.DOSSIER_CF_AUD),
+      allowedEmails: list(env.DOSSIER_ADMIN_EMAILS).map((e) => e.toLowerCase()),
+    },
     ipinfoToken: (env.IPINFO_TOKEN || '').trim() || null,
     ipinfoApi: env.IPINFO_API === 'standard' ? 'standard' : 'lite',
     ipwhois: bool(env.DOSSIER_IPWHOIS, false),
