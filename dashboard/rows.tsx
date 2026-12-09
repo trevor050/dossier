@@ -41,7 +41,7 @@ export function Looked({ top }: { top: Dwell[] }) {
       {top.slice(0, 3).map((d, i) => (
         <span>
           {i > 0 && <span class="sep">·</span>}
-          {d.key} <b>{duration(d.seconds)}</b>
+          {d.label ?? d.key} <b>{duration(d.seconds)}</b>
         </span>
       ))}
     </span>
