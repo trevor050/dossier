@@ -11,7 +11,7 @@ export async function graphReport(db:Db,site:Site) {
   const m=await outreachModel(db,site);
   const signals=sendAnalytics(m);
   const pr=prospects(m,{from:m.generated-3650*86_400_000,to:m.generated+60_000}).prospects;
-  return {...jsonGraph(buildGraph(m.sends,signals,pr)),sends:m.sends,signals,prospects:pr,non_cold_arms:[...m.nonColdArms],timezone:site.settings.timezone??'UTC'};
+  return {...jsonGraph(buildGraph(m.sends,signals,pr)),sends:m.sends,signals,prospects:pr,team:[...new Set(['Unassigned',...(site.settings.team_members??'').split(',').map(x=>x.trim()).filter(Boolean),...Object.values(site.settings.task_owners??{})])],site_name:site.name,non_cold_arms:[...m.nonColdArms],timezone:site.settings.timezone??'UTC'};
 }
 export async function wavesReport(db:Db,site:Site) {
   const m=await outreachModel(db,site);

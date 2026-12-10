@@ -722,6 +722,29 @@ export const MIGRATIONS: Migration[] = [
     `,
   },
 
+  {
+    id:13,name:'dashboard-state-lifecycle',sql:`
+      ALTER TABLE task_state DROP CONSTRAINT IF EXISTS task_state_owner_check;
+      ALTER TABLE task_state ADD COLUMN IF NOT EXISTS last_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
+      ALTER TABLE task_state ADD COLUMN IF NOT EXISTS source_vids TEXT[] NOT NULL DEFAULT '{}';
+      ALTER TABLE task_state ADD COLUMN IF NOT EXISTS source_messages TEXT[] NOT NULL DEFAULT '{}';
+      CREATE INDEX IF NOT EXISTS idx_task_state_seen ON task_state(site_id,last_seen_at);
+      CREATE OR REPLACE FUNCTION dossier_task_source_deleted() RETURNS TRIGGER AS $$
+      BEGIN
+        IF TG_TABLE_NAME='visitors' THEN
+          DELETE FROM task_state WHERE site_id=OLD.site_id AND source_vids @> ARRAY[OLD.vid];
+        ELSE
+          DELETE FROM task_state WHERE site_id=OLD.site_id AND source_messages @> ARRAY[OLD.id];
+        END IF;
+        RETURN OLD;
+      END; $$ LANGUAGE plpgsql;
+      DROP TRIGGER IF EXISTS dossier_task_visitor_deleted ON visitors;
+      CREATE TRIGGER dossier_task_visitor_deleted BEFORE DELETE ON visitors FOR EACH ROW EXECUTE FUNCTION dossier_task_source_deleted();
+      DROP TRIGGER IF EXISTS dossier_task_message_deleted ON messages;
+      CREATE TRIGGER dossier_task_message_deleted BEFORE DELETE ON messages FOR EACH ROW EXECUTE FUNCTION dossier_task_source_deleted();
+    `,
+  },
+
 ];
 
 export const LATEST_MIGRATION = MIGRATIONS[MIGRATIONS.length - 1]!.id;

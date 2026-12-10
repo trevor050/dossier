@@ -1,6 +1,6 @@
 import {afterAll,beforeAll,describe,expect,it} from 'vitest';
 import {tierOf, type Visit, loadVisits} from '../src/server/analytics/visits.js';
-import {createPgliteDb,type Db} from '../src/server/db.js';
+import {createPgDb,createPgliteDb,type Db} from '../src/server/db.js';
 import {migrate} from '../src/server/migrations.js';
 import {createSite,siteConfig,type Site} from '../src/server/sites.js';
 import {writeVisit} from '../src/demo/visit-writer.js';
@@ -26,15 +26,15 @@ describe('likely email scanner tier',()=>{
   ['long read',{engaged:90}],['short visit',{engaged:5}],['missing timing',{engaged:null}],['Mac',{device:{...sample().device,os:'macOS'}}],
  ] as Array<[string,Partial<Visit>]>) it(`preserves human escape: ${name}`,()=>expect(tierOf({...sample(),...change},['US'])[0]).not.toBe('email-scanner'));
 });
-describe('scanner population in reports',()=>{
+for(const engine of ['PGlite',...(process.env.DOSSIER_TEST_PG?['Postgres']:[])])describe('scanner population in reports '+engine,()=>{
  let db:Db,site:Site,opts:ReportOpts;
  beforeAll(async()=>{
-  db=await createPgliteDb();await migrate(db);site=await createSite(db,{id:'scanner',hosts:['scanner.example']});
+  db=engine==='PGlite'?await createPgliteDb():createPgDb(process.env.DOSSIER_TEST_PG!);await migrate(db);site=await createSite(db,{id:'scanner',hosts:['scanner.example']});
   const start=new Date(Date.now()-3600000);const ua='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36';
   for(const [id,scroll] of [['sandbox',0],['reader',13]] as const)await writeVisit(db,site.id,{sid:'scanner-'+id,vid:'visitor-'+id,start,ua,screen:'1920x1080',landing:'/?utm_source=email',pages:[{path:'/',at:0,active:30,scroll}]});
   opts={siteId:site.id,site,config:siteConfig(getConfig(),site),range:'90d',host:null,includeBots:false,includeStaff:false,now:new Date()};
  });
- afterAll(()=>db.close());
+ afterAll(async()=>{if(engine==='Postgres'){for(const table of ['events','session_pages','sessions','visitors'])await db.query(`DELETE FROM ${table} WHERE site_id=$1`,[site.id]);await db.query(`DELETE FROM sites WHERE id=$1`,[site.id]);}await db.close();});
  it('excludes scanners by default, retains all visits and exposes the count independent of the filter',async()=>{
   expect((await overview(db,opts)).kpis.visits).toBe(1);
   expect((await overview(db,{...opts,quality:'all'})).kpis.visits).toBe(2);

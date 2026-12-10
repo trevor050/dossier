@@ -62,7 +62,7 @@ jobs:
           grep -q '"ci-link"' overview.json
       - run: node dist/cli/index.js prune
       - name: Shared dashboard state and analytics on Postgres
-        run: npx vitest run test/dashboard-next.test.ts --maxWorkers=1
+        run: npx vitest run test/dashboard-next.test.ts test/email-scanner.test.ts --maxWorkers=1
         env:
           DOSSIER_TEST_PG: postgres://postgres:postgres@localhost:5432/dossier
       - name: Alert engine concurrency on a real Postgres (advisory locks, one connection per transaction)

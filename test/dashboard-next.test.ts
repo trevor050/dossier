@@ -8,14 +8,17 @@ import { upsertSends } from '../src/server/outreach/sends.js';
 import { invalidateOutreach } from '../src/server/outreach/model.js';
 import { listTasks, invalidateTasks, evidenceId } from '../src/server/dashboard/tasks.js';
 import { addDeploy, buildDeploys, importDeploys, listDeploys, parseDeployLog } from '../src/server/dashboard/deploys.js';
-import { compareAround, pageStats, viewsOf, type View } from '../src/server/dashboard/site.js';
+import { pageCatalog, pageKey, pagesFromFiles, compareAround, pageStats, viewsOf, type View } from '../src/server/dashboard/site.js';
 import { buildGraph, deriveTasks } from '../src/server/dashboard/model.js';
-import { compareReport, siteReport } from '../src/server/dashboard/site-report.js';
+import { aggregatePaths, compareReport, siteReport } from '../src/server/dashboard/site-report.js';
 import * as explore from '../src/server/analytics/explore.js';
 import { content, overview, quality, type ReportOpts } from '../src/server/analytics/report.js';
 import { taskAnalytics } from '../src/server/dashboard/task-analytics.js';
 import { writeVisit } from '../src/demo/visit-writer.js';
 import { addBusinessDays } from '../src/server/dashboard/format.js';
+import { deleteMessages } from '../src/server/admin/inbox.js';
+import { deleteVisitors } from '../src/server/retention.js';
+import { updateSite } from '../src/server/sites.js';
 import { dayKey } from '../src/server/analytics/range.js';
 
 const TOKEN='next-tests-admin-token-0123456789';
@@ -29,7 +32,7 @@ for (const engine of ['PGlite',...(process.env.DOSSIER_TEST_PG?['Postgres']:[])]
     process.env.DOSSIER_ADMIN_TOKEN=TOKEN;
     db=engine==='PGlite'?await createPgliteDb():createPgDb(process.env.DOSSIER_TEST_PG!);
     await migrate(db);
-    site=await createSite(db,{id:prefix+'-a',name:'Next',hosts:['next.example'],settings:{timezone:'America/New_York',goals:'contact_sent:Contact',task_owners:{reply:'Gavin'}}});
+    site=await createSite(db,{id:prefix+'-a',name:'Next',hosts:['next.example'],settings:{timezone:'America/New_York',goals:'contact_sent:Contact',task_owners:{reply:'Gavin'},team_members:'Gavin,Damien'}});
     other=await createSite(db,{id:prefix+'-b',name:'Other',hosts:['other.example']});
     admin=createAdminHandler({db});
     opts={siteId:site.id,site,config:siteConfig(getConfig(),site),range:'90d',host:null,includeStaff:false,includeBots:false,quality:'all',now};
@@ -71,6 +74,16 @@ for (const engine of ['PGlite',...(process.env.DOSSIER_TEST_PG?['Postgres']:[])]
     await db.query(`UPDATE sends SET door2=true WHERE site_id=$1`,[site.id]);
     invalidateTasks(db);invalidateOutreach(db,site.id);
     expect((await listTasks(db,site)).tasks.find((t)=>t.kind==='reply')!.id).not.toBe(task.id);
+  });
+  it('keeps a handled reply stable after a page view and an operator stage edit',async()=>{
+    const task=(await listTasks(db,site)).tasks.find(t=>t.kind==='reply')!;
+    await request('task',{id:task.id,state:'done'});
+    await writeVisit(db,site.id,{sid:prefix+'-later',vid:prefix+'-visitor',start:new Date(),host:'next.example',pages:[{path:'/pricing',at:0,active:12}]});
+    await db.query(`UPDATE sends SET stage='Door 2 - operator note changed' WHERE site_id=$1`,[site.id]);
+    invalidateTasks(db);invalidateOutreach(db,site.id);
+    const after=(await listTasks(db,site)).tasks.find(t=>t.kind==='reply')!;
+    expect(after.id).toBe(task.id);expect(after.state?.state).toBe('done');
+    await request('task',{id:task.id,state:null});
   });
   it('snoozes with a future boundary and rejects invalid state',async()=>{
     const task=(await listTasks(db,site)).tasks.find((t)=>t.kind==='reply')!;
@@ -128,13 +141,97 @@ for (const engine of ['PGlite',...(process.env.DOSSIER_TEST_PG?['Postgres']:[])]
     expect((await request('analytics.site&range=90d')).status).toBe(200);
     expect((await request('waves')).status).toBe(200);
   });
+  it('deduplicates repeated production log entries and never downgrades mapped commits',async()=>{
+    const line='2026-12-04T12:00:00Z site: healthy on image:sha-abcdef1234567';
+    const deploys=parseDeployLog(line+'\n'+line);
+    expect(deploys).toHaveLength(1);
+    const raw={deploys:[...deploys,...deploys],commits:[{at:'2026-12-04T10:00:00Z',sha:'abcdef1234567',title:'Home copy',files:['src/app/page.tsx']}]};
+    const built=buildDeploys(raw);expect(built).toHaveLength(1);expect(built[0]?.pages).toEqual(['/']);
+    await addDeploy(db,site.id,{...built[0]!,count:3});
+    await addDeploy(db,site.id,{...built[0]!,count:0,pages:[],title:'empty retry'});
+    expect((await listDeploys(db,site.id)).deploys.find(d=>d.sha==='abcdef1234567')).toMatchObject({count:3,pages:['/'],title:'Home copy'});
+  });
+  it('returns aggregates only and pages lazy page/path/sid evidence',async()=>{
+    const aggregate=await siteReport(db,opts);
+    expect(aggregate).not.toHaveProperty('stories');
+    const row=aggregate.paths.converting[0]!;
+    expect(row).not.toHaveProperty('sids');
+    expect((await explore.visits(db,{...opts,pathId:row.id})).stories.every(s=>s.conversions.length>0)).toBe(true);
+    const page=await explore.visits(db,{...opts,pageGroup:'/contact'});
+    expect(page.stories.every(s=>s.steps.some(p=>p.kind==='page'&&p.path==='/contact'))).toBe(true);
+    const sid=page.stories[0]!.sid;
+    expect((await explore.visits(db,{...opts,sid})).stories.map(s=>s.sid)).toEqual([sid]);
+    const story=(await explore.visits(db,opts)).stories[0]!;
+    const large=aggregatePaths(Array.from({length:30000},(_,i)=>({...story,sid:'scale-'+i})));
+    expect(JSON.stringify(large).length).toBeLessThan(1000);
+    expect((await explore.visits(db,{...opts,mode:'converted'})).stories.every(s=>s.conversions.length>0)).toBe(true);
+  });
+  it('marks truncated comparisons unknown, caches them, and rejects unknown pages',async()=>{
+    let reads=0;const counted:Db={...db,query:async(...args:Parameters<Db['query']>)=>{reads++;return db.query(...args);}};
+    const at=now.getTime()-1800000;
+    await writeVisit(db,site.id,{sid:prefix+'-details',vid:prefix+'-detailperson',start:new Date(now.getTime()-600000),host:'next.example',pages:[{path:'/',at:0,active:30}],events:[{at:1,type:'form_start'},{at:2,type:'form_start'},{at:3,type:'form_start'}]});
+    const limited={...opts,maxKeptEvents:1};
+    const a=await compareReport(counted,limited,at,7,['/']);
+    expect(a.truncated).toBe(true);expect(a.comparisons.every(c=>c.tone==='unknown'&&c.verdict.includes('Incomplete'))).toBe(true);
+    const first=reads;expect(await compareReport(counted,limited,at,7,['/'])).toEqual(a);expect(reads).toBe(first);
+    expect((await request('analytics.compare&at='+encodeURIComponent(new Date(at).toISOString())+'&path=/unknown-page')).status).toBe(400);
+  });
+  it('keeps only handled snapshots, scrubs private payloads, and prunes unseen ids',async()=>{
+    const task=(await listTasks(db,site)).tasks.find(t=>t.kind==='reply')!;
+    await db.query(`DELETE FROM task_state WHERE site_id=$1`,[site.id]);
+    // Upgrade a v12 record whose key was computed from mutable presentation text.
+    await db.query(`INSERT INTO task_state(site_id,task_id,state,updated_by,task) VALUES($1,'old-display-hash','done','test',$2::jsonb)`,[site.id,JSON.stringify(task)]);
+    const migrated=await listTasks(db,site);
+    expect(migrated.tasks.find(t=>t.id===task.id)?.state?.state).toBe('done');
+    const snapshot=(await db.query<{task:Record<string,unknown>}>(`SELECT task FROM task_state WHERE site_id=$1 AND task_id=$2`,[site.id,task.id])).rows[0]!.task;
+    expect(Object.keys(snapshot).sort()).toEqual(['id','kind','group','at','who','headline','owner'].sort());
+    expect(JSON.stringify(snapshot)).not.toContain('pat@buyer.example');
+    await db.query(`INSERT INTO task_state(site_id,task_id,state,until,updated_by,task,last_seen_at) VALUES
+      ($1,'obsolete-snooze','snoozed',NOW()+INTERVAL '1 day','test',$2::jsonb,NOW()),
+      ($1,'obsolete-done','done',NULL,'test',$3::jsonb,NOW()),
+      ($1,'expired-snapshot','done',NULL,'test',$3::jsonb,NOW()-INTERVAL '31 days')`,[site.id,JSON.stringify({...snapshot,id:'obsolete-snooze'}),JSON.stringify({...snapshot,id:'obsolete-done'})]);
+    const ids=(await listTasks(db,site)).tasks.map(t=>t.id);
+    expect(ids).toContain('obsolete-done');expect(ids).not.toContain('obsolete-snooze');
+    expect((await db.query(`SELECT 1 FROM task_state WHERE site_id=$1 AND task_id='expired-snapshot'`,[site.id])).rows).toHaveLength(0);
+  });
+  it('deletes task snapshots with their message or visitor source and blocks demo writes',async()=>{
+    for(const suffix of ['message','visitor']) {
+      const id=prefix+'-'+suffix;
+      const vid=prefix+'-source-'+suffix;
+      await writeVisit(db,site.id,{sid:id,vid,start:new Date(),pages:[{path:'/',at:0,active:3}],host:'next.example'});
+      await db.query(`INSERT INTO messages(id,site_id,kind,name,email,body,visitor_id,created_at) VALUES($1,$2,'form','Person','private@example.test','private body',$3,NOW())`,[id,site.id,vid]);
+      invalidateTasks(db);
+      const task=(await listTasks(db,site)).tasks.find(t=>t.sourceMessage==='m:'+id)!;
+      expect((await request('task',{id:task.id,state:'done'})).status).toBe(200);
+      const demo=createAdminHandler({db,demo:true});
+      expect((await demo(new Request(`https://next.example/api/admin?api=task&site=${site.id}`,{method:'POST',body:JSON.stringify({id:task.id,state:null})}))).status).toBe(403);
+      const saved=(await db.query<{task:unknown;source_vids:string[];source_messages:string[]}>(`SELECT task,source_vids,source_messages FROM task_state WHERE site_id=$1 AND task_id=$2`,[site.id,task.id])).rows[0]!;
+      expect(JSON.stringify(saved.task)).not.toMatch(/private body|private@example/);
+      expect(saved.source_messages).toContain(id);expect(saved.source_vids).toContain(vid);
+      if(suffix==='message')await deleteMessages(db,site.id,{key:'m:'+id});else await deleteVisitors(db,[vid]);
+      expect((await db.query(`SELECT 1 FROM task_state WHERE site_id=$1 AND task_id=$2`,[site.id,task.id])).rows).toHaveLength(0);
+    }
+  });
+  it('accepts arbitrary configured team names and injects a safe instance default site',async()=>{
+    const updated=await updateSite(db,other.id,{settings:{task_owners:{reply:'Alex'},team_members:'Alex,Sam',page_groups:[{label:'Products',match:'/products/*'}],deploy_mapping:{ignore_titles:['Internal only'],file_pages:[{prefix:'src/catalog',page:'/products/*'}]}}});
+    expect(updated.settings.task_owners?.reply).toBe('Alex');
+    await db.query(`INSERT INTO task_state(site_id,task_id,owner,updated_by,task) VALUES($1,'arbitrary-team','Alex','test','{}')`,[other.id]);
+    process.env.DOSSIER_DEFAULT_SITE='aentech</script>';
+    const response=await admin(new Request('https://next.example/api/admin?ui=next',{headers:{authorization:`Bearer ${TOKEN}`}}));
+    const html=await response.text();expect(html).toContain('aentech\\u003c/script>');expect(html).not.toContain('aentech</script>');
+    delete process.env.DOSSIER_DEFAULT_SITE;
+  });
   it('serves both dashboards with query assets and preserves the token login cookie',async()=>{
     const classic=await admin(new Request('https://next.example/api/admin'));
     const next=await admin(new Request('https://next.example/api/admin?ui=next',{headers:{authorization:`Bearer ${TOKEN}`}}));
     expect(await classic.text()).toContain('id="app"');
     const html=await next.text();expect(html).toContain('id="root"');expect(html).toContain('?next_asset=assets/');
     const script=html.match(/src="([^"]+\.js)"/)![1]!;
-    expect((await admin(new Request('https://next.example/api/admin'+script))).headers.get('content-type')).toContain('javascript');
+    const asset=await admin(new Request('https://next.example/api/admin'+script));
+    expect(asset.headers.get('content-type')).toContain('javascript');
+    const js=await asset.text();expect(js).not.toContain('./?next_asset=');
+    const chunk=js.match(/\/api\/admin\?next_asset=assets\/[^\"'` )]+\.js/);
+    if(chunk)expect((await admin(new Request('https://next.example'+chunk[0]))).status).toBe(200);
     const login=await request('login',{token:TOKEN});expect(login.headers.get('set-cookie')).toContain('HttpOnly');
   });
 });
@@ -157,7 +254,14 @@ describe('reference rule boundaries',()=>{
     const graph=buildGraph([],[],[]);
     expect(deriveTasks({graph,sends:[],signals:[],prospects:[],inbox:[],campaigns:null,content:null,overview:null,quality:null,siteHosts:[],timezone:'Pacific/Auckland'})).toEqual({tasks:[],upcoming:[]});
   });
+  it('uses neutral page and deploy defaults with per-site overrides',()=>{
+    expect(pageKey('/services/security')).toBe('/services/security');
+    const catalog=pageCatalog([{label:'Products',match:'/products/*'}]);
+    expect(pageKey('/products/widget',catalog)).toBe('/products/*');
+    expect(pagesFromFiles(['src/components/Team.tsx'])).toEqual(['site-wide']);
+    expect(pagesFromFiles(['src/components/Team.tsx'],'',{file_pages:[{prefix:'src/components/Team',page:'/team'}]})).toEqual(['/team']);
+  });
   it('drops staff-only commits and maps grouped routes',()=>{
-    expect(buildDeploys({deploys:[],commits:[{sha:'abcdef1',at:'2026-12-01T00:00:00Z',title:'Analytics',files:['src/app/page.tsx']}]})).toEqual([]);
+    expect(buildDeploys({deploys:[],commits:[{sha:'abcdef1',at:'2026-12-01T00:00:00Z',title:'Analytics',files:['src/app/page.tsx']}]},'UTC',{ignore_titles:['Analytics']})).toEqual([]);
   });
 });

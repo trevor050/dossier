@@ -9,8 +9,10 @@ import { pageKey as sitePageKey } from './site';
 import type { CampaignsData, ContentData, InboxItem, OverviewData, ProspectRow, QualityData, Send, SendAnalytics } from './types';
 
 const DAY = 86_400_000;
-export const TEAM = ['Trevor', 'Damien', 'Gavin'] as const;
-export type Teammate = (typeof TEAM)[number];
+export let TEAM = ['Unassigned'];
+export let SITE_NAME='';
+export function configureTeam(team:string[],name:string){TEAM=team;SITE_NAME=name;}
+export type Teammate = string;
 
 // ---- stages ----------------------------------------------------------------------------
 

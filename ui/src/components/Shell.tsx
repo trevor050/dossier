@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { fixtureMode } from '../lib/api';
 import { useGraph } from '../lib/data';
 import { clearLast, setMe, undoLast, useLocal } from '../lib/local';
-import { TEAM, STAGES } from '../lib/model';
+import { TEAM, STAGES, SITE_NAME } from '../lib/model';
 import { useRoute } from '../lib/route';
 import { Menu, cx } from './ui';
 
@@ -45,7 +45,7 @@ export function Shell({ children, counts }: { children: ReactNode; counts: Parti
         <div className="mx-auto flex h-14 max-w-[1200px] items-center gap-6 px-4 md:px-6">
           <a href="#/" aria-label="Dossier home" className="flex items-baseline gap-2">
             <span className="text-md font-semibold tracking-[-0.02em]">Dossier</span>
-            <span className="text-sm text-muted">AenTech</span>
+            <span className="text-sm text-muted">{SITE_NAME}</span>
           </a>
           <nav aria-label="Main" className="hidden h-full items-center gap-1 md:flex">
             {NAV.map((n) => (

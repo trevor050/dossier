@@ -6,12 +6,12 @@
 const ATTIO_URL: string | null = null;
 import { addDays, dayKey, dayStart, validTimezone } from '../analytics/range.js';
 import { addBusinessDays, day, firstName, pageLabel, pct, plural, secs, slug, weekday, waveLabel } from './format.js';
-import { pageKey as sitePageKey } from './site.js';
+import { pageKey, pageCatalog } from './site.js';
 import type { CampaignsData, ContentData, InboxItem, OverviewData, ProspectRow, QualityData, Send, SendAnalytics } from './types.js';
 
 const DAY = 86_400_000;
-export const TEAM = ['Trevor', 'Damien', 'Gavin'] as const;
-export type Teammate = (typeof TEAM)[number];
+export const TEAM = ['Unassigned'];
+export type Teammate = string;
 
 // ---- stages ----------------------------------------------------------------------------
 
@@ -216,6 +216,10 @@ export const ACT_NOW = 70;
 
 export type Task = {
   id: string;
+  identity?: unknown[];
+  sourcePeople?: string[];
+  sourceMessage?: string;
+  sourceSids?: string[];
   kind: TaskKind;
   group: 'outreach' | 'inbox' | 'site';
   value: number;
@@ -285,6 +289,8 @@ export type TaskInput = {
   overview: OverviewData | null;
   quality: QualityData | null;
   siteHosts: string[];
+  siteName?: string;
+  pageGroups?: Array<{label:string;match:string}>;
   ref?: number;
   timezone?: string;
   isCold?: (arm: string | null | undefined) => boolean;
@@ -294,6 +300,7 @@ export type Upcoming = { id: string; at: number; text: string; href: string | nu
 
 export function deriveTasks(x: TaskInput): { tasks: Task[]; upcoming: Upcoming[] } {
   const ref = x.ref ?? Date.now();
+  const sitePageKey=(path:string)=>pageKey(path,pageCatalog(x.pageGroups));
   const tz = validTimezone(x.timezone);
   const out: Task[] = [];
   const upcoming: Upcoming[] = [];
@@ -308,7 +315,7 @@ export function deriveTasks(x: TaskInput): { tasks: Task[]; upcoming: Upcoming[]
     const door1 = s.door1;
     const first = firstName(p.name);
     out.push({
-      id: `reply:${p.key}`,
+      id: `reply:${p.key}`, identity:[p.key, s.door2?2:s.door1?1:0,s.replied_at??null], sourcePeople:[p.key],
       kind: 'reply',
       group: 'outreach',
       value: door2 ? 100 : door1 ? 97 : 94,
@@ -324,7 +331,7 @@ export function deriveTasks(x: TaskInput): { tasks: Task[]; upcoming: Upcoming[]
         ...(p.signal?.visits ? [{ at: t(p.signal.last_visit), text: `${plural(p.signal.visits, 'site visit')}, ${secs(p.signal.engaged_seconds)} engaged` }] : []),
       ],
       next: door2 ? 'Book the free check' : 'Answer and book a call',
-      owner: 'Damien',
+      owner: 'Unassigned',
       draft: {
         to: p.email,
         subject: door2 ? `Free security check for ${p.org ?? 'your team'}` : 'Thanks for getting back to us',
@@ -345,7 +352,7 @@ export function deriveTasks(x: TaskInput): { tasks: Task[]; upcoming: Upcoming[]
     const org = orgOfEmail(graph, m.email);
     const who = m.name || m.org || m.email || m.network_org || 'Website visitor';
     out.push({
-      id: `inbox:${m.key}`,
+      id: `inbox:${m.key}`, identity:[m.key], sourceMessage:m.key,
       kind: 'inbox',
       group: 'inbox',
       value: m.delivery === 'send_failed' || m.delivery === 'not_sent' ? 93 : 90,
@@ -361,11 +368,11 @@ export function deriveTasks(x: TaskInput): { tasks: Task[]; upcoming: Upcoming[]
         ...(m.delivery && m.delivery !== 'sent' ? [{ at: null, text: 'Not emailed to the team' }] : []),
       ],
       next: m.email ? `Reply to ${firstName(m.name) || m.email}` : m.phone ? 'Call them back' : 'Read the conversation',
-      owner: 'Damien',
+      owner: 'Unassigned',
       draft: m.email
         ? {
             to: m.email,
-            subject: m.subject ? `Re: ${m.subject}` : `Re: your message to AenTech`,
+            subject: m.subject ? `Re: ${m.subject}` : `Re: your message to ${x.siteName ?? 'the website'}`,
             body: `Hi ${firstName(m.name) || 'there'},\n\nThanks for reaching out. ${m.topic_label ? `Happy to help with ${m.topic_label.toLowerCase()}. ` : ''}Would ${nextTwoDays(ref, tz)} work for a quick call?\n\nBest,\nDamien`,
           }
         : null,
@@ -385,7 +392,7 @@ export function deriveTasks(x: TaskInput): { tasks: Task[]; upcoming: Upcoming[]
     if (!last) continue;
     if (sig?.scanned_own_domain) {
       out.push({
-        id: `scan:${p.key}`,
+        id: `scan:${p.key}`, identity:[p.key,last], sourcePeople:[p.key],
         kind: 'scan',
         group: 'outreach',
         value: 92 * decay(last, ref),
@@ -400,7 +407,7 @@ export function deriveTasks(x: TaskInput): { tasks: Task[]; upcoming: Upcoming[]
           { at: last, text: `${plural(sig.visits, 'visit')}, ${secs(sig.engaged_seconds)} engaged` },
         ],
         next: 'Call today and offer to walk through the results',
-        owner: 'Damien',
+        owner: 'Unassigned',
         draft: {
           to: p.email,
           subject: topicFromPages(['/scan']).subject,
@@ -421,7 +428,7 @@ export function deriveTasks(x: TaskInput): { tasks: Task[]; upcoming: Upcoming[]
     const cold = (x.isCold ?? isCold)(s?.arm);
     const topic = topicFromPages(pages);
     out.push({
-      id: `back:${p.key}:${Math.floor(last / DAY)}`,
+      id: `back:${p.key}:${Math.floor(last / DAY)}`, identity:[p.key,last], sourcePeople:[p.key],
       kind: 'came_back',
       group: 'outreach',
       value: Math.min(89, 55 + score / 3) * decay(last, ref) * Math.min(1, confidence + 0.15),
@@ -438,7 +445,7 @@ export function deriveTasks(x: TaskInput): { tasks: Task[]; upcoming: Upcoming[]
         ...(pr && pr.confidence < 1 ? [{ at: null, text: `Match ${pct(pr.confidence)}: ${pr.reasons.slice(0, 2).join(', ')}` }] : []),
       ],
       next: cold ? 'Follow up while it is fresh' : armKind(s?.arm) === 'partner' ? 'Check in with the partner' : 'Check in on their request',
-      owner: 'Trevor',
+      owner: 'Unassigned',
       draft: {
         to: p.email,
         subject: topic.subject,
@@ -455,7 +462,7 @@ export function deriveTasks(x: TaskInput): { tasks: Task[]; upcoming: Upcoming[]
     if (visited.length < 2 || o.stage >= 3) continue;
     const last = o.lastActivity ?? ref;
     out.push({
-      id: `org:${o.key}:${visited.length}`,
+      id: `org:${o.key}:${visited.length}`, identity:[o.key,2**Math.floor(Math.log2(visited.length))], sourcePeople:visited.map(p=>p.key),
       kind: 'org_cluster',
       group: 'outreach',
       value: 86 * decay(last, ref),
@@ -467,7 +474,7 @@ export function deriveTasks(x: TaskInput): { tasks: Task[]; upcoming: Upcoming[]
       headline: `had ${visited.length} people visit, no reply yet`,
       evidence: visited.slice(0, 4).map((p) => ({ at: p.lastActivity, text: `${p.name ?? p.email ?? 'Someone'}: ${plural(p.signal?.visits ?? p.prospect?.visits ?? 0, 'visit')}` })),
       next: 'Send the next touch now instead of waiting',
-      owner: 'Trevor',
+      owner: 'Unassigned',
       draft: visited[0]?.email
         ? {
             to: visited[0].email,
@@ -502,7 +509,7 @@ export function deriveTasks(x: TaskInput): { tasks: Task[]; upcoming: Upcoming[]
       const arms = countBy(duePending, (s) => s.arm ?? 'No arm');
       const parts = [dueToday.length && `${plural(dueToday.length, 'drafted email')} planned for today`, overdue.length && `${overdue.length} past ${overdue.length === 1 ? 'its' : 'their'} date`].filter(Boolean);
       out.push({
-        id: `send:${wave}:${todayKey}`,
+        id: `send:${wave}:${todayKey}`, identity:[wave,todayKey,overdue.map(s=>s.id).sort()],
         kind: 'send_due',
         group: 'outreach',
         value: overdue.length ? 78 : 72,
@@ -517,7 +524,7 @@ export function deriveTasks(x: TaskInput): { tasks: Task[]; upcoming: Upcoming[]
           ...overdue.slice(0, 3).map((s) => ({ at: t(s.planned_at), text: `${s.org ?? s.email ?? 'Unknown'}: planned, never marked sent` })),
         ],
         next: 'Send them, or move the date in Attio',
-        owner: 'Trevor',
+        owner: 'Unassigned',
         draft: null,
         crm: ATTIO_URL,
         links: [{ label: 'Open wave', href }],
@@ -533,7 +540,7 @@ export function deriveTasks(x: TaskInput): { tasks: Task[]; upcoming: Upcoming[]
     const at = t(c.at);
     if (c.pid || ref - at > 3 * DAY) continue;
     out.push({
-      id: `check:${c.sid}`,
+      id: `check:${c.sid}`, identity:[c.sid],sourceSids:[c.sid],
       kind: 'sender_check',
       group: 'outreach',
       value: 58 * decay(at, ref),
@@ -545,7 +552,7 @@ export function deriveTasks(x: TaskInput): { tasks: Task[]; upcoming: Upcoming[]
       headline: 'checked that our email is real',
       evidence: [{ at, text: `Opened ${c.pages.join(', ')}` }],
       next: 'Look for a reply in the inbox; they are deciding whether to answer',
-      owner: 'Trevor',
+      owner: 'Unassigned',
       draft: null,
       crm: null,
       links: [{ label: 'See the visit', href: `#/site/visits?sid=${encodeURIComponent(c.sid)}` }],
@@ -556,7 +563,7 @@ export function deriveTasks(x: TaskInput): { tasks: Task[]; upcoming: Upcoming[]
   for (const pg of x.content?.pages ?? []) {
     if (pg.views < 40 || pg.exit_rate < 0.6 || pg.entries < pg.views * 0.5) continue;
     out.push({
-      id: `site:exit:${pg.path}`,
+      id: `site:exit:${pg.path}`, identity:["exit",pg.path,pg.exit_rate>=.9?90:pg.exit_rate>=.8?80:60],
       kind: 'site_fix',
       group: 'site',
       value: 40 + Math.min(20, pg.views / 20),
@@ -571,7 +578,7 @@ export function deriveTasks(x: TaskInput): { tasks: Task[]; upcoming: Upcoming[]
         { at: null, text: `${plural(pg.conversions_here, 'conversion')} start here` },
       ],
       next: 'Fix the top of the page before the next wave lands',
-      owner: 'Trevor',
+      owner: 'Unassigned',
       draft: null,
       crm: null,
       links: [{ label: 'Page scorecard', href: `#/site/page?p=${encodeURIComponent(sitePageKey(pg.path))}` }],
@@ -580,7 +587,7 @@ export function deriveTasks(x: TaskInput): { tasks: Task[]; upcoming: Upcoming[]
   for (const v of x.quality?.vitals ?? []) {
     if (v.metric !== 'LCP' || v.p75 == null || v.samples < 20 || v.p75 <= v.good) continue;
     out.push({
-      id: `site:lcp`,
+      id: `site:lcp`, identity:["lcp",v.p75>v.poor?"poor":"needs improvement"],
       kind: 'site_fix',
       group: 'site',
       value: v.p75 > v.poor ? 62 : 48,
@@ -595,7 +602,7 @@ export function deriveTasks(x: TaskInput): { tasks: Task[]; upcoming: Upcoming[]
         .slice(0, 3)
         .map((p) => ({ at: null, text: `${pageLabel(p.path)}: ${((p.lcp ?? 0) / 1000).toFixed(1)}s` })),
       next: 'Under 2.5s is the bar; fix the slowest landing page first',
-      owner: 'Trevor',
+      owner: 'Unassigned',
       draft: null,
       crm: null,
       links: [],
@@ -607,7 +614,7 @@ export function deriveTasks(x: TaskInput): { tasks: Task[]; upcoming: Upcoming[]
     const sample = raw.match(/\s*\(n=([^)]+)\)/);
     const text = raw.replace(/\s*\(n=[^)]+\)/, '');
     out.push({
-      id: `site:insight:${slug(text).slice(0, 40)}`,
+      id: `site:insight:${slug(text).slice(0, 40)}`, identity:["insight",i.category,i.page??null,Math.floor(i.score/25)],
       kind: 'site_fix',
       group: 'site',
       value: 35 + i.score / 5,
@@ -619,7 +626,7 @@ export function deriveTasks(x: TaskInput): { tasks: Task[]; upcoming: Upcoming[]
       headline: text,
       evidence: sample ? [{ at: null, text: `Sample: ${sample[1]!.replace(/\s*\/\s*/g, ' vs ')} visits` }] : [],
       next: i.category === 'Mobile' ? 'Check the home page on a phone before the next wave' : 'Look into it',
-      owner: 'Trevor',
+      owner: 'Unassigned',
       draft: null,
       crm: null,
       links: [{ label: i.page ? 'Page scorecard' : 'Site problems', href: i.page ? `#/site/page?p=${encodeURIComponent(sitePageKey(i.page))}` : '#/site/problems' }],
@@ -631,7 +638,7 @@ export function deriveTasks(x: TaskInput): { tasks: Task[]; upcoming: Upcoming[]
   for (const c of x.overview?.channels ?? []) {
     if (!k || c.conversions < 5 || c.visits < 30 || c.conversion_rate < k.conversion_rate * 2) continue;
     out.push({
-      id: `opp:${c.channel}`,
+      id: `opp:${c.channel}`, identity:[c.channel],
       kind: 'opportunity',
       group: 'site',
       value: 42,
@@ -643,7 +650,7 @@ export function deriveTasks(x: TaskInput): { tasks: Task[]; upcoming: Upcoming[]
       headline: `convert ${(c.conversion_rate / k.conversion_rate).toFixed(1)}× the site average`,
       evidence: [{ at: null, text: `${c.conversions} of ${c.visits} visits converted vs ${pct(k.conversion_rate)} overall` }],
       next: `Put more into ${c.channel.toLowerCase()}`,
-      owner: 'Trevor',
+      owner: 'Unassigned',
       draft: null,
       crm: null,
       links: [],

@@ -14,10 +14,10 @@ import type {
   SendAnalytics,
   VisitsData,
 } from './types';
-import { viewsOf, pageStats, paths, problems, type Strip, type Deploy, type Compare, type PageStat, type PathRow, type Problem } from './site';
-import { configureArms, type Org, type Person, type Task, type Upcoming } from './model';
+import { configurePages, viewsOf, pageStats, paths, problems, type Strip, type Deploy, type Compare, type PageStat, type PathRow, type Problem } from './site';
+import { configureTeam, configureArms, type Org, type Person, type Task, type Upcoming } from './model';
 import { configureTimezone } from './format';
-import { hydrateTaskStates, type TaskState } from './local';
+import { hydrateTaskStates, type TaskState, type TaskPatch } from './local';
 
 /** `?fixtures=1` (or VITE_FIXTURES=1) serves synthetic data; `?fixtures=worst` the stress set. */
 export const fixtureMode: 'off' | 'demo' | 'worst' | 'empty' = (() => {
@@ -27,7 +27,7 @@ export const fixtureMode: 'off' | 'demo' | 'worst' | 'empty' = (() => {
   return 'off';
 })();
 
-export const SITE = new URLSearchParams(location.search).get('site') ?? import.meta.env.VITE_SITE ?? 'aentech';
+export const SITE = new URLSearchParams(location.search).get('site') ?? import.meta.env.VITE_SITE ?? window.__DOSSIER_DEFAULT_SITE__ ?? 'default';
 export const ATTIO_URL: string | null = import.meta.env.VITE_ATTIO_URL ?? null;
 
 /** Same-origin admin API. In production Dossier serves this app at its admin path. */
@@ -57,6 +57,8 @@ export async function get<T>(route: string, params: Record<string, string | numb
   }
   const data = await res.json();
   if (data.timezone) configureTimezone(data.timezone);
+  if (data.page_groups)configurePages(data.page_groups);
+  if (data.team)configureTeam(data.team,data.site_name??'');
   return data as T;
 }
 
@@ -153,18 +155,18 @@ export const useServerTasks = () => useQuery({queryKey:['tasks',SITE],enabled:fi
   return data;
 },staleTime:5000,refetchInterval:10000});
 
-export async function postTask(id:string,state:TaskState|null) {
+export async function postTask(id:string,patch:TaskPatch) {
   const res=await fetch(`${BASE}?${new URLSearchParams({api:'task',site:SITE})}`,{method:'POST',credentials:'same-origin',headers:{'content-type':'application/json'},
-    body:JSON.stringify({id,state:state?.state??null,until:state?.until??null,owner:state?.owner??null})});
+    body:JSON.stringify({id,...patch})});
   if (!res.ok) throw new ApiError(res.status,'Could not save task state. Your change was rolled back.');
 }
 
-export type SiteData = {total:number;stories:VisitsData['stories'];pages:Array<PageStat & {verdict?:string;from:PageDetail['from'];clicks:PageDetail['clicks'];strip:Strip|null}>;strips:Strip[];paths:{converting:PathRow[];convertingTotal:number;leaving:PathRow[];leavingTotal:number};problems:Problem[];quality:QualityData;truncated:boolean};
+export type SiteData = {total:number;stories?:VisitsData['stories'];summary:{visits:number;people:number;converted:number;deep:number};pages:Array<PageStat & {verdict?:string;from:PageDetail['from'];clicks:PageDetail['clicks'];strip:Strip|null}>;strips:Strip[];paths:{converting:PathRow[];convertingTotal:number;leaving:PathRow[];leavingTotal:number};problems:Problem[];quality:QualityData;truncated:boolean};
 export const useSiteReport=(range:Range,seg?:string)=>useQuery({queryKey:['site-report',SITE,range,seg??''],queryFn:async()=>{
   if (fixtureMode==='off') return get<SiteData>('analytics.site',{range,seg});
   const [visits,attention,quality]=await Promise.all([get<VisitsData>('analytics.visits',{range,seg}),get<AttentionData>('analytics.attention',{range,seg}),get<QualityData>('analytics.quality',{range,seg})]);
   const pages=pageStats(viewsOf(visits.stories));
-  return {total:visits.total,stories:visits.stories,pages,strips:attention.strips??[],paths:paths(visits.stories),problems:problems(pages,quality),quality,truncated:false} as SiteData;
+  return {total:visits.total,summary:{visits:visits.total,people:0,converted:visits.stories.filter(s=>s.conversions.length).length,deep:visits.stories.filter(s=>s.steps.filter(x=>x.kind==='page').length>1||(s.engaged??0)>=30).length},stories:visits.stories,pages,strips:attention.strips??[],paths:paths(visits.stories),problems:problems(pages,quality),quality,truncated:false} as SiteData;
 },staleTime:STALE});
 export const useCompare=(at:string|undefined,days:number,seg?:string,path?:string)=>useQuery({queryKey:['compare',SITE,at,days,seg??'',path??''],enabled:!!at&&fixtureMode==='off',queryFn:()=>get<{comparisons:Compare[]}>('analytics.compare',{at,days,seg,path}),staleTime:STALE});
 
@@ -173,3 +175,7 @@ export const useServerGraph=()=>useQuery({queryKey:['graph',SITE],queryFn:async(
   configureArms(data.non_cold_arms);
   return data;
 },staleTime:STALE});
+
+export const useSiteVisits=(range:Range,seg:string|undefined,filters:{page_group?:string;path_id?:string;sid?:string;mode?:string},offset=0)=>useQuery({
+ queryKey:['site-visits',SITE,range,seg??'',filters,offset],queryFn:()=>get<VisitsData>('analytics.visits',{range,seg,...filters,offset}),staleTime:STALE,
+});

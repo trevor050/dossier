@@ -3,7 +3,7 @@ import { graphReport, wavesReport, orgReport } from '../dashboard/graph.js';
 import { listTasks, updateTask } from '../dashboard/tasks.js';
 import { listDeploys } from '../dashboard/deploys.js';
 import { compareReport, siteReport } from '../dashboard/site-report.js';
-import { KEY_PAGES } from '../dashboard/site.js';
+
 import { ADMIN_ASSETS } from '../../generated/admin-assets.js';
 import { getConfig, MIN_ADMIN_TOKEN_LENGTH, type DossierConfig } from '../config.js';
 import { getDb, type Db } from '../db.js';
@@ -203,7 +203,15 @@ export function createAdminHandler(options: AdminOptions = {}): Handler {
     const nextAsset = url.searchParams.get('next_asset');
     if (nextAsset) {
       const a = NEXT_ASSETS[nextAsset];
-      return a ? new Response(Buffer.from(a.body,'base64'),{headers:{'content-type':a.type,'cache-control':'private, max-age=31536000, immutable','x-content-type-options':'nosniff'}}) : text('Not found',404);
+      if(!a)return text('Not found',404);
+      let body=Buffer.from(a.body,'base64');
+      if(/javascript|css/.test(a.type)) {
+        // './?' is a valid module specifier, but drops the final admin path segment.
+        // Resolve it at the serving mount so chunks and CSS fonts stay on this handler.
+        const mount=url.pathname.split('/').map(p=>encodeURIComponent(decodeURIComponent(p))).join('/');
+        body=Buffer.from(body.toString().replaceAll('./?next_asset=',mount+'?next_asset='));
+      }
+      return new Response(body,{headers:{'content-type':a.type,'cache-control':'private, max-age=31536000, immutable','x-content-type-options':'nosniff'}});
     }
     const assetName = url.searchParams.get('asset');
     if (assetName) return asset(assetName);
@@ -212,7 +220,7 @@ export function createAdminHandler(options: AdminOptions = {}): Handler {
       if (req.method !== 'GET') return text('Method not allowed',405);
       if (url.searchParams.get('ui') !== 'next') return page(demo);
       const auth = await authenticate(req,getConfig(),demo,jwks);
-      return auth.ok ? new Response(NEXT_HTML,{headers:{...PAGE_HEADERS,'content-type':'text/html; charset=utf-8'}}) : page(demo);
+      return auth.ok ? new Response(NEXT_HTML.replace('<head>','<head><script>window.__DOSSIER_DEFAULT_SITE__='+JSON.stringify(process.env.DOSSIER_DEFAULT_SITE??'default').replaceAll('<','\\u003c')+';</script>'),{headers:{...PAGE_HEADERS,'content-type':'text/html; charset=utf-8'}}) : page(demo);
     }
 
     const base = getConfig();
@@ -321,7 +329,9 @@ export function createAdminHandler(options: AdminOptions = {}): Handler {
               const span = Number(url.searchParams.get('days') ?? 14);
               const path = q(url,'path');
               if (!Number.isFinite(at) || ![7,14,30].includes(span) || at>Date.now()) return json({error:'invalid comparison window'},{status:400});
-              return json(await compareReport(db,opts,at,span,path ? [path] : KEY_PAGES.map((p)=>p.key)));
+              const known=(await siteReport(db,opts)).pages.map(p=>p.key);
+              if(path&&!known.includes(path))return json({error:'unknown comparison page'},{status:400});
+              return json(await compareReport(db,opts,at,span,path ? [path] : known));
             }
             case 'analytics.brief':
               return json(await explore.brief(db, opts));
@@ -335,7 +345,7 @@ export function createAdminHandler(options: AdminOptions = {}): Handler {
                   channel: q(url, 'src'),
                   group: q(url, 'group'),
                   offset: Number(url.searchParams.get('offset') ?? 0) || 0,
-                  sid: q(url, 'sid'),
+                  sid: q(url, 'sid'), pageGroup:q(url,'page_group'),pathId:q(url,'path_id'),mode:q(url,'mode'),
                 }),
               );
             case 'analytics.segments':
@@ -449,7 +459,7 @@ export function createAdminHandler(options: AdminOptions = {}): Handler {
 
       if (req.method !== 'POST') return text('Method not allowed', 405);
       if (!sameOrigin(req)) return text('Forbidden', 403);
-      if (demo && ['delete', 'prune', 'settings', 'inbox_delete', 'outreach_import'].includes(route)) {
+      if (demo && ['delete', 'prune', 'settings', 'inbox_delete', 'outreach_import', 'task'].includes(route)) {
         return json({ error: 'Disabled in demo mode' }, { status: 403 });
       }
       const body = await readJsonObject(req, route === 'outreach_import' ? IMPORT_BODY_BYTES : 16_384);
