@@ -202,8 +202,22 @@ export function deviceMismatch(v: Pick<TierFacts, 'device' | 'signals'>): string
   const mobileOs = d.os === 'iOS' || d.os === 'Android';
   if (mobileOs && v.signals?.touch === false) return 'phone or tablet browser without touch support';
   // A browser that reports touch is not a desktop pretending to be a phone (Android TVs, big tablets).
-  if (v.signals?.touch !== true && ((d.os === 'iOS' && (d.width ?? 0) > 1400) || (d.os === 'Android' && (d.width ?? 0) > 1600))) return 'phone or tablet browser with a desktop-size window';
+  // iOS wider than any iPhone or iPad is `impossibleDevice` (hard), not a diagnostic.
+  if (v.signals?.touch !== true && d.os === 'Android' && (d.width ?? 0) > 1600) return 'phone or tablet browser with a desktop-size window';
   return null;
+}
+
+/**
+ * Widest window an iOS browser can report, in CSS px: iPhones top out near 932 (landscape) and
+ * iPads at 1376 (13" Pro, landscape). AenTech's beacon reports old-UA iPads as "iOS" too, so the
+ * cut sits above every iPad rather than at the iPhone's 1000.
+ */
+export const MAX_IOS_WIDTH = 1400;
+
+/** A device that cannot exist: an iOS browser with a desktop-size window. Hard evidence on its own. */
+export function impossibleDevice(v: Pick<TierFacts, 'device'>): string | null {
+  const d = v.device;
+  return d?.os === 'iOS' && d.type !== 'desktop' && (d.width ?? 0) > MAX_IOS_WIDTH ? 'iPhone or iPad browser with a window wider than any iPhone or iPad' : null;
 }
 
 const offsetFormats = new Map<string, Intl.DateTimeFormat | null>();
@@ -263,6 +277,8 @@ export function tierOf(v: TierFacts, homeCountries: string[], allow?: ReadonlySe
   if (v.isBot) return ['bot', 'known bot user agent, or flagged as automated by the tracker'];
   if (v.signals?.webdriver) return ['automated', 'browser reported navigator.webdriver (driven by automation)'];
   if ([...v.conversions.values()].some((c) => c.confirmed)) return ['converted', 'the server confirmed a conversion (a contact form it accepted)'];
+  const impossible = impossibleDevice(v);
+  if (impossible) return ['automated', impossible];
   const net = v.netVerdict !== undefined && !allow ? v.netVerdict : networkVerdict(v, allow);
   if (net?.exclude && !human && (net.strict || !readTheSite(v))) {
     return ['datacenter', `${net.label}; ${NO_INPUT}${net.strict ? '' : ' or reading'}${pokes}`];

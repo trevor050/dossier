@@ -180,20 +180,38 @@ describe('quality tiers: automated browsers (P2: diagnostics need corroboration)
     expect(reason).toContain('navigator.webdriver');
   });
 
+  it('an impossible device is hard evidence: the daily 04:30-05:00 UTC fake iPhone (iOS Safari, 1920px window)', () => {
+    // As logged every night since Nov 16: one page, about 0.6 s or no timing, no input, no ASN.
+    for (const [start, engaged] of [['2026-11-16T04:38:00Z', 0.6], ['2026-11-18T05:36:00Z', 1.4], ['2026-11-17T04:46:00Z', null]] as const) {
+      const v = visit({ start: Date.parse(start), device: phone1920, engaged, views: [{ path: '/', ts: 1, active: engaged, scroll: null, sections: null }] });
+      const [t, reason] = tierOf(v, ['US']);
+      expect(t).toBe('automated');
+      expect(reason).toContain('wider than any iPhone or iPad');
+    }
+    // Hard: real-looking interaction does not rescue it; a server-confirmed conversion still does.
+    expect(tier(visit({ device: phone1920, interactions: 3, signals: signals({ evidence: 3 }) }))).toBe('automated');
+    expect(tier(visit({ device: phone1920, conversions: new Map([['contact', { ts: 1, page: '/contact', confirmed: true }]]) }))).toBe('converted');
+    // Real iPhones and iPads (old iPad UAs report iOS; landscape tops out at 1376 px) are not touched.
+    for (const width of [320, 430, 932, 1024, 1366, 1400]) expect(tier(visit({ device: { type: 'mobile', os: 'iOS', browser: 'Safari', width } }))).toBe('engaged');
+    expect(tier(visit({ device: { type: 'desktop', os: 'macOS', browser: 'Safari', width: 1920 } }))).toBe('engaged');
+  });
+
   it('one diagnostic alone never excludes', () => {
-    expect(deviceMismatch(visit({ device: phone1920 }))).toContain('desktop-size window');
-    expect(tier(visit({ device: phone1920, engaged: 0.6 }))).toBe('bounced');
+    const android1920 = { type: 'mobile', os: 'Android', browser: 'Chrome', width: 1920 };
+    expect(deviceMismatch(visit({ device: android1920 }))).toContain('desktop-size window');
+    expect(tier(visit({ device: android1920, engaged: 0.6 }))).toBe('bounced');
     expect(tier(visit({ device: { type: 'mobile', os: 'iOS', browser: 'Safari', width: 390 }, signals: signals({ touch: false }) }))).toBe('engaged');
     expect(tier(visit({ device: { type: 'desktop', os: 'Other', browser: 'Other', width: 780 } }))).toBe('engaged');
     expect(tier(visit({ start: at, signals: signals(skew) }))).toBe('engaged');
   });
 
   it('two independent diagnostics with no interaction exclude, and any real interaction keeps the visit', () => {
-    const [t, reason] = tierOf({ ...visit({ start: at, device: phone1920, signals: signals(skew) }), signals: { ...signals(skew), flags: automationFlags(visit({ start: at, device: phone1920, signals: signals(skew) }), null) } } as Visit, ['US']);
+    const android1920 = { type: 'mobile', os: 'Android', browser: 'Chrome', width: 1920 };
+    const [t, reason] = tierOf({ ...visit({ start: at, device: android1920, signals: signals(skew) }), signals: { ...signals(skew), flags: automationFlags(visit({ start: at, device: android1920, signals: signals(skew) }), null) } } as Visit, ['US']);
     expect(t).toBe('automated');
     expect(reason).toContain('desktop-size window + browser time zone');
     expect(tier(visit({ device: { type: 'desktop', os: 'Other', browser: 'Other', width: 780 }, interactions: 1, signals: signals({ implausible: 1 }) }))).toBe('automated');
-    expect(tier(visit({ start: at, device: phone1920, interactions: 1, signals: signals({ ...skew, evidence: 1 }) }))).toBe('engaged');
+    expect(tier(visit({ start: at, device: android1920, interactions: 1, signals: signals({ ...skew, evidence: 1 }) }))).toBe('engaged');
   });
 
   it('a touch-enabled Android at 1920px is not a spoofed device', () => {
