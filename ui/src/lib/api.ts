@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query';
+import { useQueries, useQuery } from '@tanstack/react-query';
 import type {
   AcquisitionData,
   CampaignsData,
@@ -176,6 +176,12 @@ export const useServerGraph=()=>useQuery({queryKey:['graph',SITE],queryFn:async(
   return data;
 },staleTime:STALE});
 
+/** Full stories for specific visits (org pages), any age. */
+export const useVisitStories = (sids: string[]) =>
+  useQueries({
+    queries: sids.map((sid) => ({ queryKey: ['visit-story', SITE, sid], queryFn: () => get<VisitsData>('analytics.visits', { range: 'all', sid }), staleTime: STALE })),
+    combine: (rs) => new Map(rs.flatMap((r) => r.data?.stories ?? []).map((s) => [s.sid, s] as const)),
+  });
 export const useSiteVisits=(range:Range,seg:string|undefined,filters:{page_group?:string;path_id?:string;sid?:string;mode?:string},offset=0)=>useQuery({
  queryKey:['site-visits',SITE,range,seg??'',filters,offset],queryFn:()=>get<VisitsData>('analytics.visits',{range,seg,...filters,offset}),staleTime:STALE,
 });

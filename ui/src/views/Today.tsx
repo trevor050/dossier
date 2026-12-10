@@ -1,10 +1,11 @@
 import { AlarmClock, Check, CheckCheck, CircleSlash, ExternalLink, Eye, Inbox, MailCheck, MessageSquareReply, MoreHorizontal, PenLine, ScanSearch, Send, TrendingUp, UserRound, Users, Wrench, type LucideIcon } from 'lucide-react';
 import { useMemo, useState, type ReactNode } from 'react';
 import { ArmSnapshot } from './Outreach';
+import { visitTrail } from '../components/VisitDetail';
 import { Button, CopyButton, Empty, ErrorNote, LinkButton, ListSkeleton, Menu, Segmented, cx } from '../components/ui';
 import { useTasks } from '../lib/data';
 import { useOverview, useSiteVisits } from '../lib/api';
-import { int, pageLabel, plural, secs } from '../lib/format';
+import { int, plural, secs } from '../lib/format';
 import { TZ, tomorrow, ago, day, dayTime, until } from '../lib/format';
 import { isHidden, setTask, useLocal, type TaskState } from '../lib/local';
 import { ACT_NOW, KIND_LABEL, TEAM, type Task, type TaskKind } from '../lib/model';
@@ -359,14 +360,13 @@ function SiteToday() {
           {stories.length > 0 ? (
             <ul className="mt-3 flex flex-col gap-1.5">
               {stories.slice(0, 5).map((s) => {
-                const pages = s.steps.filter((x) => x.kind === 'page').map((x) => (x.kind === 'page' ? x.label || pageLabel(x.path) : ''));
-                const trail = pages.filter((p, i) => p !== pages[i - 1]);
+                const trail = visitTrail(s);
                 return (
                   <li key={s.sid} className="flex gap-2">
                     <span className="num w-14 shrink-0 text-muted">{ago(s.start)}</span>
                     <a href={`#/site/visits?r=today&sid=${encodeURIComponent(s.sid)}`} className="link min-w-0 truncate">
                       {trail.slice(0, 4).join(' › ')}
-                      {s.engaged != null && <span className="text-muted"> · {secs(s.engaged)}</span>}
+                      {s.engaged != null && <span className="text-muted">, {secs(s.engaged)}</span>}
                     </a>
                   </li>
                 );
