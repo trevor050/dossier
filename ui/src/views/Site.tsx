@@ -1,0 +1,785 @@
+import { ChevronRight } from 'lucide-react';
+import { useMemo, useState, type ReactNode } from 'react';
+import { DailyBars } from '../components/DailyBars';
+import { Empty, ErrorNote, ListSkeleton, Segmented, Skeleton, cx } from '../components/ui';
+import { useAllVisits, useAttention, useDeploys, useOverview, usePageDetail, useQuality, type DeploysRaw } from '../lib/api';
+import { ago, day, dayTime, int, pageLabel, plural, secs } from '../lib/format';
+import { patchQuery, useRoute } from '../lib/route';
+import {
+  KEY_PAGES,
+  MIN_COMPARE,
+  MIN_VIEWS,
+  OUTCOME_LABEL,
+  QUICK_S,
+  compareAround,
+  keyLabel,
+  pageKey,
+  pageStats,
+  pagesFromFiles,
+  paths,
+  problems,
+  verdict,
+  viewsOf,
+  type Deploy,
+  type Outcome,
+  type PageStat,
+  type PathRow,
+  type Strip,
+} from '../lib/site';
+import type { Range, Story } from '../lib/types';
+import { Explore } from './Explore';
+
+const SECTIONS = [
+  { id: 'pages', label: 'Pages' },
+  { id: 'paths', label: 'Paths' },
+  { id: 'changes', label: 'Changes' },
+  { id: 'problems', label: 'Problems' },
+  { id: 'visits', label: 'Visits' },
+  { id: 'raw', label: 'Raw' },
+] as const;
+
+const OUTCOME_ORDER: Outcome[] = ['quick', 'read', 'untimed', 'onward', 'converted'];
+const OUTCOME_FILL: Record<Outcome, string> = {
+  quick: 'bg-ink-2',
+  read: 'bg-ink-2/55',
+  untimed: 'hatch',
+  onward: 'bg-bar-soft ring-1 ring-inset ring-rule-2',
+  converted: 'bg-accent',
+};
+
+type Lens = 'all' | 'target';
+
+function useSiteData(range: Range, lens: Lens) {
+  const seg = lens === 'target' ? 'target' : undefined;
+  const visits = useAllVisits(range, seg);
+  const attention = useAttention(range, seg);
+  const stories = useMemo(() => visits.data?.stories ?? [], [visits.data]);
+  const views = useMemo(() => viewsOf(stories), [stories]);
+  const stats = useMemo(() => pageStats(views), [views]);
+  const strips = useMemo(() => new Map((attention.data?.strips ?? []).map((s) => [pageKey(s.path), s])), [attention.data]);
+  return { visits, stories, views, stats, strips, seg };
+}
+
+export function Site({ section }: { section: string | undefined }) {
+  const route = useRoute();
+  const range = (route.query.get('r') as Range) || '90d';
+  const lens = (route.query.get('lens') as Lens) || 'all';
+  const sec = section === 'page' ? 'page' : (SECTIONS.find((s) => s.id === section)?.id ?? 'pages');
+  const data = useSiteData(range, lens);
+  const keep = (extra: Record<string, string> = {}) => {
+    const q = new URLSearchParams(extra);
+    if (range !== '90d') q.set('r', range);
+    if (lens !== 'all') q.set('lens', lens);
+    const s = q.toString();
+    return s ? `?${s}` : '';
+  };
+
+  return (
+    <div>
+      <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
+        <nav aria-label="Site" className="-mx-1 flex max-w-full gap-0.5 overflow-x-auto px-1 [scrollbar-width:none]">
+          {SECTIONS.map((s) => (
+            <a
+              key={s.id}
+              href={`#/site/${s.id}${keep()}`}
+              aria-current={sec === s.id || (sec === 'page' && s.id === 'pages') ? 'page' : undefined}
+              className={cx(
+                'rounded-[var(--radius-input)] px-3 py-1.5 text-md whitespace-nowrap',
+                sec === s.id || (sec === 'page' && s.id === 'pages') ? 'bg-paper-2 font-semibold' : 'text-muted hover:text-ink',
+                s.id === 'raw' && 'text-sm',
+              )}
+            >
+              {s.label}
+            </a>
+          ))}
+        </nav>
+        <div className="flex flex-wrap items-center gap-2">
+          <Segmented<Lens>
+            label="Who"
+            value={lens}
+            onChange={(v) => patchQuery({ lens: v === 'all' ? null : v })}
+            options={[
+              { value: 'all', label: 'Everyone' },
+              { value: 'target', label: 'Target buyers' },
+            ]}
+          />
+          <Segmented<Range>
+            label="Date range"
+            value={range}
+            onChange={(v) => patchQuery({ r: v === '90d' ? null : v })}
+            options={[
+              { value: '30d', label: '30 days' },
+              { value: '90d', label: '90 days' },
+              { value: 'all', label: 'All' },
+            ]}
+          />
+        </div>
+      </div>
+
+      {lens === 'target' && data.visits.data && <TargetNote n={data.visits.data.total} />}
+
+      {sec === 'raw' ? (
+        <Explore section={route.query.get('t') ?? 'sources'} embedded />
+      ) : data.visits.error ? (
+        <ErrorNote error={data.visits.error} retry={() => void data.visits.refetch()} />
+      ) : data.visits.isPending ? (
+        <ListSkeleton rows={6} />
+      ) : sec === 'pages' ? (
+        <Pages data={data} keep={keep} />
+      ) : sec === 'page' ? (
+        <PageView data={data} range={range} pageKeyParam={route.query.get('p') ?? '/'} keep={keep} />
+      ) : sec === 'paths' ? (
+        <Paths stories={data.stories} />
+      ) : sec === 'changes' ? (
+        <Changes data={data} range={range} />
+      ) : sec === 'problems' ? (
+        <Problems data={data} range={range} keep={keep} />
+      ) : (
+        <Visits stories={data.stories} />
+      )}
+    </div>
+  );
+}
+
+function TargetNote({ n }: { n: number }) {
+  if (n > 0) return <p className="mb-5 text-sm text-muted">Showing {plural(n, 'visit')} from target organizations (schools, towns, government).</p>;
+  return (
+    <p className="mb-5 max-w-[70ch] text-sm text-warn">
+      No visits matched a target organization in this range. Most visitor networks have no organization name yet, so this lens finds almost nothing until network names resolve.
+    </p>
+  );
+}
+
+type Data = ReturnType<typeof useSiteData>;
+
+// ---- Pages -------------------------------------------------------------------------------
+
+function OutcomeLegend() {
+  return (
+    <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted" aria-label="Legend">
+      {OUTCOME_ORDER.map((o) => (
+        <span key={o} className="flex items-center gap-1.5">
+          <span className={cx('size-2.5 rounded-[2px]', OUTCOME_FILL[o])} />
+          {OUTCOME_LABEL[o]}
+        </span>
+      ))}
+    </div>
+  );
+}
+
+function OutcomeBar({ p, className }: { p: PageStat; className?: string }) {
+  return (
+    <div className={cx('flex h-2.5 w-full gap-[2px] overflow-hidden rounded-[3px]', className)} role="img" aria-label={OUTCOME_ORDER.map((o) => `${OUTCOME_LABEL[o]}: ${p.outcomes[o]}`).join(', ')}>
+      {OUTCOME_ORDER.filter((o) => p.outcomes[o] > 0).map((o) => (
+        <span key={o} title={`${OUTCOME_LABEL[o]}: ${p.outcomes[o]} of ${p.views}`} className={OUTCOME_FILL[o]} style={{ flex: p.outcomes[o] }} />
+      ))}
+    </div>
+  );
+}
+
+function Pages({ data, keep }: { data: Data; keep: (x?: Record<string, string>) => string }) {
+  const byKey = new Map(data.stats.map((s) => [s.key, s]));
+  const key = KEY_PAGES.map((k) => byKey.get(k.key) ?? emptyStat(k.key)).filter(Boolean);
+  const others = data.stats.filter((s) => !KEY_PAGES.some((k) => k.key === s.key) && s.views >= 3).sort((a, b) => b.views - a.views);
+  const visits = data.visits.data!.total;
+  return (
+    <div className="max-w-[980px]">
+      <h1 className="sr-only">Pages</h1>
+      <p className="mb-1 text-lg">
+        <span className="num font-semibold">{int(visits)}</span> likely-human visits, <span className="num font-semibold">{int(data.views.length)}</span> page views.
+      </p>
+      <p className="mb-5 text-sm text-muted">Each bar splits a page's views by what happened next. Counts, not rates; pages under {MIN_VIEWS} views get no verdict.</p>
+      <OutcomeLegend />
+      <ul className="mt-4 divide-y divide-rule border-y border-rule">
+        {key.map((p) => (
+          <ScoreRow key={p.key} p={p} strip={data.strips.get(p.key)} href={`#/site/page${keep({ p: p.key })}`} />
+        ))}
+      </ul>
+      {others.length > 0 && (
+        <details className="mt-8">
+          <summary className="cursor-pointer text-sm text-muted hover:text-ink">Other pages ({others.length})</summary>
+          <ul className="mt-2 divide-y divide-rule border-y border-rule">
+            {others.map((p) => (
+              <ScoreRow key={p.key} p={p} strip={data.strips.get(p.key)} href={`#/site/page${keep({ p: p.key })}`} />
+            ))}
+          </ul>
+        </details>
+      )}
+    </div>
+  );
+}
+
+function emptyStat(key: string): PageStat {
+  return { key, label: keyLabel(key), views: 0, visits: 0, entries: 0, outcomes: { quick: 0, read: 0, onward: 0, converted: 0, untimed: 0 }, medianSeconds: null, next: [], mobile: { views: 0, quick: 0 }, desktop: { views: 0, quick: 0 }, paths: [] };
+}
+
+function ScoreRow({ p, strip, href }: { p: PageStat; strip: Strip | undefined; href: string }) {
+  return (
+    <li>
+      <a href={href} className="group grid grid-cols-[minmax(0,1fr)_auto] gap-x-6 gap-y-1.5 py-3.5 md:grid-cols-[11rem_minmax(0,1fr)_6rem]">
+        <span className="min-w-0">
+          <span className="block font-semibold group-hover:underline group-hover:decoration-rule-2 group-hover:underline-offset-3">{p.label}</span>
+          <span className="num block text-xs text-muted">
+            {p.views} views, {p.entries} entries
+          </span>
+        </span>
+        <span className="col-span-2 min-w-0 md:col-span-1 md:row-start-1 md:col-start-2">
+          {p.views > 0 ? <OutcomeBar p={p} className="mt-1.5" /> : <span className="mt-1 block h-2.5 rounded-[3px] bg-paper-2" />}
+          <span className="mt-2 block text-sm text-ink-2">{p.views ? verdict(p, strip) : 'No views in this range.'}</span>
+        </span>
+        <span className="num col-start-2 row-start-1 text-right text-sm text-muted md:col-start-3">{p.medianSeconds != null ? `${secs(p.medianSeconds)} median` : ''}</span>
+      </a>
+    </li>
+  );
+}
+
+// ---- Page detail -------------------------------------------------------------------------
+
+function PageView({ data, range, pageKeyParam, keep }: { data: Data; range: Range; pageKeyParam: string; keep: (x?: Record<string, string>) => string }) {
+  const p = data.stats.find((s) => s.key === pageKeyParam) ?? emptyStat(pageKeyParam);
+  const strip = data.strips.get(pageKeyParam) ?? null;
+  const mainPath = pageKeyParam.endsWith('/*') ? (p.paths[0]?.[0] ?? null) : pageKeyParam;
+  const detail = usePageDetail(mainPath, range, data.seg);
+  const deploys = useDeploys();
+  const touched = useMemo(() => buildDeploys(deploys.data).filter((d) => d.pages.includes(pageKeyParam) || d.pages.includes('site-wide')), [deploys.data, pageKeyParam]);
+  const recent = touched[0];
+  const cmp = recent ? compareAround(data.views, Date.parse(recent.at), 14, [pageKeyParam])[0] : null;
+  const pageStories = data.stories.filter((s) => s.steps.some((x) => x.kind === 'page' && pageKey(x.path) === pageKeyParam));
+
+  return (
+    <div>
+      <a href={`#/site/pages${keep()}`} className="link text-sm text-muted">
+        Pages
+      </a>
+      <h1 className="mt-1 text-xl font-semibold tracking-[-0.02em]">{p.label}</h1>
+      <p className="mt-1 max-w-[70ch] text-md text-ink-2">{p.views ? verdict(p, strip) : 'No views in this range.'}</p>
+
+      <div className="mt-6 grid gap-x-12 gap-y-10 lg:grid-cols-[minmax(0,1fr)_320px]">
+        <div className="min-w-0">
+          <h2 className="mb-3 font-medium">What happened after a view</h2>
+          {p.views > 0 && <OutcomeBar p={p} className="h-3" />}
+          <dl className="mt-3 grid grid-cols-[minmax(0,1fr)_auto] gap-y-1.5 text-sm sm:max-w-md">
+            {OUTCOME_ORDER.map((o) => (
+              <div key={o} className="contents">
+                <dt className="flex items-center gap-2 text-muted">
+                  <span className={cx('size-2.5 rounded-[2px]', OUTCOME_FILL[o])} />
+                  {OUTCOME_LABEL[o]}
+                </dt>
+                <dd className="num text-right">
+                  {p.outcomes[o]}
+                  <span className="text-muted"> of {p.views}</span>
+                </dd>
+              </div>
+            ))}
+          </dl>
+
+          <h2 className="mt-10 mb-3 font-medium">What they read</h2>
+          <Silhouette strip={strip} />
+
+          <h2 className="mt-10 mb-3 font-medium">Visits that included this page</h2>
+          <StoryList stories={pageStories.slice(0, 12)} highlight={pageKeyParam} />
+          {pageStories.length > 12 && <p className="mt-2 text-sm text-muted">{pageStories.length - 12} more in Visits.</p>}
+        </div>
+
+        <aside className="flex min-w-0 flex-col gap-8 text-sm">
+          {cmp && recent && (
+            <div>
+              <h2 className="mb-1 font-medium">Since the last change</h2>
+              <p className="text-muted">
+                {day(recent.at)}: {recent.title}
+              </p>
+              <p className={cx('mt-2', cmp.tone === 'better' ? 'text-good' : cmp.tone === 'worse' ? 'text-bad' : 'text-ink-2')}>{cmp.verdict}</p>
+              <a href={`#/site/changes${keep({ d: recent.sha })}`} className="link mt-1 inline-block text-muted">
+                Compare around other changes
+              </a>
+            </div>
+          )}
+          <div>
+            <h2 className="mb-2 font-medium">Phone vs desktop</h2>
+            <dl className="grid grid-cols-[1fr_auto] gap-y-1">
+              <dt className="text-muted">Phones, left within {QUICK_S} s</dt>
+              <dd className="num text-right">
+                {p.mobile.quick} <span className="text-muted">of {p.mobile.views}</span>
+              </dd>
+              <dt className="text-muted">Desktop, left within {QUICK_S} s</dt>
+              <dd className="num text-right">
+                {p.desktop.quick} <span className="text-muted">of {p.desktop.views}</span>
+              </dd>
+            </dl>
+          </div>
+          <CountList title="Came from" rows={(detail.data?.from ?? []).slice(0, 6).map((r) => [prettyFrom(r.key), r.visits])} loading={detail.isPending && !!mainPath} />
+          <CountList title="Went next" rows={p.next.slice(0, 6)} empty="Nobody went on from here." />
+          <CountList title="Clicked" rows={(detail.data?.clicks ?? []).slice(0, 6).map((c) => [c.label.slice(0, 48), c.visits])} loading={detail.isPending && !!mainPath} empty="No clicks recorded." unit="visits" />
+          {p.paths.length > 1 && <CountList title="Pages in this group" rows={p.paths.slice(0, 8).map(([k, n]) => [pageLabel(k), n])} unit="views" />}
+        </aside>
+      </div>
+    </div>
+  );
+}
+
+/** "Email · email (entry)" -> "Email (landed here)"; "/packages" -> "Packages page". */
+const prettyFrom = (k: string) => {
+  if (k.startsWith('/')) return `${pageLabel(k)} page`;
+  const entry = / \(entry\)$/.test(k);
+  const parts = k.replace(/ \(entry\)$/, '').split(' · ');
+  const uniq = parts.filter((p, i) => parts.findIndex((q) => q.toLowerCase() === p.toLowerCase()) === i);
+  return `${uniq.join(': ')}${entry ? ' (landed here)' : ''}`;
+};
+
+function CountList({ title, rows, loading, empty = 'Nothing yet.', unit }: { title: string; rows: Array<[string, number]>; loading?: boolean; empty?: string; unit?: string }) {
+  return (
+    <div>
+      <h2 className="mb-2 font-medium">{title}</h2>
+      {loading ? (
+        <Skeleton className="h-16 w-full" />
+      ) : rows.length === 0 ? (
+        <p className="text-muted">{empty}</p>
+      ) : (
+        <dl className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-1">
+          {rows.map(([k, n]) => (
+            <div key={k} className="contents">
+              <dt className="truncate">{k}</dt>
+              <dd className="num text-right text-muted">
+                {unit ? plural(n, unit.replace(/s$/, '')) : n}
+              </dd>
+            </div>
+          ))}
+        </dl>
+      )}
+    </div>
+  );
+}
+
+/** The page's real sections top to bottom, shaded by how many views reached each one. */
+function Silhouette({ strip }: { strip: Strip | null }) {
+  if (!strip || strip.sections.length < 2) {
+    return (
+      <p className="max-w-[60ch] text-sm text-muted">
+        {strip && strip.sections.length === 1
+          ? `Only one section ("${strip.sections[0]!.label}") is reported for this page, so there is nothing to compare. The page needs a marker on each block.`
+          : 'No section data for this page yet. Section tracking on aeneastech.com started Dec 9.'}
+      </p>
+    );
+  }
+  const max = Math.max(1, ...strip.sections.map((s) => s.median_seconds ?? 0));
+  const shade = strip.n >= 5;
+  return (
+    <div className="max-w-[560px]">
+      <p className="mb-3 text-sm text-muted">
+        {shade
+          ? `From ${plural(strip.n, 'view')} with section data. Shade is the share of those views that reached the section.`
+          : `Only ${plural(strip.n, 'view')} with section data so far, too few to shade. Sections in page order:`}
+      </p>
+      <ol className="flex flex-col gap-[3px]">
+        {strip.sections.map((s) => {
+          const reached = Math.round(s.seen_share * strip.n);
+          return (
+            <li key={s.key} className="relative grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 overflow-hidden rounded-[4px] border border-rule px-3 py-2 text-sm">
+              {shade && <span className="absolute inset-y-0 left-0 bg-accent-wash" style={{ width: `${Math.max(2, s.seen_share * 100)}%` }} aria-hidden />}
+              <span className="relative min-w-0 truncate font-medium">{prettySection(s.label)}</span>
+              <span className="num relative text-xs text-muted">
+                {reached} of {strip.n}
+                {s.median_seconds != null && (
+                  <>
+                    , {secs(s.median_seconds)}
+                    <span className="ml-2 inline-block h-1.5 rounded-full bg-ink-2/60 align-middle" style={{ width: `${Math.max(2, ((s.median_seconds ?? 0) / max) * 48)}px` }} />
+                  </>
+                )}
+              </span>
+            </li>
+          );
+        })}
+      </ol>
+    </div>
+  );
+}
+
+const prettySection = (s: string) => {
+  const t = s.replace(/[-_]+/g, ' ').trim();
+  return t.charAt(0).toUpperCase() + t.slice(1);
+};
+
+// ---- Paths -------------------------------------------------------------------------------
+
+function Paths({ stories }: { stories: Story[] }) {
+  const p = useMemo(() => paths(stories), [stories]);
+  return (
+    <div className="grid max-w-[1100px] gap-x-12 gap-y-10 lg:grid-cols-2">
+      <h1 className="sr-only">Paths</h1>
+      <PathList title="Right before converting" total={p.convertingTotal} rows={p.converting} noun={p.convertingTotal === 1 ? 'converting visit' : 'converting visits'} accent />
+      <PathList title="Right before leaving" total={p.leavingTotal} rows={p.leaving} noun={p.leavingTotal === 1 ? 'visit left without converting' : 'visits left without converting'} />
+    </div>
+  );
+}
+
+function PathList({ title, total, rows, noun, accent }: { title: string; total: number; rows: PathRow[]; noun: string; accent?: boolean }) {
+  const [all, setAll] = useState(false);
+  const shown = all ? rows : rows.slice(0, 6);
+  const max = Math.max(1, ...rows.map((r) => r.count));
+  return (
+    <section className="min-w-0">
+      <h2 className="font-medium">{title}</h2>
+      <p className="mb-3 text-sm text-muted">
+        {int(total)} {noun}. Last pages, in order.
+      </p>
+      {rows.length === 0 ? (
+        <p className="text-sm text-muted">None in this range.</p>
+      ) : (
+        <ol className="divide-y divide-rule border-y border-rule">
+          {shown.map((r) => (
+            <li key={r.steps.join('>') + r.end} className="grid grid-cols-[minmax(0,1fr)_3.5rem] items-center gap-3 py-2.5">
+              <span className="flex min-w-0 flex-wrap items-center gap-x-1 gap-y-0.5 text-sm">
+                {r.steps.map((s, i) => (
+                  <span key={i} className="flex items-center gap-1">
+                    {i > 0 && <ChevronRight size={12} aria-hidden className="text-faint" />}
+                    <span className="font-medium">{s}</span>
+                  </span>
+                ))}
+                <ChevronRight size={12} aria-hidden className="text-faint" />
+                <span className={cx(accent ? 'font-medium text-accent-2' : 'text-muted')}>{r.end}</span>
+              </span>
+              <span className="flex items-center justify-end gap-2">
+                <span className={cx('h-1.5 rounded-full', accent ? 'bg-accent' : 'bg-ink-2/60')} style={{ width: `${(r.count / max) * 28}px` }} aria-hidden />
+                <span className="num text-sm">{r.count}</span>
+              </span>
+            </li>
+          ))}
+        </ol>
+      )}
+      {rows.length > shown.length && (
+        <button type="button" onClick={() => setAll(true)} className="mt-2 text-sm text-muted underline decoration-rule-2 underline-offset-3 hover:text-ink">
+          {rows.length - shown.length} less common paths
+        </button>
+      )}
+    </section>
+  );
+}
+
+// ---- Changes -----------------------------------------------------------------------------
+
+export function buildDeploys(raw: DeploysRaw | undefined): Deploy[] {
+  if (!raw) return [];
+  const commits = [...raw.commits].sort((a, b) => a.at.localeCompare(b.at));
+  const out: Deploy[] = [];
+  const firstExact = raw.deploys.length ? Math.min(...raw.deploys.map((d) => Date.parse(d.at))) : Infinity;
+  // Exact production deploys: everything merged since the previous deploy went live at this moment.
+  const exact = [...raw.deploys].sort((a, b) => a.at.localeCompare(b.at));
+  // The log starts mid-history: the first logged deploy only owns the day of commits before it.
+  let prevAt = exact[0] ? Date.parse(exact[0].at) - 86_400_000 : -Infinity;
+  for (const d of exact) {
+    const shipped = commits.filter((c) => Date.parse(c.at) > prevAt && Date.parse(c.at) <= Date.parse(d.at));
+    const pages = [...new Set(shipped.flatMap((c) => pagesFromFiles(c.files, c.title)))];
+    const facing = shipped.filter((c) => pagesFromFiles(c.files, c.title).length);
+    prevAt = Date.parse(d.at);
+    if (!facing.length) continue;
+    out.push({ at: d.at, sha: d.sha.slice(0, 7), title: facing[facing.length - 1]!.title, exact: true, count: facing.length, pages });
+  }
+  // Before the deploy log existed: one marker per day of visitor-facing main commits (deploy time approximate).
+  const byDay = new Map<string, typeof commits>();
+  for (const c of commits) {
+    if (Date.parse(c.at) >= firstExact - 86_400_000 || !pagesFromFiles(c.files, c.title).length) continue;
+    const k = c.at.slice(0, 10);
+    byDay.set(k, [...(byDay.get(k) ?? []), c]);
+  }
+  for (const [, cs] of byDay) {
+    const last = cs[cs.length - 1]!;
+    out.push({ at: last.at, sha: last.sha.slice(0, 7), title: last.title, exact: false, count: cs.length, pages: [...new Set(cs.flatMap((c) => pagesFromFiles(c.files, c.title)))] });
+  }
+  return out.sort((a, b) => b.at.localeCompare(a.at));
+}
+
+function Changes({ data, range }: { data: Data; range: Range }) {
+  const route = useRoute();
+  const deploys = useDeploys();
+  const overview = useOverview(range, data.seg);
+  const list = useMemo(() => buildDeploys(deploys.data), [deploys.data]);
+  const selSha = route.query.get('d') ?? list[0]?.sha;
+  const sel = list.find((d) => d.sha === selSha) ?? list[0];
+  const [days, setDays] = useState(14);
+  const keys = sel ? (sel.pages.includes('site-wide') ? KEY_PAGES.map((k) => k.key) : sel.pages.filter((p) => p !== 'site-wide')) : [];
+  const cmp = sel ? compareAround(data.views, Date.parse(sel.at), days, keys.length ? keys : ['/']) : [];
+  const markers = list.map((d) => ({ key: localDay(d.at), label: `Change: ${d.title}` }));
+
+  return (
+    <div className="grid gap-x-12 gap-y-10 lg:grid-cols-[minmax(0,1fr)_340px]">
+      <div className="min-w-0">
+        <h1 className="sr-only">Changes</h1>
+        {overview.data && range !== 'all' && (
+          <>
+            <DailyBars title="Visits per day with site changes" data={trimLeading(overview.data.trend).map((d) => ({ key: d.key, value: d.visits, sub: d.conversions }))} markers={markers} subUnit="conversion" />
+            <div className="mt-3 mb-8 flex flex-wrap gap-x-5 gap-y-1 text-xs text-muted">
+              <span className="flex items-center gap-1.5">
+                <span className="size-2 rounded-sm bg-bar" /> Visits
+              </span>
+              <span className="flex items-center gap-1.5">
+                <span className="size-2 rounded-sm bg-accent" /> Converted
+              </span>
+              <span className="flex items-center gap-1.5">
+                <span className="h-2.5 w-px bg-accent" /> Site change
+              </span>
+            </div>
+          </>
+        )}
+        {!sel ? (
+          <Empty title={deploys.isPending ? 'Loading changes…' : deploys.error ? 'Deploy history unavailable.' : 'No visitor-facing changes in this range.'} />
+        ) : (
+          <>
+            <div className="mb-3 flex flex-wrap items-end justify-between gap-3">
+              <div className="min-w-0">
+                <h2 className="font-medium">
+                  {day(sel.at)}: {sel.title}
+                </h2>
+                <p className="text-sm text-muted">
+                  {sel.exact ? 'Deployed' : 'Merged to main (deploy time approximate)'} {dayTime(sel.at)}
+                  {sel.count > 1 ? `, ${sel.count} commits` : ''}. Touches {pagesText(sel.pages, 6)}.
+                </p>
+              </div>
+              <Segmented<string>
+                label="Window"
+                value={String(days)}
+                onChange={(v) => setDays(Number(v))}
+                options={[
+                  { value: '7', label: '7 days each side' },
+                  { value: '14', label: '14 days' },
+                ]}
+              />
+            </div>
+            <div className="-mx-4 overflow-x-auto px-4">
+              <table className="w-full min-w-[560px] border-collapse text-sm">
+                <thead>
+                  <tr className="border-b border-rule-2 text-muted">
+                    <th scope="col" className="py-2 pr-4 text-left font-normal">
+                      Page
+                    </th>
+                    <th scope="col" className="px-3 text-right font-normal whitespace-nowrap">
+                      Views before, after
+                    </th>
+                    <th scope="col" className="px-3 text-right font-normal whitespace-nowrap">
+                      Left within {QUICK_S} s
+                    </th>
+                    <th scope="col" className="pl-3 text-right font-normal">
+                      Converted
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {cmp.map((c) => (
+                    <tr key={c.key} className="border-b border-rule align-top">
+                      <td className="py-2.5 pr-4">
+                        <span className="font-medium">{c.label}</span>
+                        <span className={cx('mt-0.5 block text-sm', c.tone === 'better' ? 'text-good' : c.tone === 'worse' ? 'text-bad' : 'text-muted')}>{c.verdict}</span>
+                      </td>
+                      <td className="num px-3 py-2.5 text-right whitespace-nowrap">
+                        {c.before.views}, {c.after.views}
+                      </td>
+                      <td className="num px-3 py-2.5 text-right whitespace-nowrap">
+                        {c.before.quick}/{c.before.views}, {c.after.quick}/{c.after.views}
+                      </td>
+                      <td className="num py-2.5 pl-3 text-right whitespace-nowrap">
+                        {c.before.converted}, {c.after.converted}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <p className="mt-3 text-sm text-muted">A verdict needs {MIN_COMPARE} views on each side. At about five visitors a day most single changes will read "too few to tell"; group changes or widen the window.</p>
+          </>
+        )}
+      </div>
+      <aside className="min-w-0 text-sm">
+        <h2 className="mb-2 font-medium">Visitor-facing changes</h2>
+        {deploys.error && <p className="text-warn">Could not load deploy history.</p>}
+        <ol className="flex flex-col">
+          {list.map((d) => (
+            <li key={d.sha + d.at}>
+              <a
+                href={`#/site/changes?d=${d.sha}`}
+                onClick={(e) => {
+                  e.preventDefault();
+                  patchQuery({ d: d.sha });
+                }}
+                aria-current={sel?.sha === d.sha ? 'true' : undefined}
+                className={cx('-mx-2 grid grid-cols-[3.5rem_minmax(0,1fr)] gap-2 rounded-[var(--radius-input)] px-2 py-1.5', sel?.sha === d.sha ? 'bg-paper-2' : 'hover:bg-paper-2')}
+              >
+                <span className="num text-xs leading-5 text-muted">{day(d.at)}</span>
+                <span className="min-w-0">
+                  <span className="block truncate">{d.title}</span>
+                  <span className="block truncate text-xs text-muted">
+                    {d.exact ? 'Deployed' : 'Merged'}
+                    {d.count > 1 ? `, ${d.count} commits` : ''}, {pagesText(d.pages, 3)}
+                  </span>
+                </span>
+              </a>
+            </li>
+          ))}
+        </ol>
+      </aside>
+    </div>
+  );
+}
+
+const trimLeading = <T extends { visits: number }>(xs: T[]) => {
+  const i = xs.findIndex((x) => x.visits > 0);
+  return i <= 0 ? xs : xs.slice(Math.max(0, i - 1));
+};
+const pagesText = (pages: string[], max = 4) => {
+  const names = pages.map((p) => (p === 'site-wide' ? 'shared code' : keyLabel(p)));
+  return names.length > max ? `${names.slice(0, max).join(', ')} and ${names.length - max} more` : names.join(', ');
+};
+
+const localDay = (iso: string) => new Date(iso).toLocaleDateString('en-CA', { timeZone: 'America/New_York' });
+
+// ---- Problems ----------------------------------------------------------------------------
+
+function Problems({ data, range, keep }: { data: Data; range: Range; keep: (x?: Record<string, string>) => string }) {
+  const q = useQuality(range, data.seg);
+  const list = useMemo(() => problems(data.stats, q.data ?? null), [data.stats, q.data]);
+  const vitals = q.data?.vitals ?? [];
+  const loads = Math.max(0, ...vitals.map((v) => v.samples));
+  const strips = data.strips.size;
+  return (
+    <div className="grid max-w-[1100px] gap-x-12 gap-y-10 lg:grid-cols-[minmax(0,1fr)_320px]">
+      <div className="min-w-0">
+        <h1 className="sr-only">Problems</h1>
+        <p className="mb-4 text-sm text-muted">Ranked by how many visitors each one touched.</p>
+        {q.isPending ? (
+          <ListSkeleton rows={3} />
+        ) : list.length === 0 ? (
+          <Empty title="Nothing broken that we can see." />
+        ) : (
+          <ol className="divide-y divide-rule border-y border-rule">
+            {list.map((p) => (
+              <li key={p.id} className="grid grid-cols-[4.5rem_minmax(0,1fr)] gap-3 py-3">
+                <span className="leading-tight">
+                  <span className="num block text-lg">{p.affected}</span>
+                  <span className="block text-xs text-muted">{p.unit}</span>
+                </span>
+                <span className="min-w-0">
+                  {p.href ? (
+                    <a href={p.href.replace(/^#\/site\/page\?/, `#/site/page${keep()}${keep() ? '&' : '?'}`)} className="font-medium hover:underline">
+                      {p.title}
+                    </a>
+                  ) : (
+                    <span className="font-medium">{p.title}</span>
+                  )}
+                  <span className="block text-sm text-muted">{p.detail}</span>
+                </span>
+              </li>
+            ))}
+          </ol>
+        )}
+        <dl className="mt-8 grid grid-cols-[minmax(0,1fr)_auto] gap-y-1.5 text-sm">
+          <dt className="text-muted">Pages not found (404)</dt>
+          <dd className="num text-right">{q.data?.not_found?.length ?? 0} seen</dd>
+          <dt className="text-muted">Script errors</dt>
+          <dd className="num text-right">{q.data?.errors?.length ?? 0} seen</dd>
+        </dl>
+      </div>
+      <aside className="min-w-0 text-sm">
+        <h2 className="mb-2 font-medium">What we cannot see yet</h2>
+        <ul className="flex flex-col gap-2 text-ink-2">
+          {loads < 20 && <li>Page speed: {plural(loads, 'page load')} measured. Speed numbers need about 20 per page.</li>}
+          {strips < 4 && <li>Sections: only {plural(strips, 'page')} report{strips === 1 ? 's' : ''} section data, so most pages show no reading depth.</li>}
+          <li>Scroll depth from the site beacon is not trusted (views of 30 s and more report 0%); sections replace it.</li>
+        </ul>
+      </aside>
+    </div>
+  );
+}
+
+// ---- Visits ------------------------------------------------------------------------------
+
+function Visits({ stories }: { stories: Story[] }) {
+  const route = useRoute();
+  const sid = route.query.get('sid');
+  const [filter, setFilter] = useState<'all' | 'deep' | 'converted'>('all');
+  const [n, setN] = useState(50);
+  const list = stories.filter((s) => (sid ? s.sid === sid : filter === 'converted' ? s.conversions.length > 0 : filter === 'deep' ? s.steps.filter((x) => x.kind === 'page').length > 1 || (s.engaged ?? 0) >= 30 : true));
+  return (
+    <div className="max-w-[980px]">
+      <h1 className="sr-only">Visits</h1>
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+        {sid ? (
+          <a href="#/site/visits" className="link text-sm text-muted">
+            Show all visits
+          </a>
+        ) : (
+          <Segmented
+            label="Which visits"
+            value={filter}
+            onChange={(v) => setFilter(v)}
+            options={[
+              { value: 'all', label: 'All', count: stories.length },
+              { value: 'deep', label: 'Read more than one page or 30 s', count: stories.filter((s) => s.steps.filter((x) => x.kind === 'page').length > 1 || (s.engaged ?? 0) >= 30).length },
+              { value: 'converted', label: 'Converted', count: stories.filter((s) => s.conversions.length > 0).length },
+            ]}
+          />
+        )}
+      </div>
+      <StoryList stories={list.slice(0, n)} />
+      {list.length > n && (
+        <button type="button" onClick={() => setN(n + 100)} className="mt-3 text-sm text-muted underline decoration-rule-2 underline-offset-3 hover:text-ink">
+          Show {Math.min(100, list.length - n)} more of {list.length - n}
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** One line per visit: when, the page trail, then who and how long. Expands to the steps. */
+export function StoryList({ stories, highlight }: { stories: Story[]; highlight?: string }) {
+  if (!stories.length) return <p className="text-sm text-muted">No visits.</p>;
+  return (
+    <ul className="divide-y divide-rule border-y border-rule">
+      {stories.map((s) => (
+        <StoryLine key={s.sid} s={s} highlight={highlight} />
+      ))}
+    </ul>
+  );
+}
+
+function StoryLine({ s, highlight }: { s: Story; highlight?: string }) {
+  const [open, setOpen] = useState(false);
+  const pages = s.steps.filter((x) => x.kind === 'page') as Array<Extract<Story['steps'][number], { kind: 'page' }>>;
+  const trail = pages.filter((p, i) => p.path !== pages[i - 1]?.path);
+  const device = /mobile|ios|android/i.test(s.who.device ?? '') ? 'Phone' : /tablet|ipad/i.test(s.who.device ?? '') ? 'Tablet' : 'Desktop';
+  const meta: ReactNode[] = [s.who.name ?? s.who.org ?? null, s.who.place, device, s.source.label, s.engaged != null ? secs(s.engaged) : null, s.who.returning ? 'returning' : null].filter(Boolean);
+  return (
+    <li>
+      <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open} className="grid w-full grid-cols-[4.5rem_minmax(0,1fr)] gap-x-3 py-2.5 text-left hover:bg-paper-2/60">
+        <span className="num pt-0.5 text-xs text-muted" title={dayTime(s.start)}>
+          {ago(s.start)}
+        </span>
+        <span className="min-w-0">
+          <span className="flex min-w-0 flex-wrap items-center gap-x-1 text-sm">
+            {trail.slice(0, 7).map((p, i) => (
+              <span key={i} className="flex items-center gap-1">
+                {i > 0 && <ChevronRight size={11} aria-hidden className="text-faint" />}
+                <span className={cx(highlight ? (pageKey(p.path) === highlight ? 'font-semibold text-ink' : 'text-ink-2') : 'font-medium')}>{p.label || pageLabel(p.path)}</span>
+                {p.seconds != null && <span className="num text-xs text-muted">{secs(p.seconds)}</span>}
+              </span>
+            ))}
+            {trail.length > 7 && <span className="text-xs text-muted">+{trail.length - 7}</span>}
+            {s.conversions.length > 0 && <span className="ml-1 font-medium text-accent-2">{s.conversions.join(', ')}</span>}
+          </span>
+          <span className="mt-0.5 block truncate text-xs text-muted">{meta.join(', ')}</span>
+        </span>
+      </button>
+      {open && (
+        <ol className="mb-3 ml-[5.25rem] flex flex-col gap-1 border-l border-rule pl-4 text-sm">
+          {s.steps.map((x, i) => (
+            <li key={i} className="grid grid-cols-[4.5rem_minmax(0,1fr)_auto] gap-3">
+              <span className="num text-xs leading-5 text-muted">{new Date(x.ts).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}</span>
+              <span className={cx('min-w-0 break-words', x.kind === 'event' && 'text-muted', x.kind === 'event' && x.conversion && 'font-medium text-accent-2')}>
+                {x.kind === 'page' ? x.label || x.path : `${x.label}${x.detail ? `: ${x.detail}` : ''}`}
+              </span>
+              <span className="num text-xs leading-5 text-muted">{x.kind === 'page' && x.seconds != null ? secs(x.seconds) : ''}</span>
+            </li>
+          ))}
+          <li className="text-xs text-muted">{s.who.device}</li>
+        </ol>
+      )}
+    </li>
+  );
+}

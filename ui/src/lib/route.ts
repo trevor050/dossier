@@ -7,7 +7,7 @@ import { useSyncExternalStore } from 'react';
  *   #/org/<key>           organization
  *   #/person/<key>        person (email)
  *   #/inbox?id=<key>      inbox
- *   #/explore/<section>   visits | pages | sources | quality
+ *   #/site/<section>      pages | page?p= | paths | changes | problems | visits | raw?t=
  */
 export type Route = { path: string[]; query: URLSearchParams };
 

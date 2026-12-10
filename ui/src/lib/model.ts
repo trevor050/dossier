@@ -5,6 +5,7 @@
  */
 import { ATTIO_URL } from './api';
 import { addBusinessDays, day, firstName, pageLabel, pct, plural, secs, slug, weekday, waveLabel } from './format';
+import { pageKey as sitePageKey } from './site';
 import type { CampaignsData, ContentData, InboxItem, OverviewData, ProspectRow, QualityData, Send, SendAnalytics } from './types';
 
 const DAY = 86_400_000;
@@ -531,7 +532,7 @@ export function deriveTasks(x: TaskInput): { tasks: Task[]; upcoming: Upcoming[]
       at,
       due: null,
       who: c.org ?? 'Someone',
-      whoHref: `#/explore/visits?sid=${encodeURIComponent(c.sid)}`,
+      whoHref: `#/site/visits?sid=${encodeURIComponent(c.sid)}`,
       context: c.place,
       headline: 'checked that our email is real',
       evidence: [{ at, text: `Opened ${c.pages.join(', ')}` }],
@@ -539,7 +540,7 @@ export function deriveTasks(x: TaskInput): { tasks: Task[]; upcoming: Upcoming[]
       owner: 'Trevor',
       draft: null,
       crm: null,
-      links: [{ label: 'See the visit', href: `#/explore/visits?sid=${encodeURIComponent(c.sid)}` }],
+      links: [{ label: 'See the visit', href: `#/site/visits?sid=${encodeURIComponent(c.sid)}` }],
     });
   }
 
@@ -554,7 +555,7 @@ export function deriveTasks(x: TaskInput): { tasks: Task[]; upcoming: Upcoming[]
       at: ref,
       due: null,
       who: `${pageLabel(pg.path)} page`,
-      whoHref: `#/explore/pages?pg=${encodeURIComponent(pg.path)}`,
+      whoHref: `#/site/page?p=${encodeURIComponent(sitePageKey(pg.path))}`,
       context: pg.path,
       headline: `ends ${pct(pg.exit_rate)} of visits, after ${secs(pg.median_engaged)}`,
       evidence: [
@@ -565,7 +566,7 @@ export function deriveTasks(x: TaskInput): { tasks: Task[]; upcoming: Upcoming[]
       owner: 'Gavin',
       draft: null,
       crm: null,
-      links: [{ label: 'Where people go', href: `#/explore/pages?pg=${encodeURIComponent(pg.path)}` }],
+      links: [{ label: 'Page scorecard', href: `#/site/page?p=${encodeURIComponent(sitePageKey(pg.path))}` }],
     });
   }
   for (const v of x.quality?.vitals ?? []) {
@@ -578,7 +579,7 @@ export function deriveTasks(x: TaskInput): { tasks: Task[]; upcoming: Upcoming[]
       at: ref,
       due: null,
       who: 'Page speed',
-      whoHref: '#/explore/quality',
+      whoHref: '#/site/problems',
       context: `${v.samples} loads measured`,
       headline: `takes ${(v.p75 / 1000).toFixed(1)}s to show the main content for 1 in 4 visitors`,
       evidence: (x.quality?.vitals_by_page ?? [])
@@ -613,7 +614,7 @@ export function deriveTasks(x: TaskInput): { tasks: Task[]; upcoming: Upcoming[]
       owner: 'Gavin',
       draft: null,
       crm: null,
-      links: [],
+      links: [{ label: i.page ? 'Page scorecard' : 'Site problems', href: i.page ? `#/site/page?p=${encodeURIComponent(sitePageKey(i.page))}` : '#/site/problems' }],
     });
   }
 
@@ -629,7 +630,7 @@ export function deriveTasks(x: TaskInput): { tasks: Task[]; upcoming: Upcoming[]
       at: ref,
       due: null,
       who: `${c.channel} visitors`,
-      whoHref: `#/explore/sources`,
+      whoHref: `#/site/raw?t=sources`,
       context: null,
       headline: `convert ${(c.conversion_rate / k.conversion_rate).toFixed(1)}× the site average`,
       evidence: [{ at: null, text: `${c.conversions} of ${c.visits} visits converted vs ${pct(k.conversion_rate)} overall` }],
