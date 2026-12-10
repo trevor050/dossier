@@ -153,7 +153,9 @@ function heatOf(p: Person): number {
   if (p.status === 'out') return -1000;
   const recency = p.lastActivity ? Math.max(0, 30 - (Date.now() - p.lastActivity) / DAY) : 0;
   const score = Math.max(p.signal?.lead_score ?? 0, p.prospect?.score ?? 0);
-  return (p.stage + 1) * 100 + Math.min(score, 99) + recency;
+  // Anyone whose agreed next step waits on us is pinned above everything else.
+  const waiting = p.sends.some((s) => s.waiting_on === 'us') ? 1000 : 0;
+  return waiting + (p.stage + 1) * 100 + Math.min(score, 99) + recency;
 }
 
 export function orgOfEmail(g: Graph, email: string | null | undefined): Org | null {
@@ -195,13 +197,27 @@ export function waves(sends: Send[]): Array<{ id: string; label: string; count: 
     if (at) w.first = Math.min(w.first, at);
     m.set(id, w);
   }
-  return [...m.values()].sort((a, b) => b.first - a.first || b.count - a.count);
+  const num = (id: string) => Number(id.match(/wave\s*(\d+)/i)?.[1] ?? NaN);
+  return [...m.values()].sort((a, b) => {
+    const na = num(a.id);
+    const nb = num(b.id);
+    if (Number.isFinite(na) && Number.isFinite(nb) && na !== nb) return nb - na;
+    const fa = Number.isFinite(a.first) ? a.first : 0;
+    const fb = Number.isFinite(b.first) ? b.first : 0;
+    return fb - fa || b.latest - a.latest || b.id.localeCompare(a.id, undefined, { numeric: true });
+  });
 }
 
 export function waitingText(w: Waiting): string {
   const who = w.on === 'us' ? 'Waiting on us' : w.on === 'prospect' ? 'Waiting on them' : 'Next';
   const since = w.since && w.on !== 'nobody' ? ` since ${day(w.since)}` : '';
   return `${who}${since}${w.step ? `: ${w.step}` : ''}`;
+}
+
+/** The org's most pressing next step: waiting on us beats waiting on them. */
+export function orgWaiting(people: Person[]): Waiting | null {
+  const ws = people.map(waitingOf).filter((w): w is Waiting => !!w);
+  return ws.find((w) => w.on === 'us') ?? ws.find((w) => w.on === 'prospect') ?? ws[0] ?? null;
 }
 
 /** "Wave 2 (Dec 10)" -> "Wave 2". */
@@ -321,11 +337,13 @@ export function deriveTasks(x: TaskInput): { tasks: Task[]; upcoming: Upcoming[]
   const { graph } = x;
 
   // 1. Replies that still need us (Door 1 / Door 2 / plain reply, no call booked).
+  const handled = new Set<string>();
   for (const p of graph.people.values()) {
     const s = p.sends.find((s) => s.replied || s.door1 || s.door2);
     if (!s || p.stage >= 5 || p.status === 'out') continue;
     const at = t(s.replied_at ?? s.sent_at) || ref;
     const w = waitingOf(p);
+    handled.add(p.key);
     const door2 = s.door2;
     const door1 = s.door1;
     const first = firstName(p.name);
@@ -349,7 +367,11 @@ export function deriveTasks(x: TaskInput): { tasks: Task[]; upcoming: Upcoming[]
       ],
       next: w?.on === 'us' && w.step ? w.step : w?.on === 'prospect' ? 'Nothing until they answer; nudge if it stalls' : door2 ? 'Book the free check' : 'Answer and book a call',
       owner: 'Damien',
-      draft: {
+      draft: w?.on === 'prospect' ? {
+        to: p.email,
+        subject: w.step ? `Checking in: ${w.step.toLowerCase()}` : 'Checking in',
+        body: `Hi ${first || 'there'},\n\nJust checking in${w.step ? ` on the ${w.step.toLowerCase().replace(/ sent$/, '')}` : ''}. Happy to help if anything is unclear or if it is easier to talk it through.\n\nBest,\n${senderName(s)}`,
+      } : {
         to: p.email,
         subject: door2 ? `Free security check for ${p.org ?? 'your team'}` : 'Thanks for getting back to us',
         body: door2
@@ -364,7 +386,8 @@ export function deriveTasks(x: TaskInput): { tasks: Task[]; upcoming: Upcoming[]
   // 1b. Anyone else whose agreed next step waits on us.
   for (const p of graph.people.values()) {
     const w = waitingOf(p);
-    if (!w || w.on !== 'us' || p.status === 'out' || p.sends.some((s) => s.replied || s.door1 || s.door2)) continue;
+    if (!w || w.on !== 'us' || p.status === 'out' || handled.has(p.key)) continue;
+    handled.add(p.key);
     out.push({
       id: `waiting:${p.key}:${w.step ?? ''}`,
       kind: 'reply',
@@ -425,7 +448,7 @@ export function deriveTasks(x: TaskInput): { tasks: Task[]; upcoming: Upcoming[]
   // 3. Own-domain scans and 4. prospects who came back after the send.
   const clustered = new Set([...graph.orgs.values()].filter((o) => o.stage < 3 && o.people.filter((p) => p.facts[1] && p.stage < 3 && p.status !== 'out').length >= 2).map((o) => o.key));
   for (const p of graph.people.values()) {
-    if (p.status === 'out' || p.stage >= 3) continue;
+    if (p.status === 'out' || p.stage >= 3 || handled.has(p.key)) continue;
     const sig = p.signal;
     const pr = p.prospect;
     const s = p.sends[0];

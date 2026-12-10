@@ -6,7 +6,8 @@ import { useGraph, useTasks } from '../lib/data';
 import { isHidden, useLocal } from '../lib/local';
 import { TaskRow } from './Today';
 import { day, dayTime, plural, secs } from '../lib/format';
-import { crmUrl, STAGES, waitingOf, waitingText, waveKey, type Person } from '../lib/model';
+import { crmUrl, orgWaiting, STAGES, waitingOf, waitingText, waveKey, type Person } from '../lib/model';
+import { WaitingLine } from './Outreach';
 import { waveLabel } from '../lib/format';
 import type { InboxItem } from '../lib/types';
 
@@ -59,12 +60,7 @@ export function Entity({ kind, id }: { kind: 'org' | 'person'; id: string }) {
             </span>
           </span>
         </div>
-        {people.map(waitingOf).filter(Boolean).slice(0, 1).map((w) => (
-          <p key="w" className={cx('mt-3 text-md', w!.on === 'us' ? 'font-medium' : 'text-ink-2')}>
-            {w!.on === 'us' && <span className="mr-1.5 text-accent-2">Next:</span>}
-            {waitingText(w!)}
-          </p>
-        ))}
+        {orgWaiting(people) && <WaitingLine w={orgWaiting(people)!} className="mt-3 block text-md" />}
         <div className="mt-4 flex flex-wrap gap-1">
           {crm && (
             <LinkButton href={crm} external className="border border-rule-2 bg-cotton text-ink">

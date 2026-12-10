@@ -2,10 +2,10 @@ import { useMemo, useState, type ReactNode } from 'react';
 import { Button, Empty, ErrorNote, ListSkeleton, PageHead, Segmented, StageTrack, cx } from '../components/ui';
 import { useGraph } from '../lib/data';
 import { ago, day, plural, secs } from '../lib/format';
-import { armRows, isCold, shortWave, STAGES, waitingOf, waitingText, waveKey, waves, type Graph, type Person, type Status, type Waiting } from '../lib/model';
+import { armRows, isCold, orgWaiting, shortWave, STAGES, waitingText, waveKey, waves, type Graph, type Person, type Status, type Waiting } from '../lib/model';
 import { href, patchQuery, useRoute } from '../lib/route';
 
-type StageFilter = 'all' | 'moving' | 'replied' | 'quiet' | 'planned' | 'out';
+type StageFilter = 'all' | 'waiting' | 'moving' | 'replied' | 'quiet' | 'planned' | 'out';
 
 /** One board row: an organization (or a lone person with no org) with everyone from it in this wave. */
 type OrgRow = {
@@ -69,7 +69,7 @@ function groupOrgs(people: Person[]): OrgRow[] {
       scanned: ps.some((p) => p.signal?.scanned_own_domain),
       lastVisit: last ?? null,
       waves: [...new Set(ps.flatMap((p) => p.sends.map(waveKey)))],
-      waiting: ps.map(waitingOf).find((w) => w?.on === 'us') ?? ps.map(waitingOf).find(Boolean) ?? null,
+      waiting: orgWaiting(ps),
     });
   }
   return rows.sort((a, b) => b.heat - a.heat);
@@ -94,6 +94,8 @@ export function Outreach() {
   /** Org-level predicates (an org sits in exactly one bucket), the same ones the folds use. */
   const match = (f: StageFilter) => (r: OrgRow) => {
     switch (f) {
+      case 'waiting':
+        return r.waiting?.on === 'us';
       case 'moving':
         return r.status === 'active' && r.stage >= 1 && r.stage < 3;
       case 'replied':
@@ -144,7 +146,7 @@ export function Outreach() {
               Prospects, hottest first
             </h2>
             <Funnel people={inArm} />
-            <WaveTable graph={graph} list={allWaves} active={wave} arm={arm} />
+            <WaveTable everyone={everyone} list={allWaves} active={wave} arm={arm} />
             <div className="mt-8 mb-3 flex flex-wrap items-center justify-between gap-3">
               <Segmented<StageFilter>
                 label="Filter by stage"
@@ -152,6 +154,7 @@ export function Outreach() {
                 onChange={(v) => patchQuery({ s: v === 'all' ? null : v })}
                 options={[
                   { value: 'all', label: 'All', count: c('all') },
+                  ...(c('waiting') ? [{ value: 'waiting' as const, label: 'Waiting on us', count: c('waiting') }] : []),
                   { value: 'moving', label: 'Visited, no reply', count: c('moving') },
                   { value: 'replied', label: 'Replied', count: c('replied') },
                   { value: 'quiet', label: 'No response', count: c('quiet') },
@@ -182,61 +185,53 @@ export function Outreach() {
 type WaveInfo = ReturnType<typeof waves>[number];
 
 /** One row per wave, newest first; clicking a row filters the page to it. Counts, cold pitches only. */
-function WaveTable({ graph, list, active, arm }: { graph: Graph; list: WaveInfo[]; active: string | null; arm: string }) {
+function WaveTable({ everyone, list, active, arm }: { everyone: Person[]; list: WaveInfo[]; active: string | null; arm: string }) {
   const [more, setMore] = useState(false);
   if (list.length < 2) return null;
-  const stats = list.map((w) => {
-    const ps = peopleInWave(graph, w.id).filter((p) => isCold(p.sends[0]?.arm));
+  const pool = everyone.filter((p) => isCold(p.sends[0]?.arm) && (!arm || armOf(p) === arm));
+  const count = (ps: Person[]) => {
     const sent = ps.filter((p) => p.stage >= 0);
-    return { w, sent: sent.length, planned: ps.filter((p) => p.status === 'planned').length, replied: sent.filter((p) => p.facts[3]).length, door: sent.filter((p) => p.facts[4]).length, call: sent.filter((p) => p.facts[5]).length };
-  });
+    return { sent: sent.length, planned: ps.filter((p) => p.status === 'planned').length, visited: sent.filter((p) => p.facts[1]).length, replied: sent.filter((p) => p.facts[3]).length, door: sent.filter((p) => p.facts[4]).length, call: sent.filter((p) => p.facts[5]).length };
+  };
+  const stats = list.map((w) => ({ w, ...count(pool.filter((p) => p.sends.some((s) => waveKey(s) === w.id))) }));
+  // The total is counted from people, so someone sent in two waves is counted once.
+  const total = count(pool);
   const shown = more ? stats : stats.slice(0, 7);
-  const row = (key: string, label: ReactNode, href_: string, cur: boolean, n: { sent: number; planned: number; replied: number; door: number; call: number }) => (
+  const cols = 'grid-cols-[minmax(0,1fr)_repeat(4,3rem)] sm:grid-cols-[minmax(0,1fr)_repeat(5,4.25rem)]';
+  const row = (key: string, label: ReactNode, sub: ReactNode, href_: string, cur: boolean, n: ReturnType<typeof count>) => (
     <li key={key}>
-      <a
-        href={href_}
-        aria-current={cur ? 'true' : undefined}
-        className={cx('-mx-2 grid grid-cols-[minmax(0,1fr)_repeat(4,3.25rem)] items-baseline gap-2 rounded-[var(--radius-input)] px-2 py-2 text-sm sm:grid-cols-[minmax(0,1fr)_repeat(4,4.5rem)]', cur ? 'bg-paper-2 font-medium' : 'hover:bg-paper-2')}
-      >
-        <span className="min-w-0 truncate">{label}</span>
+      <a href={href_} aria-current={cur ? 'true' : undefined} className={cx('-mx-2 grid items-baseline gap-2 rounded-[var(--radius-input)] px-2 py-2 text-sm', cols, cur ? 'bg-paper-2 font-medium' : 'hover:bg-paper-2')}>
+        <span className="min-w-0">
+          <span className="block truncate sm:inline">{label}</span>
+          {sub && <span className="block text-xs font-normal text-muted sm:ml-2 sm:inline">{sub}</span>}
+        </span>
         <span className="num text-right">{n.sent}</span>
+        <span className={cx('num hidden text-right sm:block', !n.visited && 'text-muted')}>{n.visited}</span>
         <span className={cx('num text-right', !n.replied && 'text-muted')}>{n.replied}</span>
         <span className={cx('num text-right', n.door ? 'text-accent-2' : 'text-muted')}>{n.door}</span>
         <span className={cx('num text-right', !n.call && 'text-muted')}>{n.call}</span>
       </a>
     </li>
   );
-  const sum = (k: 'sent' | 'planned' | 'replied' | 'door' | 'call') => stats.reduce((a, x) => a + x[k], 0);
-  const total = { sent: sum('sent'), planned: sum('planned'), replied: sum('replied'), door: sum('door'), call: sum('call') };
   return (
     <section aria-labelledby="waves-h" className="mt-8">
       <div className="mb-1 flex flex-col gap-x-3 sm:flex-row sm:items-baseline sm:justify-between">
         <h2 id="waves-h" className="shrink-0 font-medium">
           Waves
         </h2>
-        <span className="text-xs text-muted">Cold pitches. Each wave is too small to rank on its own; read the counts.</span>
+        <span className="text-xs text-muted">Cold pitches{arm ? `, ${arm}` : ''}. Each wave is too small to rank on its own; read the counts.</span>
       </div>
-      <div className="grid grid-cols-[minmax(0,1fr)_repeat(4,3.25rem)] gap-2 border-b border-rule pb-1.5 text-xs text-muted sm:grid-cols-[minmax(0,1fr)_repeat(4,4.5rem)]">
+      <div className={cx('grid gap-2 border-b border-rule pb-1.5 text-xs text-muted', cols)}>
         <span />
         <span className="text-right">Sent</span>
+        <span className="hidden text-right sm:block">Visited</span>
         <span className="text-right">Replied</span>
         <span className="text-right">Door</span>
         <span className="text-right">Call</span>
       </div>
       <ul>
-        {row('all', 'All waves', href('/outreach', { arm: arm || null }), !active, total)}
-        {shown.map((x) =>
-          row(
-            x.w.id,
-            <>
-              {x.w.label}
-              {x.planned > 0 && <span className="ml-2 text-xs font-normal text-muted">+{x.planned} planned</span>}
-            </>,
-            href('/outreach', { w: x.w.id, arm: arm || null }),
-            active === x.w.id,
-            x,
-          ),
-        )}
+        {row('all', 'All waves', total.planned ? `+${total.planned} planned` : null, href('/outreach', { arm: arm || null }), !active, total)}
+        {shown.map((x) => row(x.w.id, x.w.label, x.planned ? `+${x.planned} planned` : null, href('/outreach', { w: x.w.id, arm: arm || null }), active === x.w.id, x))}
       </ul>
       {stats.length > shown.length && (
         <button type="button" onClick={() => setMore(true)} className="mt-1 text-sm text-muted underline decoration-rule-2 underline-offset-3 hover:text-ink">
@@ -264,7 +259,7 @@ function Funnel({ people }: { people: Person[] }) {
         ))}
       </ol>
       <p className="mt-3 text-sm text-muted">
-        Cold outreach only.{planned ? ` ${planned} more drafted, not sent.` : ''} Visits count from the send on.
+        Prospects, cold pitches only.{planned ? ` ${planned} more drafted, not sent.` : ''} Visits count from the send on.
       </p>
     </div>
   );
@@ -303,7 +298,12 @@ function Fold({ rows, kind, summary, byWave, labels }: { rows: OrgRow[]; kind: '
           <path d="M6 3.5 10.5 8 6 12.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
         </svg>
         <span className="min-w-0">{summary}</span>
-        {groups.length > 1 && <span className="ml-auto shrink-0 text-xs">{groups.map((g) => `${shortWave(g.w.label)}: ${g.rows.length}`).join(', ')}</span>}
+        {groups.length > 1 && (
+          <span className="ml-auto shrink-0 text-xs max-sm:hidden">
+            {groups.slice(0, 3).map((g) => `${shortWave(g.w.label)}: ${g.rows.length}`).join(', ')}
+            {groups.length > 3 ? `, +${groups.length - 3} waves` : ''}
+          </span>
+        )}
       </summary>
       {groups.length > 1 ? (
         groups.map((g) => (
@@ -324,8 +324,11 @@ function Fold({ rows, kind, summary, byWave, labels }: { rows: OrgRow[]; kind: '
 const newestWave = (r: OrgRow, labels: WaveInfo[]) => labels.find((w) => r.waves.includes(w.id))?.id ?? r.waves[0];
 
 /** Quiet, planned and out orgs: one hairline row each, no stage track. */
-function Compact({ rows, kind }: { rows: OrgRow[]; kind: 'quiet' | 'planned' | 'out' }) {
+function Compact({ rows: all, kind }: { rows: OrgRow[]; kind: 'quiet' | 'planned' | 'out' }) {
+  const [n, setN] = useState(25);
+  const rows = all.slice(0, n);
   return (
+    <>
     <ul className="divide-y divide-rule border-t border-rule pb-1">
       {rows.map((r) => {
         const detail = kind === 'out' ? r.furthest.outReason : kind === 'planned' ? `Planned ${day(r.lead.sends[0]?.planned_at)}` : r.arms.join(', ');
@@ -342,6 +345,12 @@ function Compact({ rows, kind }: { rows: OrgRow[]; kind: 'quiet' | 'planned' | '
         );
       })}
     </ul>
+    {all.length > n && (
+      <button type="button" onClick={() => setN(n + 100)} className="mb-2 ml-5 text-sm text-muted underline decoration-rule-2 underline-offset-3 hover:text-ink">
+        Show {Math.min(100, all.length - n)} more of {all.length - n}
+      </button>
+    )}
+    </>
   );
 }
 
@@ -379,9 +388,9 @@ function Board({ rows: all, showWave, labels }: { rows: OrgRow[]; showWave: bool
                   {more > 0 && <span className="ml-1.5 shrink-0 text-faint">+{more} more</span>}
                 </span>
               </div>
-              <span className="col-start-1 min-w-0 truncate text-sm text-muted md:col-start-auto md:text-ink-2">
-                {showWave && <span className="mr-1.5 text-muted">{waveText(r)},</span>}
-                {r.arms.join(', ')}
+              <span className="col-start-1 min-w-0 text-sm md:col-start-auto">
+                <span className="block truncate text-muted md:text-ink-2">{r.arms.join(', ')}</span>
+                {showWave && <span className="block truncate text-xs text-muted">{waveText(r)}</span>}
               </span>
               <div className="col-start-2 row-span-2 row-start-1 flex flex-col items-end gap-1.5 md:col-start-auto md:row-span-1 md:row-start-auto md:items-start">
                 <StageTrack stage={r.stage} facts={r.facts} out={r.status === 'out'} compact />
@@ -400,12 +409,7 @@ function Board({ rows: all, showWave, labels }: { rows: OrgRow[]; showWave: bool
                   <span className="text-faint">None</span>
                 )}
               </span>
-              {r.waiting && (
-                <span className={cx('col-span-2 mt-1 text-sm md:col-span-4', r.waiting.on === 'us' ? 'font-medium text-ink' : 'text-ink-2')}>
-                  {r.waiting.on === 'us' && <span className="mr-1.5 text-accent-2">Next:</span>}
-                  {waitingText(r.waiting)}
-                </span>
-              )}
+              {r.waiting && <WaitingLine w={r.waiting} className="col-span-2 mt-1 md:col-span-4" />}
             </li>
           );
         })}
@@ -416,6 +420,20 @@ function Board({ rows: all, showWave, labels }: { rows: OrgRow[]; showWave: bool
         </Button>
       )}
     </div>
+  );
+}
+
+/** "Waiting on us since Dec 9: Send the scan report": the who-part carries the color, one prefix only. */
+export function WaitingLine({ w, className }: { w: Waiting; className?: string }) {
+  const text = waitingText(w);
+  const i = text.indexOf(':');
+  const head = i > 0 ? text.slice(0, i) : text;
+  const rest = i > 0 ? text.slice(i + 1) : '';
+  return (
+    <span className={cx('text-sm', className)}>
+      <span className={cx(w.on === 'us' ? 'font-medium text-accent-2' : 'text-muted')}>{head}</span>
+      {rest && <span className={cx(w.on === 'us' ? 'font-medium text-ink' : 'text-ink-2')}>:{rest}</span>}
+    </span>
   );
 }
 
@@ -494,7 +512,8 @@ function ArmByWave({ arm, people, labels }: { arm: string; people: Person[]; lab
       const ps = people.filter((p) => armOf(p) === arm && p.sends.some((s) => waveKey(s) === w.id) && p.stage >= 0);
       return { w, sent: ps.length, replied: ps.filter((p) => p.facts[3]).length, door: ps.filter((p) => p.facts[4]).length };
     })
-    .filter((x) => x.sent > 0);
+    .filter((x) => x.sent > 0)
+    .slice(0, 7);
   if (split.length < 2) return null;
   return (
     <details className="mt-0.5 text-xs">
@@ -515,6 +534,17 @@ function ArmByWave({ arm, people, labels }: { arm: string; people: Person[]; lab
 
 /** One dot per sent prospect, filled to the furthest stage group reached. */
 function Dots({ row }: { row: ReturnType<typeof armRows>[number] }) {
+  if (row.sent > 60) {
+    const seg = (n: number, cls: string) => (n > 0 ? <span className={cls} style={{ flex: n }} /> : null);
+    return (
+      <div className="mt-1.5 flex h-2 gap-[2px] overflow-hidden rounded-full" aria-hidden>
+        {seg(row.door, 'bg-accent')}
+        {seg(row.replied - row.door, 'bg-ink')}
+        {seg(row.visited - row.replied, 'bg-ink-2/60')}
+        {seg(row.sent - Math.max(row.visited, row.replied), 'bg-paper-3')}
+      </div>
+    );
+  }
   const dots = Array.from({ length: Math.min(row.sent, 60) }, (_, i) => (i < row.door ? 'door' : i < row.replied ? 'replied' : i < row.visited ? 'visited' : 'sent'));
   return (
     <div className="mt-1.5 flex flex-wrap gap-[3px]" aria-hidden>
