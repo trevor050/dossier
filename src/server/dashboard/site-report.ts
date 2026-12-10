@@ -1,3 +1,4 @@
+import { dataVersion } from '../data-version.js';
 import type { Db } from '../db.js';
 import { story } from '../analytics/explore.js';
 import { firstSessionAt, qualityPopulation, CONTACT_CONVERSIONS } from '../analytics/visits.js';
@@ -83,9 +84,9 @@ async function buildSite(db: Db, o: ReportOpts) {
   };
 }
 
-export function siteReport(db: Db, o: ReportOpts) {
+export async function siteReport(db: Db, o: ReportOpts) {
   if (o.now) return buildSite(db, o);
-  return cache.get(db, JSON.stringify([o.siteId, o.range, o.segment, o.quality, o.host, o.includeBots, o.includeStaff, o.site.settings]), () => buildSite(db,o));
+  return cache.get(db, JSON.stringify([o.siteId,await dataVersion(db,o.siteId), o.range, o.segment, o.quality, o.host, o.includeBots, o.includeStaff, o.site.settings]), () => buildSite(db,o));
 }
 
 async function buildCompare(db: Db, o: ReportOpts, at: number, days: number, keys: string[]) {
@@ -101,8 +102,8 @@ async function buildCompare(db: Db, o: ReportOpts, at: number, days: number, key
     truncated: data.truncated, comparisons: compareAround(views, at, days, keys, now,catalog).map(c=>data.truncated?{...c,tone:'unknown' as const,verdict:'Incomplete visit window; too few visits to tell reliably.'}:c) };
 }
 
-export function compareReport(db:Db,o:ReportOpts,at:number,days:number,keys:string[]) {
-  return compareCache.get(db,JSON.stringify([o.siteId,at,days,o.segment,o.quality,o.host,o.includeBots,o.includeStaff,o.site.settings,[...keys].sort(),o.maxKeptEvents]),()=>buildCompare(db,o,at,days,keys));
+export async function compareReport(db:Db,o:ReportOpts,at:number,days:number,keys:string[]) {
+  return compareCache.get(db,JSON.stringify([o.siteId,await dataVersion(db,o.siteId),at,days,o.segment,o.quality,o.host,o.includeBots,o.includeStaff,o.site.settings,[...keys].sort(),o.maxKeptEvents]),()=>buildCompare(db,o,at,days,keys));
 }
 export function aggregatePaths(stories:Parameters<typeof paths>[0],catalog=pageCatalog()) {
   const all=paths(stories,catalog);
