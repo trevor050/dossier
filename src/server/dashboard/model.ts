@@ -331,7 +331,7 @@ export function deriveTasks(x: TaskInput): { tasks: Task[]; upcoming: Upcoming[]
       whoHref: orgHref(p.orgKey) ?? personHref(p.key),
       context: [p.name, p.title].filter(Boolean).join(', ') || null,
       headline: waiting?(followUp?`Follow up: no response since ${day(new Date(waitingAt).toISOString(),tz)}`:`Waiting on ${p.org??p.name??'the prospect'}`):door2 ? 'wants the free check' : door1 ? 'chose Door 1' : 'replied',
-      evidence: waiting?[{at:waitingAt,text:current.next_step||'Awaiting a response from the prospect'},{at:waitingAt,text:`Since ${day(new Date(waitingAt).toISOString(),tz)}`}]:[
+      evidence: waiting?[{at:waitingAt,text:current.next_step||'Awaiting a response from the prospect'}]:[
         ...(current.waiting_task_epoch?[{at:t(current.waiting_task_epoch),text:current.next_step||'The prospect answered; a response is due from us'}]:[]),
         { at: t(s.sent_at) || null, text: `Sent ${s.arm ?? s.campaign ?? ''}`.trim() },
         { at: null, text: s.stage ?? (door2 ? 'Door 2' : 'Replied') },
