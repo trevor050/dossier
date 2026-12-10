@@ -1,0 +1,521 @@
+[
+ {
+  "id": {
+   "workspace_id": "00000000-0000-4000-8000-000000000000",
+   "object_id": "people",
+   "record_id": "p1"
+  },
+  "created_at": "2026-12-08T21:00:00.000000000Z",
+  "web_url": "https://app.attio.example/",
+  "values": {
+   "name": [
+    {
+     "active_from": "2026-12-08T21:30:00.000000000Z",
+     "active_until": null,
+     "created_by_actor": {
+      "type": "workspace-member",
+      "id": "22222222-2222-4222-8222-222222222222"
+     },
+     "first_name": "Pat",
+     "last_name": "Doe",
+     "full_name": "Pat Doe",
+     "attribute_type": "personal-name"
+    }
+   ],
+   "email_addresses": [
+    {
+     "active_from": "2026-12-08T21:30:00.000000000Z",
+     "active_until": null,
+     "created_by_actor": {
+      "type": "workspace-member",
+      "id": "22222222-2222-4222-8222-222222222222"
+     },
+     "original_email_address": "Pat@Brindle.example",
+     "email_address": "Pat@Brindle.example",
+     "email_domain": "Brindle.example",
+     "email_root_domain": "Brindle.example",
+     "email_local_specifier": "Pat",
+     "attribute_type": "email-address"
+    }
+   ],
+   "company": [
+    {
+     "active_from": "2026-12-08T21:30:00.000000000Z",
+     "active_until": null,
+     "created_by_actor": {
+      "type": "workspace-member",
+      "id": "22222222-2222-4222-8222-222222222222"
+     },
+     "target_object": "companies",
+     "target_record_id": "c1",
+     "attribute_type": "record-reference"
+    }
+   ],
+   "job_title": [
+    {
+     "active_from": "2026-12-08T21:30:00.000000000Z",
+     "active_until": null,
+     "created_by_actor": {
+      "type": "workspace-member",
+      "id": "22222222-2222-4222-8222-222222222222"
+     },
+     "value": "Business Administrator",
+     "attribute_type": "text"
+    }
+   ]
+  }
+ },
+ {
+  "id": {
+   "workspace_id": "00000000-0000-4000-8000-000000000000",
+   "object_id": "people",
+   "record_id": "p2"
+  },
+  "created_at": "2026-12-08T21:00:00.000000000Z",
+  "web_url": "https://app.attio.example/",
+  "values": {
+   "name": [
+    {
+     "active_from": "2026-12-08T21:30:00.000000000Z",
+     "active_until": null,
+     "created_by_actor": {
+      "type": "workspace-member",
+      "id": "22222222-2222-4222-8222-222222222222"
+     },
+     "first_name": "Kim",
+     "last_name": "Roe",
+     "full_name": "Kim Roe",
+     "attribute_type": "personal-name"
+    }
+   ],
+   "email_addresses": [
+    {
+     "active_from": "2026-12-08T21:30:00.000000000Z",
+     "active_until": null,
+     "created_by_actor": {
+      "type": "workspace-member",
+      "id": "22222222-2222-4222-8222-222222222222"
+     },
+     "original_email_address": "kim@ostry.example",
+     "email_address": "kim@ostry.example",
+     "email_domain": "ostry.example",
+     "email_root_domain": "ostry.example",
+     "email_local_specifier": "kim",
+     "attribute_type": "email-address"
+    }
+   ],
+   "company": [
+    {
+     "active_from": "2026-12-08T21:30:00.000000000Z",
+     "active_until": null,
+     "created_by_actor": {
+      "type": "workspace-member",
+      "id": "22222222-2222-4222-8222-222222222222"
+     },
+     "target_object": "companies",
+     "target_record_id": "c2",
+     "attribute_type": "record-reference"
+    }
+   ],
+   "job_title": [
+    {
+     "active_from": "2026-12-08T21:30:00.000000000Z",
+     "active_until": null,
+     "created_by_actor": {
+      "type": "workspace-member",
+      "id": "22222222-2222-4222-8222-222222222222"
+     },
+     "value": "Business Administrator",
+     "attribute_type": "text"
+    }
+   ]
+  }
+ },
+ {
+  "id": {
+   "workspace_id": "00000000-0000-4000-8000-000000000000",
+   "object_id": "people",
+   "record_id": "p3"
+  },
+  "created_at": "2026-12-08T21:00:00.000000000Z",
+  "web_url": "https://app.attio.example/",
+  "values": {
+   "name": [
+    {
+     "active_from": "2026-12-08T21:30:00.000000000Z",
+     "active_until": null,
+     "created_by_actor": {
+      "type": "workspace-member",
+      "id": "22222222-2222-4222-8222-222222222222"
+     },
+     "first_name": "Lee",
+     "last_name": "Marsh",
+     "full_name": "Lee Marsh",
+     "attribute_type": "personal-name"
+    }
+   ],
+   "email_addresses": [
+    {
+     "active_from": "2026-12-08T21:30:00.000000000Z",
+     "active_until": null,
+     "created_by_actor": {
+      "type": "workspace-member",
+      "id": "22222222-2222-4222-8222-222222222222"
+     },
+     "original_email_address": "lee@tarrow.example",
+     "email_address": "lee@tarrow.example",
+     "email_domain": "tarrow.example",
+     "email_root_domain": "tarrow.example",
+     "email_local_specifier": "lee",
+     "attribute_type": "email-address"
+    }
+   ],
+   "company": [
+    {
+     "active_from": "2026-12-08T21:30:00.000000000Z",
+     "active_until": null,
+     "created_by_actor": {
+      "type": "workspace-member",
+      "id": "22222222-2222-4222-8222-222222222222"
+     },
+     "target_object": "companies",
+     "target_record_id": "c3",
+     "attribute_type": "record-reference"
+    }
+   ],
+   "job_title": [
+    {
+     "active_from": "2026-12-08T21:30:00.000000000Z",
+     "active_until": null,
+     "created_by_actor": {
+      "type": "workspace-member",
+      "id": "22222222-2222-4222-8222-222222222222"
+     },
+     "value": "Business Administrator",
+     "attribute_type": "text"
+    }
+   ]
+  }
+ },
+ {
+  "id": {
+   "workspace_id": "00000000-0000-4000-8000-000000000000",
+   "object_id": "people",
+   "record_id": "p4"
+  },
+  "created_at": "2026-12-08T21:00:00.000000000Z",
+  "web_url": "https://app.attio.example/",
+  "values": {
+   "name": [
+    {
+     "active_from": "2026-12-08T21:30:00.000000000Z",
+     "active_until": null,
+     "created_by_actor": {
+      "type": "workspace-member",
+      "id": "22222222-2222-4222-8222-222222222222"
+     },
+     "first_name": "Sam",
+     "last_name": "Vale",
+     "full_name": "Sam Vale",
+     "attribute_type": "personal-name"
+    }
+   ],
+   "email_addresses": [
+    {
+     "active_from": "2026-12-08T21:30:00.000000000Z",
+     "active_until": null,
+     "created_by_actor": {
+      "type": "workspace-member",
+      "id": "22222222-2222-4222-8222-222222222222"
+     },
+     "original_email_address": "sam@readfield.example",
+     "email_address": "sam@readfield.example",
+     "email_domain": "readfield.example",
+     "email_root_domain": "readfield.example",
+     "email_local_specifier": "sam",
+     "attribute_type": "email-address"
+    }
+   ],
+   "company": [],
+   "job_title": [
+    {
+     "active_from": "2026-12-08T21:30:00.000000000Z",
+     "active_until": null,
+     "created_by_actor": {
+      "type": "workspace-member",
+      "id": "22222222-2222-4222-8222-222222222222"
+     },
+     "value": "Business Administrator",
+     "attribute_type": "text"
+    }
+   ]
+  }
+ },
+ {
+  "id": {
+   "workspace_id": "00000000-0000-4000-8000-000000000000",
+   "object_id": "people",
+   "record_id": "p5"
+  },
+  "created_at": "2026-12-08T21:00:00.000000000Z",
+  "web_url": "https://app.attio.example/",
+  "values": {
+   "name": [
+    {
+     "active_from": "2026-12-08T21:30:00.000000000Z",
+     "active_until": null,
+     "created_by_actor": {
+      "type": "workspace-member",
+      "id": "22222222-2222-4222-8222-222222222222"
+     },
+     "first_name": "Ana",
+     "last_name": "Ruiz",
+     "full_name": "Ana Ruiz",
+     "attribute_type": "personal-name"
+    }
+   ],
+   "email_addresses": [
+    {
+     "active_from": "2026-12-08T21:30:00.000000000Z",
+     "active_until": null,
+     "created_by_actor": {
+      "type": "workspace-member",
+      "id": "22222222-2222-4222-8222-222222222222"
+     },
+     "original_email_address": "ana@wavetwo.example",
+     "email_address": "ana@wavetwo.example",
+     "email_domain": "wavetwo.example",
+     "email_root_domain": "wavetwo.example",
+     "email_local_specifier": "ana",
+     "attribute_type": "email-address"
+    }
+   ],
+   "company": [
+    {
+     "active_from": "2026-12-08T21:30:00.000000000Z",
+     "active_until": null,
+     "created_by_actor": {
+      "type": "workspace-member",
+      "id": "22222222-2222-4222-8222-222222222222"
+     },
+     "target_object": "companies",
+     "target_record_id": "c5",
+     "attribute_type": "record-reference"
+    }
+   ],
+   "job_title": [
+    {
+     "active_from": "2026-12-08T21:30:00.000000000Z",
+     "active_until": null,
+     "created_by_actor": {
+      "type": "workspace-member",
+      "id": "22222222-2222-4222-8222-222222222222"
+     },
+     "value": "Business Administrator",
+     "attribute_type": "text"
+    }
+   ]
+  }
+ },
+ {
+  "id": {
+   "workspace_id": "00000000-0000-4000-8000-000000000000",
+   "object_id": "people",
+   "record_id": "p6"
+  },
+  "created_at": "2026-12-08T21:00:00.000000000Z",
+  "web_url": "https://app.attio.example/",
+  "values": {
+   "name": [
+    {
+     "active_from": "2026-12-08T21:30:00.000000000Z",
+     "active_until": null,
+     "created_by_actor": {
+      "type": "workspace-member",
+      "id": "22222222-2222-4222-8222-222222222222"
+     },
+     "first_name": "Joe",
+     "last_name": "Six",
+     "full_name": "Joe Six",
+     "attribute_type": "personal-name"
+    }
+   ],
+   "email_addresses": [
+    {
+     "active_from": "2026-12-08T21:30:00.000000000Z",
+     "active_until": null,
+     "created_by_actor": {
+      "type": "workspace-member",
+      "id": "22222222-2222-4222-8222-222222222222"
+     },
+     "original_email_address": "joe@six.example",
+     "email_address": "joe@six.example",
+     "email_domain": "six.example",
+     "email_root_domain": "six.example",
+     "email_local_specifier": "joe",
+     "attribute_type": "email-address"
+    }
+   ],
+   "company": [],
+   "job_title": [
+    {
+     "active_from": "2026-12-08T21:30:00.000000000Z",
+     "active_until": null,
+     "created_by_actor": {
+      "type": "workspace-member",
+      "id": "22222222-2222-4222-8222-222222222222"
+     },
+     "value": "Business Administrator",
+     "attribute_type": "text"
+    }
+   ]
+  }
+ },
+ {
+  "id": {
+   "workspace_id": "00000000-0000-4000-8000-000000000000",
+   "object_id": "people",
+   "record_id": "p7"
+  },
+  "created_at": "2026-12-08T21:00:00.000000000Z",
+  "web_url": "https://app.attio.example/",
+  "values": {
+   "name": [
+    {
+     "active_from": "2026-12-08T21:30:00.000000000Z",
+     "active_until": null,
+     "created_by_actor": {
+      "type": "workspace-member",
+      "id": "22222222-2222-4222-8222-222222222222"
+     },
+     "first_name": "Ola",
+     "last_name": "Seven",
+     "full_name": "Ola Seven",
+     "attribute_type": "personal-name"
+    }
+   ],
+   "email_addresses": [
+    {
+     "active_from": "2026-12-08T21:30:00.000000000Z",
+     "active_until": null,
+     "created_by_actor": {
+      "type": "workspace-member",
+      "id": "22222222-2222-4222-8222-222222222222"
+     },
+     "original_email_address": "ola@seven.example",
+     "email_address": "ola@seven.example",
+     "email_domain": "seven.example",
+     "email_root_domain": "seven.example",
+     "email_local_specifier": "ola",
+     "attribute_type": "email-address"
+    }
+   ],
+   "company": [],
+   "job_title": [
+    {
+     "active_from": "2026-12-08T21:30:00.000000000Z",
+     "active_until": null,
+     "created_by_actor": {
+      "type": "workspace-member",
+      "id": "22222222-2222-4222-8222-222222222222"
+     },
+     "value": "Business Administrator",
+     "attribute_type": "text"
+    }
+   ]
+  }
+ },
+ {
+  "id": {
+   "workspace_id": "00000000-0000-4000-8000-000000000000",
+   "object_id": "people",
+   "record_id": "p8"
+  },
+  "created_at": "2026-12-08T21:00:00.000000000Z",
+  "web_url": "https://app.attio.example/",
+  "values": {
+   "name": [
+    {
+     "active_from": "2026-12-08T21:30:00.000000000Z",
+     "active_until": null,
+     "created_by_actor": {
+      "type": "workspace-member",
+      "id": "22222222-2222-4222-8222-222222222222"
+     },
+     "first_name": "Bo",
+     "last_name": "Eight",
+     "full_name": "Bo Eight",
+     "attribute_type": "personal-name"
+    }
+   ],
+   "email_addresses": [
+    {
+     "active_from": "2026-12-08T21:30:00.000000000Z",
+     "active_until": null,
+     "created_by_actor": {
+      "type": "workspace-member",
+      "id": "22222222-2222-4222-8222-222222222222"
+     },
+     "original_email_address": "bo@eight.example",
+     "email_address": "bo@eight.example",
+     "email_domain": "eight.example",
+     "email_root_domain": "eight.example",
+     "email_local_specifier": "bo",
+     "attribute_type": "email-address"
+    }
+   ],
+   "company": [],
+   "job_title": [
+    {
+     "active_from": "2026-12-08T21:30:00.000000000Z",
+     "active_until": null,
+     "created_by_actor": {
+      "type": "workspace-member",
+      "id": "22222222-2222-4222-8222-222222222222"
+     },
+     "value": "Business Administrator",
+     "attribute_type": "text"
+    }
+   ]
+  }
+ },
+ {
+  "id": {
+   "workspace_id": "00000000-0000-4000-8000-000000000000",
+   "object_id": "people",
+   "record_id": "p9"
+  },
+  "created_at": "2026-12-08T21:00:00.000000000Z",
+  "web_url": "https://app.attio.example/",
+  "values": {
+   "name": [
+    {
+     "active_from": "2026-12-08T21:30:00.000000000Z",
+     "active_until": null,
+     "created_by_actor": {
+      "type": "workspace-member",
+      "id": "22222222-2222-4222-8222-222222222222"
+     },
+     "first_name": "No",
+     "last_name": "Email",
+     "full_name": "No Email",
+     "attribute_type": "personal-name"
+    }
+   ],
+   "email_addresses": [],
+   "company": [],
+   "job_title": [
+    {
+     "active_from": "2026-12-08T21:30:00.000000000Z",
+     "active_until": null,
+     "created_by_actor": {
+      "type": "workspace-member",
+      "id": "22222222-2222-4222-8222-222222222222"
+     },
+     "value": "Business Administrator",
+     "attribute_type": "text"
+    }
+   ]
+  }
+ }
+]

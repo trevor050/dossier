@@ -238,7 +238,10 @@ function ProspectDetail({ pid, refresh }: { pid: string; refresh?: number }) {
         rows={data.sends}
         limit={10}
         cols={[
-          { key: 'campaign', label: 'Send', render: (r) => <>{r.campaign || r.manifest}<span class="ox-sub">{[r.arm, r.sender].filter(Boolean).join(' · ')}</span></> },
+          {
+            key: 'campaign', label: 'Send',
+            render: (r) => <>{r.campaign || r.manifest}<span class="ox-sub">{[r.arm, r.sender, !r.cold && 'not cold outreach'].filter(Boolean).join(' · ')}</span></>,
+          },
           {
             key: 'sent_at', label: 'Sent (ground truth)', num: true, sort: (r) => r.sent_at ?? r.planned_at ?? '',
             render: (r) =>
@@ -259,6 +262,22 @@ function ProspectDetail({ pid, refresh }: { pid: string; refresh?: number }) {
           },
         ]}
       />
+      {data.crm_notes.length > 0 && (
+        <>
+          <p class="ox-cap">CRM notes (context from the CRM record, not an outcome)</p>
+          <ul class="ox-tl">
+            {data.crm_notes.map((n) => (
+              <li>
+                <time>{n.at ? dateTime(n.at) : ''}</time>
+                <span>
+                  {n.text}
+                  <span class="ox-sub">{[n.author, n.resolved && 'resolved'].filter(Boolean).join(' · ')}</span>
+                </span>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
       {data.not_counted.length > 0 && (
         <p class="ox-cap">
           {data.not_counted.length} more visit{data.not_counted.length === 1 ? '' : 's'} pointed at this prospect but did not count (ambiguous or send not
@@ -337,6 +356,7 @@ const DIMENSIONS: Array<[string, string]> = [
   ['sender', 'Sender mailbox'],
   ['sender_domain', 'Sender domain'],
   ['campaign', 'Campaign'],
+  ['campaign_arm', 'Arm within campaign'],
   ['segment', 'Segment'],
 ];
 
@@ -346,7 +366,7 @@ function CampaignsView({ ctx }: { ctx: ViewContext }) {
   const by = (DIMENSIONS.find(([k]) => k === ctx.hash.by)?.[0] ?? 'arm') as keyof CampaignsData['rollups'];
   const label = DIMENSIONS.find(([k]) => k === by)![1];
   const t = data.totals;
-  const rate = (v: number, r: CampaignRow) => (r.sent ? pct(v, 1) : <span class="ox-faint">–</span>);
+  const rate = (v: number, r: CampaignRow) => (r.rate_base ? pct(v, 1) : <span class="ox-faint">–</span>);
   const groups = {
     truth: { label: 'Ground truth · manifests and CRM, all time' },
     inferred: { label: 'Inferred · site visits in range', cls: 'g-inferred' },
@@ -362,13 +382,18 @@ function CampaignsView({ ctx }: { ctx: ViewContext }) {
               small n
             </span>
           )}
+          {r.non_cold > 0 && (
+            <span class="ox-b small" title="Sends of non-cold arms (setting non_cold_arms, e.g. a spec request to a buyer): counted, matched and shown, but left out of the reply and visit rates">
+              {r.non_cold} not cold
+            </span>
+          )}
         </>
       ),
     },
     { key: 'sent', label: 'Sent', num: true, group: 'truth', title: 'Confirmed sends (with a sent time)' },
     { key: 'bounced', label: 'Bounced', num: true, group: 'truth' },
     { key: 'replied', label: 'Replied', num: true, group: 'truth' },
-    { key: 'reply_rate', label: 'Reply rate', num: true, group: 'truth', title: 'Replied ÷ delivered (sent minus bounced)', render: (r) => rate(r.reply_rate, r) },
+    { key: 'reply_rate', label: 'Reply rate', num: true, group: 'truth', title: 'Replied ÷ delivered (sent minus bounced), cold outreach only', render: (r) => rate(r.reply_rate, r) },
     { key: 'door1', label: 'Door 1', num: true, group: 'truth', hideSm: true, title: 'Replied asking for the fix or checklist' },
     { key: 'door2', label: 'Door 2', num: true, group: 'truth', hideSm: true, title: 'Replied asking for the free check' },
     { key: 'calls_booked', label: 'Calls booked', num: true, group: 'truth' },
@@ -382,7 +407,7 @@ function CampaignsView({ ctx }: { ctx: ViewContext }) {
     { key: 'inferred_visits', label: 'Visits', num: true, group: 'inferred', hideSm: true },
     { key: 'inferred_conversions', label: 'Conversions', num: true, group: 'inferred', title: 'Visited prospects with a contact form, chat or form submit' },
     { key: 'inferred_link_opens', label: 'Link opens', num: true, group: 'inferred', hideSm: true, title: 'Visited prospects whose email link was used (may be a forward)' },
-    { key: 'inferred_visit_rate', label: 'Visit rate', num: true, group: 'inferred', title: 'Visited prospects ÷ delivered', render: (r) => rate(r.inferred_visit_rate, r) },
+    { key: 'inferred_visit_rate', label: 'Visit rate', num: true, group: 'inferred', title: 'Visited prospects ÷ delivered, cold outreach only', render: (r) => rate(r.inferred_visit_rate, r) },
     {
       key: 'inferred_sent', label: 'Link used, not sent', num: true, group: 'inferred', hideSm: true,
       title: 'Sends without a sent time whose link was used after the planned time: delivery is proven, but they stay out of every denominator until sent_at is filled in',
