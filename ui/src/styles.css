@@ -1,6 +1,6 @@
-/* hallmark · shape: app screen · theme: coral (dealt 1/3, seed internal-analytics-outreach-triage-b9cc·07228ff0·2026-12-10·r0) · genre: modern-minimal · signature: the ranked queue */
-/* critique: the queue is the product; everything else is one click from a row. Density over decoration, coral only for the settled state, focus and the primary action. */
-/* waive 16px-body: dense app tables and meta run at 14px; task titles and prose stay at 15-16px. */
+/* Hallmark · shape: app screen · theme: coral (dealt 1/3, seed internal-analytics-outreach-triage-b9cc·07228ff0·2026-12-10·r0) · genre: modern-minimal · posture: restrained · signature: the ranked to-do queue */
+/* critique: the queue is the product; everything else is one click from a row. Density over decoration; coral only for late outreach stages, the Next label and focus. */
+/* Body copy: dense tables and meta run at 13px; task titles and prose at 15 to 16px. A working tool, read at arm's length. */
 @import 'tailwindcss';
 @import '@fontsource-variable/geist';
 @import '@fontsource-variable/geist-mono';
@@ -37,6 +37,8 @@
   --radius-card: 8px;
   --radius-input: 6px;
   --shadow-pop: 0 1px 2px oklch(20% 0.01 35 / 0.06), 0 8px 24px -8px oklch(20% 0.01 35 / 0.18);
+  --shadow-seg: 0 1px 2px oklch(20% 0.01 35 / 0.08);
+  --color-scrim: oklch(20% 0.01 40 / 0.25);
   --dur-micro: 120ms;
   --dur-short: 180ms;
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
@@ -166,6 +168,10 @@ h2,
 h3 {
   overflow-wrap: break-word;
   min-width: 0;
+  text-wrap: balance;
+}
+html {
+  scrollbar-color: var(--color-rule-2) transparent;
 }
 .num {
   font-family: var(--font-mono);

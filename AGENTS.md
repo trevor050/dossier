@@ -66,6 +66,11 @@ Self-hosted person-level analytics. Package `@trevor050/dossier` (not yet on npm
 - Tests: `test/alerts.test.ts` (fixed NOW; `rule()` helper pre-sets started_at so backfill doesn't eat moments; testRule uses real Date.now()).
 - Orange side-by-side: `DOSSIER_ALERTS: shadow` in ~/dossier/docker-compose.yml (dossier + cli; backup `.bak-pre-alerts`), preset `aentech` installed (all shadow), no DOSSIER_ALERT_* vars. Reference replay: `ssh orange 'python3 -B - --from .. --to ..' < scripts/aentech-alerts-reference.py` (imports visits-alerts.py read-only; never read alerts.env).
 
+## UI 0.5 (ui/, prototype on branch v0.5-ui)
+- Separate package (`ui/package.json`, own lockfile; not in root tsconfig/vitest). React 19 + Vite 8 + Tailwind v4 + TS 7. `npm run dev` proxies `/api/admin` to `DOSSIER_URL` with `DOSSIER_ADMIN_TOKEN` from untracked `ui/.env.local`; `?fixtures=1|worst|empty` = synthetic data (`ui/src/fixtures.ts`, invented names only, repo is public).
+- Tasks/wave/org model is client-side in `ui/src/lib/model.ts` (reference for the server contract in docs/design/v0.5-ui.md §7). Task state is localStorage until the server `task_state` exists.
+- Wave key = `campaign` when it differs from `arm` (Attio `wave` field after the CRM sync), else `manifest`. Non-cold arms (`NON_COLD_ARMS`) never count in cold rates. Drafts must never mention site visits.
+
 ## Commands
 - `npm run build` (assets → tsc → postbuild version check). `npm test` (vitest, PGlite integration). `npm run typecheck`.
 - `npm run demo` → localhost:8787 (`/api/admin`, sample site at `/`). Demo sets `DOSSIER_GOALS` (seed has goal events and one cookieless visitor).
