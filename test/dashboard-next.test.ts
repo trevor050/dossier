@@ -6,13 +6,14 @@ import { createSite, siteConfig, type Site } from '../src/server/sites.js';
 import { getConfig } from '../src/server/config.js';
 import { upsertSends } from '../src/server/outreach/sends.js';
 import { invalidateOutreach } from '../src/server/outreach/model.js';
-import { listTasks, invalidateTasks } from '../src/server/dashboard/tasks.js';
+import { listTasks, invalidateTasks, evidenceId } from '../src/server/dashboard/tasks.js';
 import { addDeploy, buildDeploys, importDeploys, listDeploys, parseDeployLog } from '../src/server/dashboard/deploys.js';
 import { compareAround, pageStats, viewsOf, type View } from '../src/server/dashboard/site.js';
 import { buildGraph, deriveTasks } from '../src/server/dashboard/model.js';
 import { compareReport, siteReport } from '../src/server/dashboard/site-report.js';
 import * as explore from '../src/server/analytics/explore.js';
-import type { ReportOpts } from '../src/server/analytics/report.js';
+import { content, overview, quality, type ReportOpts } from '../src/server/analytics/report.js';
+import { taskAnalytics } from '../src/server/dashboard/task-analytics.js';
 import { writeVisit } from '../src/demo/visit-writer.js';
 import { addBusinessDays } from '../src/server/dashboard/format.js';
 import { dayKey } from '../src/server/analytics/range.js';
@@ -77,6 +78,7 @@ for (const engine of ['PGlite',...(process.env.DOSSIER_TEST_PG?['Postgres']:[])]
     const until=Date.now()+3600000;
     expect((await request('task',{id:task.id,state:'snoozed',until})).status).toBe(200);
     expect((await listTasks(db,site)).counts.act_now).toBe(0);
+    expect((await request('task',{id:task.id,until:null})).status).toBe(400);
     expect((await request('task',{id:task.id,state:null,until:null})).status).toBe(200);
   });
   it('ports the page model exactly from the same visit stories, with real single-section silhouettes',async()=>{
@@ -87,6 +89,16 @@ for (const engine of ['PGlite',...(process.env.DOSSIER_TEST_PG?['Postgres']:[])]
     expect(data.strips[0]?.sections).toHaveLength(1);
     expect(JSON.stringify(data)).not.toContain('private-other');
     expect((await siteReport(db,{...opts,segment:'target'})).total).toBe(0);
+  });
+  it('loads task analytics once with the same facts as the reference reports',async()=>{
+    const o={...opts,range:'30d' as const};
+    const [current,c,t,q]=await Promise.all([taskAnalytics(db,o),content(db,o),overview(db,o),quality(db,{...o,range:'7d'})]);
+    expect(current.content.pages).toEqual(c.pages);
+    expect(current.overview.kpis).toEqual(t.kpis);
+    expect(current.overview.channels).toEqual(t.channels);
+    expect(current.overview.insights).toEqual(t.insights);
+    expect(current.quality.vitals).toEqual(q.vitals);
+    expect(current.quality.vitals_by_page).toEqual(q.vitals_by_page);
   });
   it('labels known link codes and unknown codes server-side',async()=>{
     const unknown=await explore.visits(db,opts);
@@ -131,6 +143,10 @@ describe('reference rule boundaries',()=>{
     expect(compareAround(vs,at,14,['/'],at+86400000)[0]?.tone).toBe('better');
     const repeated=vs.map((v)=>({...v,sid:v.sid.startsWith('before')?'one':'two'}));
     expect(compareAround(repeated,at,14,['/'],at+86400000)[0]?.tone).toBe('unknown');
+  });
+  it('keeps simultaneous replies from different people distinct',()=>{
+    const t={id:'reply:a@example.test',kind:'reply',group:'outreach',whoHref:'#/org/same',context:null,headline:'replied',evidence:[],due:null,at:123} as unknown as Parameters<typeof evidenceId>[0];
+    expect(evidenceId(t)).not.toBe(evidenceId({...t,id:'reply:b@example.test'}));
   });
   it('uses site day boundaries and business days across DST, independent of server TZ',()=>{
     expect(dayKey(addBusinessDays(Date.parse('2026-03-06T23:00:00Z'),1,'America/New_York'),'America/New_York')).toBe('2026-03-09');

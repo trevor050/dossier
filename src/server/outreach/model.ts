@@ -1,3 +1,4 @@
+import { invalidateDashboard } from '../dashboard/cache.js';
 import type { HomeRegion, Prospect, RollupBy, Send } from '../../outreach/index.js';
 import { sendKey, units } from '../../outreach/index.js';
 import type { Db } from '../db.js';
@@ -343,6 +344,7 @@ export async function outreachModel(db: Db, site: Site, now = Date.now()): Promi
 
 /** Drop cached models (after an import or a send update). */
 export function invalidateOutreach(db: Db, siteId?: string): void {
+  invalidateDashboard(db);
   const perDb = cache.get(db);
   if (!perDb) return;
   if (siteId) perDb.delete(siteId);

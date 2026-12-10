@@ -8,10 +8,11 @@ import { HttpError } from '../http.js';
 import { outreachModel } from '../outreach/model.js';
 import { campaigns, isColdSend, prospects, sendAnalytics } from '../outreach/views.js';
 import { inboxList } from '../admin/inbox.js';
-import { content, overview, quality, type ReportOpts } from '../analytics/report.js';
+import { type ReportOpts } from '../analytics/report.js';
 import { ACT_NOW, TEAM, buildGraph, deriveTasks, type Task, type Teammate } from './model.js';
 import type { TaskInput } from './model.js';
-import { DashboardCache } from './cache.js';
+import { taskAnalytics } from './task-analytics.js';
+import { DashboardCache, dashboardEpoch } from './cache.js';
 
 const cache = new DashboardCache<Awaited<ReturnType<typeof compute>>>();
 const digest = (x: unknown) => createHash('sha256').update(JSON.stringify(x)).digest('hex').slice(0,20);
@@ -20,28 +21,27 @@ type StateRow = TaskState & { task_id: string; task: Task };
 
 /** Exclude generated timestamps: an identical observation must keep its id on every recompute. */
 export function evidenceId(task: Task): string {
-  return `${task.id.split(':')[0]}:${digest([task.kind, task.whoHref, task.context, task.headline, task.evidence, task.due,
+  const subject=task.kind==='send_due'||task.kind==='org_cluster'?task.whoHref:task.kind==='came_back'?task.draft?.to??task.whoHref:task.id;
+  return `${task.id.split(':')[0]}:${digest([subject, task.kind, task.whoHref, task.context, task.headline, task.evidence, task.due,
     task.group === 'site' ? null : task.at])}`;
 }
 
 async function compute(db: Db, site: Site, now: number) {
-  const model = await outreachModel(db, site, now);
   const config = siteConfig(getConfig(), site);
   const opts: ReportOpts = { siteId: site.id, site, config, range:'30d', host:null, includeBots:false, includeStaff:false, now:new Date(now) };
-  const [messages, pages, traffic, speed] = await Promise.all([inboxList(db, site.id, {limit:1000}), content(db,opts), overview(db,opts), quality(db,{...opts,range:'7d'})]);
+  const [model,messages,analytics] = await Promise.all([outreachModel(db,site,now),inboxList(db, site.id, {limit:1000}),taskAnalytics(db,opts)]);
   const signals = sendAnalytics(model);
   const pr = prospects(model,{from:now-3650*86_400_000,to:now+60_000}).prospects;
   const input = { graph:buildGraph(model.sends,signals,pr), sends:model.sends, signals, prospects:pr, inbox:messages.items,
-    campaigns:campaigns(model,{from:now-3650*86_400_000,to:now+60_000}), content:pages, overview:traffic, quality:speed,
+    campaigns:campaigns(model,{from:now-3650*86_400_000,to:now+60_000}), content:analytics.content, overview:analytics.overview, quality:analytics.quality,
     siteHosts:site.hosts, timezone:site.settings.timezone, ref:now, isCold:(arm:string|null|undefined)=>isColdSend(model,{arm}) } as unknown as TaskInput;
   const result = deriveTasks(input);
   result.tasks = result.tasks.map((t) => ({...t, id:evidenceId(t), owner:(site.settings.task_owners?.[t.kind] ?? site.settings.task_owners?.[t.group] ?? t.owner) as Teammate}));
-  return { ...result, generated:new Date(now).toISOString(), partial:messages.next ? ['inbox (first 1000 items)'] : [], graph:input.graph };
+  return { ...result, generated:new Date(now).toISOString(), partial:[...(messages.next ? ['inbox (first 1000 items)'] : []),...(analytics.truncated ? ['analytics (row limit reached)'] : [])], graph:input.graph };
 }
 
 async function baseTasks(db: Db, site: Site, now: number) {
-  const model = await outreachModel(db,site,now);
-  return cache.get(db, JSON.stringify([site.id, model.generated, site.settings]), ()=>compute(db,site,now),now);
+  return cache.get(db, JSON.stringify([site.id, dashboardEpoch(db), site.settings]), ()=>compute(db,site,now),now);
 }
 export function invalidateTasks(db: Db) { cache.clear(db); }
 
@@ -81,6 +81,9 @@ export async function updateTask(db: Db, site: Site, body: Record<string,unknown
   return inTransaction(db,async (tx)=>{
     await tx.query(`SELECT pg_advisory_xact_lock(hashtextextended($1::text,0))`,[`dossier-task|${site.id}|${id}`]);
     const previous = (await tx.query<StateRow>(`SELECT * FROM task_state WHERE site_id=$1 AND task_id=$2`,[site.id,id])).rows[0] ?? null;
+    const nextState=has('state')?body.state:previous?.state;
+    const nextUntil=has('until')||has('state')?until:previous?.until;
+    if(nextState==='snoozed'&&!nextUntil) throw new HttpError(400,'snooze needs until');
     const {rows} = await tx.query<StateRow>(`INSERT INTO task_state(site_id,task_id,state,until,owner,updated_by,updated_at,task)
       VALUES($1,$2,$3,$4::timestamptz,$5,$6,NOW(),$7::jsonb)
       ON CONFLICT(site_id,task_id) DO UPDATE SET

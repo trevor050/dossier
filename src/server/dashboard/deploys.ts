@@ -27,8 +27,11 @@ export function buildDeploys(raw: {deploys:DeployRaw[];commits:Commit[]}, timezo
     if (!facing.length) {
       // A new logged deployment may precede the next private-repository history refresh.
       // Retain its exact production timestamp and explicitly unknown page mapping.
-      if (!commits.some((c)=>c.sha.startsWith(d.sha)||d.sha.startsWith(c.sha))) {
+      const commit=commits.find((c)=>c.sha.startsWith(d.sha)||d.sha.startsWith(c.sha));
+      if (!commit) {
         out.push({...d,title:'Production deploy (changed files unavailable)',exact:true,count:1,pages:['site-wide']});
+      } else {
+        out.push({...d,title:commit.title,exact:true,count:0,pages:[]});
       }
       continue;
     }
