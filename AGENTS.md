@@ -116,7 +116,7 @@ Self-hosted person-level analytics. Package `@trevor050/dossier` (not yet on npm
 - Linux E2E clears DISPLAY/WAYLAND_DISPLAY only for the launched headless browsers. With inherited WSLg values, a blank page reproduced 0 RAF/IntersectionObserver callbacks; clearing them restored ~60fps. GPU flags alone did not fix it.
 
 ## Trial dashboard (0.5)
-- `src/server/dashboard/`: prototype-derived pure rules + cached reports. `?ui=next` serves React, classic remains default. New assets are embedded by `scripts/build-next-assets.mjs`; build installs `ui/` dependencies if missing. Runtime needs no static files.
+- `src/server/dashboard/`: prototype-derived pure rules + cached reports. `?ui=next` serves React, classic remains default. New assets are embedded by `scripts/build-next-assets.mjs`; build installs `ui/` dependencies if missing. Runtime needs no static files. Nested UI install must pass `--dry-run=false`: npm pack propagates its dry-run flag into lifecycle children.
 - Migration 12: shared `task_state`, `deploys`, `sends.crm_url/replied_at`. Task ids hash evidence (never generated time); join state after cached calculations. Owner patches must not clear state. Token-only users are audited as `token`; Access users by verified email.
 - `task_owners` setting maps kinds/groups to Trevor/Damien/Gavin. Non-cold policy remains `non_cold_arms` + `isColdSend`, waves remain campaign keys from Attio.
 - `test/dashboard-next.test.ts`: PGlite always, real Postgres with `DOSSIER_TEST_PG`. Both migration-name assertions live in multipage/sites tests.
