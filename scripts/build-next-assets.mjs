@@ -1,4 +1,5 @@
 // Bundle the trial dashboard into the same mount-independent ?asset surface as classic.
+import { rewriteAssetUrls } from './next-asset-urls.mjs';
 import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
@@ -18,10 +19,7 @@ for(const name of names) {
   let body=readFileSync(join(dist,name));
   if(ext==='js'||ext==='css') {
     let text=body.toString('utf8');
-    for(const target of names) {
-      const base=target.slice(7);
-      text=text.split('./'+base).join('?next_asset='+target).split('./'+target).join('?next_asset='+target);
-    }
+    text=rewriteAssetUrls(text,names);
     body=Buffer.from(text);
   }
   assets[name]={type:types[ext]??'application/octet-stream',body:body.toString('base64')};

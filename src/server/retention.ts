@@ -1,3 +1,4 @@
+import { invalidateDashboard } from './dashboard/cache.js';
 import type { Db } from './db.js';
 import { nodeFp, nodeIpUa, nodeScid, nodeVid } from './identity.js';
 
@@ -78,6 +79,7 @@ async function count(db: Db, sql: string, params: unknown[]): Promise<number> {
  * the work so it can run opportunistically inside a request.
  */
 export async function pruneExpired(db: Db, settings: Settings, batch = 1000): Promise<PruneResult> {
+  await db.query(`DELETE FROM task_state WHERE (site_id,task_id) IN (SELECT site_id,task_id FROM task_state WHERE last_seen_at<NOW()-INTERVAL '30 days' LIMIT $1)`,[batch]);
   const sessions =
     (await count(
       db,
@@ -152,6 +154,7 @@ export async function pruneExpired(db: Db, settings: Settings, batch = 1000): Pr
  * and cached IP lookups that no remaining session uses.
  */
 export async function deleteVisitors(db: Db, vids: string[]): Promise<{ visitors: number; sessions: number; messages: number }> {
+  invalidateDashboard(db);
   if (!vids.length) return { visitors: 0, sessions: 0, messages: 0 };
   const { rows: sessions } = await db.query<{
     sid: string;

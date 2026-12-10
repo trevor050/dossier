@@ -14,21 +14,19 @@ export const MIN_VIEWS = 8;
 export const MIN_COMPARE = 20;
 
 export type KeyPage = { key: string; label: string; match: (path: string) => boolean };
-export const KEY_PAGES: KeyPage[] = [
-  { key: '/', label: 'Home', match: (p) => p === '/' },
-  { key: '/services/*', label: 'Services', match: (p) => p === '/services' || p.startsWith('/services/') },
-  { key: '/packages', label: 'Packages', match: (p) => p === '/packages' || p === '/procurement' },
-  { key: '/contact', label: 'Contact', match: (p) => p === '/contact' },
-  { key: '/scan', label: 'Scanner', match: (p) => p === '/scan' },
-  { key: '/assessment', label: 'Assessment', match: (p) => p === '/assessment' },
-  { key: '/about', label: 'About', match: (p) => p === '/about' },
-];
-
-export function pageKey(path: string): string {
-  return KEY_PAGES.find((k) => k.match(path))?.key ?? path;
+export const KEY_PAGES: KeyPage[] = [{key:'/',label:'Home',match:p=>p==='/'}];
+export function pageCatalog(groups:Array<{label:string;match:string}>=[]):KeyPage[] {
+  return [...new Set(groups.map(g=>g.label))].map(label=>{
+    const patterns=groups.filter(g=>g.label===label).map(g=>g.match);
+    return {key:patterns[0]!,label,match:(p:string)=>patterns.some(pattern=>pattern.endsWith('*')?p.startsWith(pattern.slice(0,-1)):p===pattern)};
+  });
 }
-export function keyLabel(key: string): string {
-  return KEY_PAGES.find((k) => k.key === key)?.label ?? pageLabel(key);
+
+export function pageKey(path: string, catalog=KEY_PAGES): string {
+  return catalog.find((k) => k.match(path))?.key ?? path;
+}
+export function keyLabel(key: string, catalog=KEY_PAGES): string {
+  return catalog.find((k) => k.key === key)?.label ?? pageLabel(key);
 }
 
 export type Outcome = 'quick' | 'read' | 'onward' | 'converted' | 'untimed';
@@ -55,7 +53,7 @@ export type View = {
   target: boolean;
 };
 
-export function viewsOf(stories: Story[]): View[] {
+export function viewsOf(stories: Story[], catalog=KEY_PAGES): View[] {
   const out: View[] = [];
   for (const s of stories) {
     const pages = s.steps.filter((x): x is Extract<Story['steps'][number], { kind: 'page' }> => x.kind === 'page');
@@ -69,7 +67,7 @@ export function viewsOf(stories: Story[]): View[] {
       const convertedAfter = convAt.some((c) => c >= ts - 1000);
       const seconds = p.seconds;
       const outcome: Outcome = convertedAfter ? 'converted' : !exit ? 'onward' : seconds == null ? 'untimed' : seconds < QUICK_S ? 'quick' : 'read';
-      out.push({ sid: s.sid, key: pageKey(p.path), path: p.path, ts, seconds, entry: i === 0, exit, next, convertedAfter, outcome, mobile, target });
+      out.push({ sid: s.sid, key: pageKey(p.path,catalog), path: p.path, ts, seconds, entry: i === 0, exit, next, convertedAfter, outcome, mobile, target });
     });
   }
   return out;
@@ -105,7 +103,7 @@ function count<T>(xs: T[], f: (x: T) => string | null): Array<[string, number]> 
   return [...m].sort((a, b) => b[1] - a[1]);
 }
 
-export function pageStats(views: View[]): PageStat[] {
+export function pageStats(views: View[], catalog=KEY_PAGES): PageStat[] {
   const by = new Map<string, View[]>();
   for (const v of views) {
     const l = by.get(v.key);
@@ -119,13 +117,13 @@ export function pageStats(views: View[]): PageStat[] {
     const d = vs.filter((v) => !v.mobile);
     return {
       key,
-      label: keyLabel(key),
+      label: keyLabel(key,catalog),
       views: vs.length,
       visits: new Set(vs.map((v) => v.sid)).size,
       entries: vs.filter((v) => v.entry).length,
       outcomes,
       medianSeconds: median(vs.map((v) => v.seconds).filter((x): x is number => x != null)),
-      next: count(vs, (v) => (v.next && pageKey(v.next) !== key ? keyLabel(pageKey(v.next)) : null)),
+      next: count(vs, (v) => (v.next && pageKey(v.next,catalog) !== key ? keyLabel(pageKey(v.next,catalog),catalog) : null)),
       mobile: { views: m.length, quick: m.filter((v) => v.outcome === 'quick').length },
       desktop: { views: d.length, quick: d.filter((v) => v.outcome === 'quick').length },
       paths: count(vs, (v) => v.path),
@@ -161,11 +159,11 @@ export function verdict(p: PageStat, strip?: Strip | null): string {
 
 // ---- paths -------------------------------------------------------------------------------
 
-export type PathRow = { steps: string[]; end: string; count: number; sids: string[] };
+export type PathRow = { steps: string[]; end: string; count: number; sids: string[]; id:string };
 
 const dedupe = (xs: string[]) => xs.filter((x, i) => x !== xs[i - 1]);
 
-export function paths(stories: Story[]): { converting: PathRow[]; convertingTotal: number; leaving: PathRow[]; leavingTotal: number } {
+export function paths(stories: Story[], catalog=KEY_PAGES): { converting: PathRow[]; convertingTotal: number; leaving: PathRow[]; leavingTotal: number } {
   const conv = new Map<string, PathRow>();
   const leave = new Map<string, PathRow>();
   let ct = 0;
@@ -176,20 +174,20 @@ export function paths(stories: Story[]): { converting: PathRow[]; convertingTota
     if (!pages.length) continue;
     if (firstConv && firstConv.kind === 'event') {
       ct++;
-      const before = dedupe(pages.filter((p) => Date.parse(p.ts) <= Date.parse(firstConv.ts) + 1000).map((p) => keyLabel(pageKey(p.path)))).slice(-3);
+      const before = dedupe(pages.filter((p) => Date.parse(p.ts) <= Date.parse(firstConv.ts) + 1000).map((p) => keyLabel(pageKey(p.path,catalog),catalog))).slice(-3);
       const key = `${before.join('>')}|${firstConv.label}`;
-      const r = conv.get(key) ?? { steps: before, end: firstConv.label, count: 0, sids: [] };
+      const r = conv.get(key) ?? { steps: before, end: firstConv.label, count: 0, sids: [],id:JSON.stringify(["convert",before,firstConv.label]) };
       r.count++;
       r.sids.push(s.sid);
       conv.set(key, r);
     } else {
       lt++;
       const last = pages[pages.length - 1]!;
-      const trail = dedupe(pages.map((p) => keyLabel(pageKey(p.path)))).slice(-2);
+      const trail = dedupe(pages.map((p) => keyLabel(pageKey(p.path,catalog),catalog))).slice(-2);
       const end = last.seconds == null ? 'Left' : last.seconds < QUICK_S ? `Left within ${QUICK_S}s` : `Left after ${secs(last.seconds)}`;
       const bucket = last.seconds == null ? 'Left' : last.seconds < QUICK_S ? 'quick' : last.seconds < 60 ? 'under a minute' : 'a minute or more';
       const key = `${trail.join('>')}|${bucket}`;
-      const r = leave.get(key) ?? { steps: trail, end: bucket === 'quick' ? `Left within ${QUICK_S}s` : bucket === 'Left' ? end : `Left after ${bucket}`, count: 0, sids: [] };
+      const r = leave.get(key) ?? { steps: trail, end: bucket === 'quick' ? `Left within ${QUICK_S}s` : bucket === 'Left' ? end : `Left after ${bucket}`, count: 0, sids: [],id:JSON.stringify(["leave",trail,bucket]) };
       r.count++;
       r.sids.push(s.sid);
       leave.set(key, r);
@@ -226,7 +224,7 @@ export function z(a: number, n: number, b: number, m: number): number {
 }
 
 /** Equal windows on both sides: the "after" side is cut at now, and "before" is cut to match. */
-export function compareAround(views: View[], at: number, days: number, keys: string[], until = Date.now()): Compare[] {
+export function compareAround(views: View[], at: number, days: number, keys: string[], until = Date.now(), catalog=KEY_PAGES): Compare[] {
   const span = Math.max(0, Math.min(days * DAY, until - at));
   const lo = at - span;
   const hi = at + span;
@@ -253,7 +251,7 @@ export function compareAround(views: View[], at: number, days: number, keys: str
         tone = 'worse';
       }
     }
-    return { key, label: keyLabel(key), before, after, verdict, tone, days: shownDays };
+    return { key, label: keyLabel(key,catalog), before, after, verdict, tone, days: shownDays };
   });
 }
 
@@ -343,24 +341,18 @@ export function problems(stats: PageStat[], q: QualityLike | null): Problem[] {
 
 /** Pages a list of changed repo files touches. Shared code counts as site-wide. */
 /** Commits that change tracking, staff tools or CI, not what visitors see. */
-export const NOT_VISITOR_FACING = /^(Portal|Notes|AGENTS|CI|E2E|Team README|Visit report)\b|staff|analytics|alert|e2e|runner|prospect|inbox|deploy|load test/i;
-
-export function pagesFromFiles(files: string[], title = ''): string[] {
-  if (NOT_VISITOR_FACING.test(title)) return [];
-  const out = new Set<string>();
-  let visitorFacing = false;
-  for (const f of files) {
-    if (!/^(src|public)\//.test(f) || /\.test\.|\/api\/|staff|analytics|portal/i.test(f)) continue;
-    visitorFacing = true;
-    const app = f.match(/^src\/app\/(.*)page\.tsx$/);
-    if (app) {
-      const route = '/' + app[1]!.replace(/\([^)]*\)\//g, '').replace(/\/$/, '');
-      out.add(/\[/.test(route) ? (route.startsWith('/services') ? '/services/*' : 'site-wide') : pageKey(route));
-    } else if (/services|service-content/.test(f)) out.add('/services/*');
-    else if (/components\/about|TeamDirectory|Team\.tsx/.test(f)) out.add('/about');
-    else if (/contacted/.test(f)) out.add('/contacted');
-    else if (/packages|catalog/.test(f)) out.add('/packages');
+export type DeployMapping={ignore_titles?:string[];ignore_files?:string[];file_pages?:Array<{prefix:string;page:string}>};
+export function pagesFromFiles(files:string[],title='',mapping:DeployMapping={}):string[] {
+  if((mapping.ignore_titles??[]).some(x=>x.startsWith('^')?title.toLowerCase().startsWith(x.slice(1).toLowerCase()):title.toLowerCase().includes(x.toLowerCase())))return [];
+  const out=new Set<string>();
+  for(const file of files) {
+    if(mapping.ignore_files?.some(x=>file.includes(x)))continue;
+    const configured=mapping.file_pages?.find(x=>x.prefix.startsWith('*')?file.includes(x.prefix.slice(1)):file.startsWith(x.prefix));
+    if(configured){out.add(configured.page);continue;}
+    if(!/^(src|app|pages|public)\//.test(file)||/\.test\.|\/api\//.test(file))continue;
+    const app=file.match(/^(?:src\/)?app\/(.*)page\.[jt]sx?$/);
+    if(app){const route='/'+app[1]!.replace(/\([^)]*\)\//g,'').replace(/\/$/,'');out.add(route.includes('[')?'site-wide':route);}
     else out.add('site-wide');
   }
-  return visitorFacing ? [...out] : [];
+  return [...out];
 }

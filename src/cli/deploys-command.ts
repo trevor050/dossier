@@ -54,6 +54,6 @@ export async function deploysCommand(args:string[]) {
     if (opt('repo')) raw.commits=await githubHistory(opt('repo')!,opt('since')??'2026-11-01T00:00:00Z');
     if (!file&&!opt('repo')) throw new Error('import needs --file or --repo for page mapping');
     if (!Array.isArray(raw.deploys)||!Array.isArray(raw.commits)||raw.commits.length>1000||raw.deploys.length>5000) throw new Error('invalid or oversized history');
-    console.log(JSON.stringify(await importDeploys(db,site.id,raw,site.settings.timezone??'UTC')));
+    console.log(JSON.stringify(await importDeploys(db,site.id,raw,site.settings.timezone??'UTC',site.settings.deploy_mapping)));
   } finally {await db.close();}
 }

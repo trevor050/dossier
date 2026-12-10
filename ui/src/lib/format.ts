@@ -3,7 +3,7 @@ const DAY = 86_400_000;
 export const now = () => Date.now();
 
 /** All day math in the site's timezone, not the viewer's (AenTech: America/New_York). */
-export let TZ: string = import.meta.env.VITE_TZ || 'America/New_York';
+export let TZ: string = import.meta.env.VITE_TZ || 'UTC';
 
 export function configureTimezone(tz:string) { try { new Intl.DateTimeFormat('en-US',{timeZone:tz}); TZ=tz; } catch { /* invalid server setting */ } }
 

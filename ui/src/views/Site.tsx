@@ -2,7 +2,7 @@ import { ChevronRight } from 'lucide-react';
 import { useMemo, useState, type ReactNode } from 'react';
 import { DailyBars } from '../components/DailyBars';
 import { Empty, ErrorNote, ListSkeleton, Segmented, Skeleton, cx } from '../components/ui';
-import { fixtureMode, useCompare, useSiteReport, useDeploys, useOverview, usePageDetail, type DeploysRaw } from '../lib/api';
+import { fixtureMode, useSiteVisits, useCompare, useSiteReport, useDeploys, useOverview, usePageDetail, type DeploysRaw } from '../lib/api';
 import { TZ, ago, cleanLabel, clock, day, dayTime, int, pageLabel, plural, secs, sourceLabel } from '../lib/format';
 import { patchQuery, useRoute } from '../lib/route';
 import { useLinkCodes } from '../lib/data';
@@ -50,10 +50,9 @@ type Lens = 'all' | 'target';
 function useSiteData(range: Range, lens: Lens) {
   const seg = lens === 'target' ? 'target' : undefined;
   const visits = useSiteReport(range, seg);
-  const stories = visits.data?.stories ?? [];
   const stats = visits.data?.pages ?? [];
   const strips = useMemo(() => new Map((visits.data?.strips ?? []).map((s) => [pageKey(s.path), s])), [visits.data]);
-  return { visits, stories, views: {length:stats.reduce((n,p)=>n+p.views,0)}, stats, strips, seg };
+  return { visits, range, views: {length:stats.reduce((n,p)=>n+p.views,0)}, stats, strips, seg };
 
 }
 
@@ -131,7 +130,7 @@ export function Site({ section }: { section: string | undefined }) {
       ) : sec === 'problems' ? (
         <Problems data={data} keep={keep} />
       ) : (
-        <Visits stories={data.stories} />
+        <Visits data={data} />
       )}
       {sec !== 'raw' && (
         <p className="mt-12 text-sm text-muted">
@@ -213,9 +212,9 @@ function Pages({ data, keep }: { data: Data; keep: (x?: Record<string, string>) 
         </section>
       )}
       <p className="mb-1 text-lg">
-        <span className="num font-semibold">{int(data.stories.length)}</span> likely-human visits, <span className="num font-semibold">{int(data.views.length)}</span> page views.
+        <span className="num font-semibold">{int((data.visits.data?.total??0))}</span> likely-human visits, <span className="num font-semibold">{int(data.views.length)}</span> page views.
       </p>
-      {data.stories.length < visits && <p className="mb-1 text-sm text-warn">Based on the latest {int(data.stories.length)} of {int(visits)} visits.</p>}
+      {(data.visits.data?.total??0) < visits && <p className="mb-1 text-sm text-warn">Based on the latest {int((data.visits.data?.total??0))} of {int(visits)} visits.</p>}
       <p className="mb-5 text-sm text-muted">Each bar splits a page's views by what happened next. Pages under {MIN_VIEWS} views show one mark per view and no verdict.</p>
       <OutcomeLegend />
       <ul className="mt-4 divide-y divide-rule border-y border-rule">
@@ -286,7 +285,7 @@ function PageView({ data, range, pageKeyParam, keep }: { data: Data; range: Rang
   const recent = touched[0];
   const compared = useCompare(recent?.at,30,data.seg,pageKeyParam);
   const cmp = compared.data?.comparisons[0] ?? null;
-  const pageStories = data.stories.filter((s) => s.steps.some((x) => x.kind === 'page' && pageKey(x.path) === pageKeyParam));
+
 
   return (
     <div>
@@ -319,8 +318,7 @@ function PageView({ data, range, pageKeyParam, keep }: { data: Data; range: Rang
           <Silhouette strip={strip} />
 
           <h2 className="mt-10 mb-3 font-medium">Visits that included this page</h2>
-          <StoryList stories={pageStories.slice(0, 12)} highlight={pageKeyParam} />
-          {pageStories.length > 12 && <p className="mt-2 text-sm text-muted">{pageStories.length - 12} more in Visits.</p>}
+          <LazyStories range={range} seg={data.seg} filters={{page_group:pageKeyParam}} highlight={pageKeyParam} />
         </div>
 
         <aside className="flex min-w-0 flex-col gap-8 text-sm">
@@ -444,18 +442,17 @@ const prettySection = (s: string) => {
 // ---- Paths -------------------------------------------------------------------------------
 
 function Paths({ data }: { data:Data }) {
-  const stories=data.stories;
   const p = data.visits.data?.paths ?? paths([]);
   return (
     <div className="grid max-w-[1100px] gap-x-12 gap-y-10 lg:grid-cols-2">
       <h1 className="sr-only">Paths</h1>
-      <PathList title="Right before converting" total={p.convertingTotal} rows={p.converting} noun={p.convertingTotal === 1 ? 'converting visit' : 'converting visits'} stories={stories} accent />
-      <PathList title="Right before leaving" total={p.leavingTotal} rows={p.leaving} noun={p.leavingTotal === 1 ? 'visit left without converting' : 'visits left without converting'} stories={stories} />
+      <PathList title="Right before converting" total={p.convertingTotal} rows={p.converting} noun={p.convertingTotal === 1 ? 'converting visit' : 'converting visits'} data={data} accent />
+      <PathList title="Right before leaving" total={p.leavingTotal} rows={p.leaving} noun={p.leavingTotal === 1 ? 'visit left without converting' : 'visits left without converting'} data={data} />
     </div>
   );
 }
 
-function PathList({ title, total, rows, noun, accent, stories }: { title: string; total: number; rows: PathRow[]; noun: string; accent?: boolean; stories: Story[] }) {
+function PathList({ title, total, rows, noun, accent, data }: { title: string; total: number; rows: PathRow[]; noun: string; accent?: boolean; data:Data }) {
   const [all, setAll] = useState(false);
   const [open, setOpen] = useState<string | null>(null);
   const shown = all ? rows : rows.slice(0, 6);
@@ -492,7 +489,7 @@ function PathList({ title, total, rows, noun, accent, stories }: { title: string
               </button>
               {open === id && (
                 <div className="mb-3">
-                  <StoryList stories={stories.filter((s) => r.sids.includes(s.sid)).slice(0, 20)} />
+                  <LazyStories range={data.range} seg={data.seg} filters={{path_id:r.id}} />
                 </div>
               )}
             </li>
@@ -754,41 +751,32 @@ function Problems({ data, keep }: { data: Data; keep: (x?: Record<string, string
 
 // ---- Visits ------------------------------------------------------------------------------
 
-function Visits({ stories }: { stories: Story[] }) {
-  const route = useRoute();
-  const sid = route.query.get('sid');
-  const [filter, setFilter] = useState<'all' | 'deep' | 'converted'>('all');
-  const [n, setN] = useState(50);
-  const list = stories.filter((s) => (sid ? s.sid === sid : filter === 'converted' ? s.conversions.length > 0 : filter === 'deep' ? s.steps.filter((x) => x.kind === 'page').length > 1 || (s.engaged ?? 0) >= 30 : true));
-  return (
-    <div className="max-w-[980px]">
-      <h1 className="sr-only">Visits</h1>
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
-        {sid ? (
-          <a href="#/site/visits" className="link text-sm text-muted">
-            Show all visits
-          </a>
-        ) : (
-          <Segmented
-            label="Which visits"
-            value={filter}
-            onChange={(v) => setFilter(v)}
-            options={[
-              { value: 'all', label: 'All', count: stories.length },
-              { value: 'deep', label: 'Read more than one page or 30 s', count: stories.filter((s) => s.steps.filter((x) => x.kind === 'page').length > 1 || (s.engaged ?? 0) >= 30).length },
-              { value: 'converted', label: 'Converted', count: stories.filter((s) => s.conversions.length > 0).length },
-            ]}
-          />
-        )}
-      </div>
-      <StoryList stories={list.slice(0, n)} />
-      {list.length > n && (
-        <button type="button" onClick={() => setN(n + 100)} className="mt-3 text-sm text-muted underline decoration-rule-2 underline-offset-3 hover:text-ink">
-          Show {Math.min(100, list.length - n)} more of {list.length - n}
-        </button>
-      )}
+function Visits({data}:{data:Data}) {
+  const route=useRoute();
+  const sid=route.query.get('sid')??undefined;
+  const [filter,setFilter]=useState<'all'|'deep'|'converted'>('all');
+  const summary=data.visits.data?.summary;
+  return <div className="max-w-[980px]">
+    <h1 className="sr-only">Visits</h1>
+    {sid?<a href="#/site/visits" className="link text-sm text-muted">Show all visits</a>:<Segmented label="Which visits" value={filter} onChange={setFilter} options={[
+      {value:'all',label:'All',count:summary?.visits??0},
+      {value:'deep',label:'Read more than one page or 30 s',count:summary?.deep??0},
+      {value:'converted',label:'Converted',count:summary?.converted??0},
+    ]}/>}
+    <LazyStories key={`${sid??''}:${filter}`} range={data.range} seg={data.seg} filters={{sid,mode:filter}}/>
+  </div>;
+}
+function LazyStories({range,seg,filters,highlight}:{range:Range;seg?:string;filters:{page_group?:string;path_id?:string;sid?:string;mode?:string};highlight?:string}) {
+  const [offset,setOffset]=useState(0);
+  const query=useSiteVisits(range,seg,filters,offset);
+  if(query.isPending)return <ListSkeleton/>;
+  if(query.error)return <ErrorNote error={query.error} retry={()=>{void query.refetch();}}/>;
+  return <div><StoryList stories={query.data.stories} highlight={highlight}/>
+    <div className="mt-3 flex gap-4 text-sm">
+      {offset>0&&<button className="link" onClick={()=>setOffset(Math.max(0,offset-40))}>Previous visits</button>}
+      {offset+40<query.data.total&&<button className="link" onClick={()=>setOffset(offset+40)}>Next visits ({int(query.data.total)} total)</button>}
     </div>
-  );
+  </div>;
 }
 
 /** One line per visit: when, the page trail, then who and how long. Expands to the steps. */

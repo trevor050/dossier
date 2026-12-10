@@ -4,16 +4,18 @@ import { firstSessionAt, qualityPopulation, CONTACT_CONVERSIONS } from '../analy
 import { loadSegment, filterQuality, sectionData, vitalSamples, vitalSummary, vitalsByPage, errors, notFound, type ReportOpts } from '../analytics/report.js';
 import { labeler } from '../analytics/segments.js';
 import { resolveWindow, validTimezone } from '../analytics/range.js';
-import { compareAround, pageStats, paths, problems, verdict, viewsOf, type View } from './site.js';
+import { compareAround, pageStats, paths, problems, verdict, viewsOf, type View, pageCatalog } from './site.js';
+import { HttpError } from '../http.js';
 import { DashboardCache } from './cache.js';
 
 const cache = new DashboardCache<Awaited<ReturnType<typeof buildSite>>>();
+const compareCache=new DashboardCache<Awaited<ReturnType<typeof buildCompare>>>();
 const EVENTS = ['form_start', 'form_submit', 'form_invalid', 'web_vitals', 'js_error', 'not_found'];
 
 async function load(db: Db, o: ReportOpts, from: Date, to: Date) {
   const loaded = await loadSegment(db, {...o,quality:'all'}, { siteId: o.siteId, from, to, includeBots: o.includeBots, includeStaff: o.includeStaff,
     host: o.host, goals: o.config.goals, ownHosts: o.site.hosts, tz: validTimezone(o.site.settings.timezone), clicks: true,
-    eventTypes: [...EVENTS, ...o.config.goals.map((g) => g.name)] });
+    ...(o.maxKeptEvents?{maxKeptEvents:o.maxKeptEvents}:{}),eventTypes: [...EVENTS, ...o.config.goals.map((g) => g.name)] });
   const L = labeler(o.site.settings, new Map([...o.config.goals.map((g): [string, string] => [g.name, g.label]), ...Object.entries(CONTACT_CONVERSIONS)]));
   const visits=filterQuality(loaded.visits,o.quality,o.includeBots);
   return { ...loaded, visits, population:qualityPopulation(loaded.visits,visits), L, stories: visits.map((v) => story(v, L)).sort((a,b)=>b.start.localeCompare(a.start)) };
@@ -24,8 +26,9 @@ async function buildSite(db: Db, o: ReportOpts) {
   const data = await load(db, o, w.from, w.to);
   const samples=vitalSamples(data.visits);
   const q={population:data.population,vitals:vitalSummary(samples),vitals_by_page:vitalsByPage(samples),errors:errors(data.visits),not_found:notFound(data.visits)};
-  const views = viewsOf(data.stories);
-  const pages = pageStats(views);
+  const catalog=pageCatalog(o.site.settings.page_groups);
+  const views = viewsOf(data.stories,catalog);
+  const pages = pageStats(views,catalog);
   const rawPaths = [...new Set(data.visits.flatMap((v) => v.views.map((p) => p.path)))];
   const strips = rawPaths.map((path) => ({ path, d: sectionData(data.visits, path) })).filter((x) => x.d).map(({path, d}) => ({
     path, n: d!.n, sections: d!.sections.map((s) => ({ ...s, label: data.L.section(s.key, s.label) })),
@@ -68,11 +71,10 @@ async function buildSite(db: Db, o: ReportOpts) {
   return {
     generated: w.to.toISOString(), timezone: w.tz, window: { from: w.from.toISOString(), to: w.to.toISOString() },
     total: data.stories.length, truncated: data.truncated,
-    pages: scorecards, strips, paths: paths(data.stories), problems: affected,
-    // Visits are bounded by loadVisits' session/detail caps and included once for expandable rows.
-    stories: data.stories, quality: q,
+    pages: scorecards, strips, paths: aggregatePaths(data.stories,catalog), problems: affected,
+    quality: q, page_groups:o.site.settings.page_groups??[],
     summary: { visits:data.stories.length, people: new Set(data.stories.map((s)=>s.vid)).size,
-      converted:data.stories.filter((s)=>s.conversions.length).length },
+      converted:data.stories.filter((s)=>s.conversions.length).length,deep:data.stories.filter(s=>s.steps.filter(x=>x.kind==='page').length>1||(s.engaged??0)>=30).length },
     gaps: [
       ...(!strips.length ? ['No section data in this range.'] : []),
       ...(!q.vitals_by_page.length ? ['No Web Vitals in this range.'] : []),
@@ -86,12 +88,23 @@ export function siteReport(db: Db, o: ReportOpts) {
   return cache.get(db, JSON.stringify([o.siteId, o.range, o.segment, o.quality, o.host, o.includeBots, o.includeStaff, o.site.settings]), () => buildSite(db,o));
 }
 
-export async function compareReport(db: Db, o: ReportOpts, at: number, days: number, keys: string[]) {
+async function buildCompare(db: Db, o: ReportOpts, at: number, days: number, keys: string[]) {
   const now = o.now?.getTime() ?? Date.now();
   const span = Math.max(0, Math.min(days * 86_400_000, now - at));
   // Include a session that began earlier but had a page view inside a comparison window.
   const data = await load(db, o, new Date(at-span-86_400_000), new Date(at+span));
-  const views: View[] = viewsOf(data.stories);
+  const catalog=pageCatalog(o.site.settings.page_groups);
+  const views: View[] = viewsOf(data.stories,catalog);
+  const known=new Set((await siteReport(db,o)).pages.map(p=>p.key));
+  if(keys.some(k=>!known.has(k)))throw new HttpError(400,'unknown comparison page');
   return { at: new Date(at).toISOString(), from: new Date(at-span).toISOString(), to: new Date(at+span).toISOString(),
-    truncated: data.truncated, comparisons: compareAround(views, at, days, keys, now) };
+    truncated: data.truncated, comparisons: compareAround(views, at, days, keys, now,catalog).map(c=>data.truncated?{...c,tone:'unknown' as const,verdict:'Incomplete visit window; too few visits to tell reliably.'}:c) };
+}
+
+export function compareReport(db:Db,o:ReportOpts,at:number,days:number,keys:string[]) {
+  return compareCache.get(db,JSON.stringify([o.siteId,at,days,o.segment,o.quality,o.host,o.includeBots,o.includeStaff,o.site.settings,[...keys].sort(),o.maxKeptEvents]),()=>buildCompare(db,o,at,days,keys));
+}
+export function aggregatePaths(stories:Parameters<typeof paths>[0],catalog=pageCatalog()) {
+  const all=paths(stories,catalog);
+  return {...all,converting:all.converting.slice(0,200).map(({sids,...row})=>row),leaving:all.leaving.slice(0,200).map(({sids,...row})=>row)};
 }
