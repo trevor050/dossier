@@ -1,7 +1,8 @@
 import * as Dropdown from '@radix-ui/react-dropdown-menu';
-import { AlertTriangle, Check, Copy } from 'lucide-react';
+import { AlertTriangle, Check, ChevronRight, CircleDashed, Copy, DoorOpen, Eye, MousePointerClick, Phone, Reply, Send, Trophy, type LucideIcon } from 'lucide-react';
 import { useState, type ButtonHTMLAttributes, type ReactNode } from 'react';
-import { STAGES } from '../lib/model';
+import { STAGES, type Progress } from '../lib/model';
+import { day as fmtDay } from '../lib/format';
 
 export const cx = (...xs: Array<string | false | null | undefined>) => xs.filter(Boolean).join(' ');
 
@@ -151,11 +152,16 @@ export function ErrorNote({ error, retry }: { error: unknown; retry?: () => void
   );
 }
 
-export function Empty({ title, children }: { title: string; children?: ReactNode }) {
+export function Empty({ title, children, icon: I = CircleDashed }: { title: string; children?: ReactNode; icon?: LucideIcon }) {
   return (
-    <div className="py-10">
-      <p className="text-md font-medium">{title}</p>
-      {children && <div className="mt-1 text-sm text-muted">{children}</div>}
+    <div className="flex items-start gap-3 py-10">
+      <span className="grid size-9 shrink-0 place-items-center rounded-full bg-paper-2 text-muted shadow-[inset_0_0_0_1px_var(--color-rule)]">
+        <I size={18} strokeWidth={1.5} aria-hidden />
+      </span>
+      <div className="pt-1.5">
+        <p className="text-md font-medium">{title}</p>
+        {children && <div className="mt-1 text-sm text-muted">{children}</div>}
+      </div>
     </div>
   );
 }
@@ -209,5 +215,39 @@ export function Facts({ items }: { items: Array<[string, ReactNode] | null | fal
         );
       })}
     </dl>
+  );
+}
+
+const STEP_ICON: Record<string, LucideIcon> = { sent: Send, visited: Eye, engaged: MousePointerClick, replied: Reply, door: DoorOpen, call: Phone, won: Trophy };
+
+/** Reached steps as a short labelled chain; the furthest one is emphasized. Readable without a legend. */
+export function StagePath({ progress: p, className }: { progress: Progress; className?: string }) {
+  const lastIdx = p.steps.length - 1;
+  return (
+    <span className={cx('flex min-w-0 flex-wrap items-center gap-x-1 gap-y-0.5 text-sm', className)} title={p.title}>
+      {p.steps.map((s, i) => {
+        const I = STEP_ICON[s.key] ?? Send;
+        const cur = i === lastIdx && p.tone === 'active';
+        return (
+          <span key={s.key} className="flex items-center gap-1">
+            {i > 0 && <ChevronRight size={12} strokeWidth={1.5} aria-hidden className="text-faint" />}
+            <span
+              title={s.at ? `${s.label}, ${fmtDay(s.at)}` : s.label}
+              className={cx('flex items-center gap-1 whitespace-nowrap', cur ? (s.late ? 'font-medium text-accent-2' : 'font-medium text-ink') : 'text-muted')}
+            >
+              <I size={13} strokeWidth={1.6} aria-hidden className="shrink-0" />
+              {s.label}
+              {s.at && <span className="sr-only">, {fmtDay(s.at)}</span>}
+            </span>
+            {i === lastIdx && p.note && <span className={cx('-ml-1 whitespace-nowrap', p.tone === 'out' ? 'text-bad' : 'text-muted')}>, {p.note}</span>}
+          </span>
+        );
+      })}
+      {p.note && p.steps.length === 0 && (
+        <span className={cx('whitespace-nowrap', p.tone === 'out' ? 'text-bad' : 'text-muted')}>
+          {p.note.charAt(0).toUpperCase() + p.note.slice(1)}
+        </span>
+      )}
+    </span>
   );
 }

@@ -33,13 +33,17 @@ export type Send = {
   external_id: string | null;
   /** Proposed (docs/design/v0.5-ui.md): deep link to the CRM record. */
   crm_url?: string | null;
-  next_step?:string|null;
-  waiting_on?:'Us'|'Prospect'|'Nobody'|null;
-  next_step_updated_at?:string|null;
-  waiting_period_at?:string|null;
-  waiting_since?:string|null;
-  created_at?:string|null;
-  waiting_task_epoch?:string|null;
+  crm_notes?: unknown;
+  replied_at?: string | null;
+  next_step?: string | null;
+  /** CRM value; normalize with waitingParty(). */
+  waiting_on?: 'Us' | 'Prospect' | 'Nobody' | null;
+  /** When the current waiting period started. */
+  waiting_since?: string | null;
+  next_step_updated_at?: string | null;
+  waiting_period_at?: string | null;
+  created_at?: string | null;
+  waiting_task_epoch?: string | null;
 };
 
 export type SendAnalytics = {

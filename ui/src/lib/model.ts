@@ -153,7 +153,9 @@ function heatOf(p: Person): number {
   if (p.status === 'out') return -1000;
   const recency = p.lastActivity ? Math.max(0, 30 - (Date.now() - p.lastActivity) / DAY) : 0;
   const score = Math.max(p.signal?.lead_score ?? 0, p.prospect?.score ?? 0);
-  return (p.stage + 1) * 100 + Math.min(score, 99) + recency;
+  // Anyone whose agreed next step waits on us is pinned above everything else.
+  const waiting = p.sends.some((s) => waitingParty(s.waiting_on) === 'us') ? 1000 : 0;
+  return waiting + (p.stage + 1) * 100 + Math.min(score, 99) + recency;
 }
 
 export function orgOfEmail(g: Graph, email: string | null | undefined): Org | null {
@@ -180,16 +182,61 @@ export const configureArms=(arms:string[])=>{configuredNonCold=new Set(arms.map(
 export const armKind = (arm: string | null | undefined): ArmKind => configuredNonCold ? configuredNonCold.has((arm??'').toLowerCase()) ? (/partner/i.test(arm??'')?'partner':'buyer') : 'cold' : ARM_KINDS[arm ?? ''] ?? 'cold';
 export const isCold = (arm: string | null | undefined) => armKind(arm) === 'cold';
 
-export function waves(sends: Send[]): Array<{ id: string; label: string; count: number; latest: number }> {
-  const m = new Map<string, { id: string; label: string; count: number; latest: number }>();
+/** Waves newest first, by the wave's first send or planned date. */
+export function waves(sends: Send[]): Array<{ id: string; label: string; count: number; latest: number; first: number }> {
+  const m = new Map<string, { id: string; label: string; count: number; latest: number; first: number }>();
   for (const s of sends) {
     const id = waveKey(s);
-    const w = m.get(id) ?? { id, label: waveLabel(id), count: 0, latest: 0 };
+    const w = m.get(id) ?? { id, label: waveLabel(id), count: 0, latest: 0, first: Infinity };
+    const at = t(s.sent_at ?? s.planned_at) || 0;
     w.count++;
-    w.latest = Math.max(w.latest, t(s.sent_at ?? s.planned_at) || 0);
+    w.latest = Math.max(w.latest, at);
+    if (at) w.first = Math.min(w.first, at);
     m.set(id, w);
   }
-  return [...m.values()].sort((a, b) => b.count - a.count || b.latest - a.latest);
+  const num = (id: string) => Number(id.match(/wave\s*(\d+)/i)?.[1] ?? NaN);
+  return [...m.values()].sort((a, b) => {
+    const na = num(a.id);
+    const nb = num(b.id);
+    if (Number.isFinite(na) && Number.isFinite(nb) && na !== nb) return nb - na;
+    const fa = Number.isFinite(a.first) ? a.first : 0;
+    const fb = Number.isFinite(b.first) ? b.first : 0;
+    return fb - fa || b.latest - a.latest || b.id.localeCompare(a.id, undefined, { numeric: true });
+  });
+}
+
+export function waitingText(w: Waiting): string {
+  const who = w.on === 'us' ? 'Waiting on us' : w.on === 'prospect' ? 'Waiting on them' : 'Next';
+  const since = w.since && w.on !== 'nobody' ? ` since ${day(w.since)}` : '';
+  return `${who}${since}${w.step ? `: ${w.step}` : ''}`;
+}
+
+/** The org's most pressing next step: waiting on us beats waiting on them. */
+export function orgWaiting(people: Person[]): Waiting | null {
+  const ws = people.map(waitingOf).filter((w): w is Waiting => !!w);
+  return ws.find((w) => w.on === 'us') ?? ws.find((w) => w.on === 'prospect') ?? ws[0] ?? null;
+}
+
+/** "Wave 2 (Dec 10)" -> "Wave 2". */
+export const shortWave = (label: string) => label.replace(/\s*\(.*\)\s*$/, '');
+
+export type Waiting = { on: 'us' | 'prospect' | 'nobody'; step: string | null; since: string | null };
+
+/** The person's open next step: latest send that has one. `since` falls back to the reply, then the send. */
+/** CRM values arrive as free text ("Us", "Prospect", "Nobody"). */
+export function waitingParty(v: string | null | undefined): Waiting['on'] {
+  const t = (v ?? '').trim().toLowerCase();
+  if (t === 'us' || t === 'we' || t.startsWith('us ') || t.includes('aentech')) return 'us';
+  if (t.startsWith('prospect') || t === 'them' || t === 'they' || t.startsWith('client') || t.startsWith('customer')) return 'prospect';
+  return 'nobody';
+}
+
+export function waitingOf(p: Person): Waiting | null {
+  const s = p.sends.find((x) => x.next_step || waitingParty(x.waiting_on) !== 'nobody');
+  if (!s) return null;
+  // The waiting period starts when the next step was set, never at the reply or send.
+  const since = s.waiting_since ?? s.waiting_period_at ?? s.next_step_updated_at ?? null;
+  return { on: waitingParty(s.waiting_on), step: s.next_step ?? null, since };
 }
 
 export function crmUrl(p: Person | null): string | null {
@@ -297,10 +344,13 @@ export function deriveTasks(x: TaskInput): { tasks: Task[]; upcoming: Upcoming[]
   const { graph } = x;
 
   // 1. Replies that still need us (Door 1 / Door 2 / plain reply, no call booked).
+  const handled = new Set<string>();
   for (const p of graph.people.values()) {
     const s = p.sends.find((s) => s.replied || s.door1 || s.door2);
     if (!s || p.stage >= 5 || p.status === 'out') continue;
-    const at = t(s.sent_at) || ref;
+    const at = t(s.replied_at ?? s.sent_at) || ref;
+    const w = waitingOf(p);
+    handled.add(p.key);
     const door2 = s.door2;
     const door1 = s.door1;
     const first = firstName(p.name);
@@ -308,7 +358,8 @@ export function deriveTasks(x: TaskInput): { tasks: Task[]; upcoming: Upcoming[]
       id: `reply:${p.key}`,
       kind: 'reply',
       group: 'outreach',
-      value: door2 ? 100 : door1 ? 97 : 94,
+      // Ball in their court: still listed, but below the line until they answer.
+      value: w?.on === 'prospect' ? 64 : door2 ? 100 : door1 ? 97 : 94,
       at,
       due: null,
       who: p.org ?? p.name ?? p.email ?? 'Unknown',
@@ -317,18 +368,48 @@ export function deriveTasks(x: TaskInput): { tasks: Task[]; upcoming: Upcoming[]
       headline: door2 ? 'wants the free check' : door1 ? 'chose Door 1' : 'replied',
       evidence: [
         { at: t(s.sent_at) || null, text: `Sent ${s.arm ?? s.campaign ?? ''}`.trim() },
-        { at: null, text: s.stage ?? (door2 ? 'Door 2' : 'Replied') },
+        { at: t(s.replied_at) || null, text: s.stage ?? (door2 ? 'Door 2' : 'Replied') },
+        ...(w ? [{ at: null, text: waitingText(w) }] : []),
         ...(p.signal?.visits ? [{ at: t(p.signal.last_visit), text: `${plural(p.signal.visits, 'site visit')}, ${secs(p.signal.engaged_seconds)} engaged` }] : []),
       ],
-      next: door2 ? 'Book the free check' : 'Answer and book a call',
+      next: w?.on === 'us' && w.step ? w.step : w?.on === 'prospect' ? 'Nothing until they answer; nudge if it stalls' : door2 ? 'Book the free check' : 'Answer and book a call',
       owner: 'Damien',
-      draft: {
+      draft: w?.on === 'prospect' ? {
+        to: p.email,
+        subject: w.step ? `Checking in: ${w.step.toLowerCase()}` : 'Checking in',
+        body: `Hi ${first || 'there'},\n\nJust checking in${w.step ? ` on the ${w.step.toLowerCase().replace(/ sent$/, '')}` : ''}. Happy to help if anything is unclear or if it is easier to talk it through.\n\nBest,\n${senderName(s)}`,
+      } : {
         to: p.email,
         subject: door2 ? `Free security check for ${p.org ?? 'your team'}` : 'Thanks for getting back to us',
         body: door2
           ? `Hi ${first || 'there'},\n\nThanks for getting back to us. Happy to run the free check for ${p.org ?? 'you'}. There is nothing to install on your side.\n\nWould ${nextTwoDays(ref)} work for a 15-minute call to walk through what we find?\n\nBest,\n${senderName(s)}`
           : `Hi ${first || 'there'},\n\nThanks for the reply. Would ${nextTwoDays(ref)} work for a quick 15-minute call?\n\nBest,\n${senderName(s)}`,
       },
+      crm: crmUrl(p),
+      links: [],
+    });
+  }
+
+  // 1b. Anyone else whose agreed next step waits on us.
+  for (const p of graph.people.values()) {
+    const w = waitingOf(p);
+    if (!w || w.on !== 'us' || p.status === 'out' || handled.has(p.key)) continue;
+    handled.add(p.key);
+    out.push({
+      id: `waiting:${p.key}:${w.step ?? ''}`,
+      kind: 'reply',
+      group: 'outreach',
+      value: 92,
+      at: t(w.since) || ref,
+      due: null,
+      who: p.org ?? p.name ?? p.email ?? 'Unknown',
+      whoHref: orgHref(p.orgKey) ?? personHref(p.key),
+      context: [p.name, p.title].filter(Boolean).join(', ') || null,
+      headline: 'is waiting on us',
+      evidence: [{ at: t(w.since) || null, text: waitingText(w) }],
+      next: w.step ?? 'Take the next step',
+      owner: 'Damien',
+      draft: null,
       crm: crmUrl(p),
       links: [],
     });
@@ -374,7 +455,7 @@ export function deriveTasks(x: TaskInput): { tasks: Task[]; upcoming: Upcoming[]
   // 3. Own-domain scans and 4. prospects who came back after the send.
   const clustered = new Set([...graph.orgs.values()].filter((o) => o.stage < 3 && o.people.filter((p) => p.facts[1] && p.stage < 3 && p.status !== 'out').length >= 2).map((o) => o.key));
   for (const p of graph.people.values()) {
-    if (p.status === 'out' || p.stage >= 3) continue;
+    if (p.status === 'out' || p.stage >= 3 || handled.has(p.key)) continue;
     const sig = p.signal;
     const pr = p.prospect;
     const s = p.sends[0];
@@ -678,4 +759,40 @@ export function armRows(people: Person[]): ArmRow[] {
     m.set(arm, r);
   }
   return [...m.values()].sort((a, b) => Number(b.cold) - Number(a.cold) || b.sent - a.sent || a.arm.localeCompare(b.arm));
+}
+
+export type Step = { key: string; label: string; at: string | null; late: boolean };
+export type Progress = { steps: Step[]; note: string | null; tone: 'out' | 'planned' | 'active'; title?: string };
+
+/**
+ * What happened, in words: only the steps reached, in order ("Sent, Replied, Door 2").
+ * Visited is folded into Engaged; a reply with no tracked visit says so instead of leaving a gap.
+ */
+export function progressOf(people: Person[]): Progress {
+  const any = (i: number) => people.some((p) => p.facts[i]);
+  const sends = people.flatMap((p) => p.sends);
+  const first = (xs: Array<string | null | undefined>) => xs.filter((x): x is string => !!x).sort()[0] ?? null;
+  const last = (xs: Array<string | null | undefined>) => xs.filter((x): x is string => !!x).sort().pop() ?? null;
+  if (people.every((p) => p.status === 'out')) {
+    const why = people.find((p) => p.outReason)?.outReason ?? 'Out';
+    return { steps: any(0) ? [{ key: 'sent', label: 'Sent', at: first(sends.map((s) => s.sent_at)), late: false }] : [], note: why, tone: 'out' };
+  }
+  if (!any(0)) return { steps: [], note: `Planned ${day(first(sends.map((s) => s.planned_at)))}`.trim(), tone: 'planned' };
+  const steps: Step[] = [{ key: 'sent', label: 'Sent', at: first(sends.map((s) => s.sent_at)), late: false }];
+  const lastVisit = last(people.map((p) => p.signal?.last_visit ?? p.prospect?.last ?? null));
+  if (any(2)) steps.push({ key: 'engaged', label: 'Engaged', at: lastVisit, late: false });
+  else if (any(1)) steps.push({ key: 'visited', label: 'Visited', at: lastVisit, late: false });
+  const replied = sends.find((s) => s.replied || s.door1 || s.door2);
+  if (any(3)) steps.push({ key: 'replied', label: 'Replied', at: replied?.replied_at ?? null, late: false });
+  if (any(4)) steps.push({ key: 'door', label: sends.some((s) => s.door2) ? 'Door 2' : sends.some((s) => s.door1) ? 'Door 1' : 'Door', at: replied?.replied_at ?? null, late: true });
+  if (any(5)) steps.push({ key: 'call', label: 'Call booked', at: null, late: true });
+  if (any(6)) steps.push({ key: 'won', label: 'Won', at: null, late: true });
+  const note = any(3) && !any(1) ? 'no tracked visit' : !any(1) && !any(3) ? 'no response yet' : null;
+  // Keep it short: later steps imply earlier ones (a Door implies a reply, anything implies the send).
+  const implied = new Set<string>();
+  if (steps.some((s) => s.key === 'door')) implied.add('replied');
+  if (steps.length > 1) implied.add('sent');
+  const shown = steps.filter((s) => !implied.has(s.key));
+  const title = steps.map((s) => (s.at ? `${s.label} ${day(s.at)}` : s.label)).join(', ');
+  return { steps: shown, note, tone: 'active', title };
 }
