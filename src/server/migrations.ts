@@ -778,6 +778,50 @@ export const MIGRATIONS: Migration[] = [
     CREATE TRIGGER dossier_${table}_delete_version AFTER DELETE ON ${table} REFERENCING OLD TABLE AS old_rows FOR EACH STATEMENT EXECUTE FUNCTION dossier_touch_site_data();
   `).join('')},
 
+  {id:16,name:'quiet-data-versions',sql:
+    ['sends','campaigns','sessions','session_pages','events','messages','deploys','links','visitors'].map(table=>
+      ['truncate','insert','update','delete'].map(op=>`DROP TRIGGER IF EXISTS dossier_${table}_${op}_version ON ${table};`).join('')
+    ).join('')+`
+    DROP TRIGGER IF EXISTS dossier_site_settings_version ON sites;
+    CREATE TABLE IF NOT EXISTS site_data_versions (
+      site_id TEXT PRIMARY KEY REFERENCES sites(id) ON DELETE CASCADE,
+      version BIGINT NOT NULL DEFAULT 0
+    );
+    INSERT INTO site_data_versions(site_id,version) SELECT id,data_version FROM sites ON CONFLICT DO NOTHING;
+    -- Version 15 used this column for period renewal; it now denotes a response owed to us.
+    UPDATE sends SET waiting_task_epoch=NULL;
+    CREATE OR REPLACE FUNCTION dossier_touch_site_data() RETURNS TRIGGER AS $$
+    BEGIN
+      IF TG_OP='TRUNCATE' THEN
+        UPDATE site_data_versions SET version=version+1;
+      ELSIF TG_OP='INSERT' THEN
+        UPDATE site_data_versions SET version=version+1 WHERE site_id IN (SELECT DISTINCT site_id FROM new_rows);
+      ELSIF TG_OP='DELETE' THEN
+        UPDATE site_data_versions SET version=version+1 WHERE site_id IN (SELECT DISTINCT site_id FROM old_rows);
+      ELSE
+        UPDATE site_data_versions SET version=version+1 WHERE site_id IN (SELECT site_id FROM new_rows UNION SELECT site_id FROM old_rows);
+      END IF;
+      RETURN NULL;
+    END; $$ LANGUAGE plpgsql;
+    CREATE OR REPLACE FUNCTION dossier_touch_global_data() RETURNS TRIGGER AS $$
+    BEGIN UPDATE site_data_versions SET version=version+1; RETURN NULL; END; $$ LANGUAGE plpgsql;
+    CREATE OR REPLACE FUNCTION dossier_touch_site_settings() RETURNS TRIGGER AS $$
+    BEGIN
+      INSERT INTO site_data_versions(site_id,version) VALUES(NEW.id,1)
+      ON CONFLICT(site_id) DO UPDATE SET version=site_data_versions.version+1;
+      RETURN NEW;
+    END; $$ LANGUAGE plpgsql;
+    CREATE TRIGGER dossier_site_settings_version AFTER UPDATE OF name,hosts,settings ON sites FOR EACH ROW EXECUTE FUNCTION dossier_touch_site_settings();
+    CREATE TRIGGER dossier_site_created_version AFTER INSERT ON sites FOR EACH ROW EXECUTE FUNCTION dossier_touch_site_settings();
+  `+['sends','campaigns','messages','message_threads','deploys','links','send_manifest_rows'].map(table=>`
+    CREATE TRIGGER dossier_${table}_truncate_version AFTER TRUNCATE ON ${table} FOR EACH STATEMENT EXECUTE FUNCTION dossier_touch_site_data();
+    CREATE TRIGGER dossier_${table}_insert_version AFTER INSERT ON ${table} REFERENCING NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION dossier_touch_site_data();
+    CREATE TRIGGER dossier_${table}_update_version AFTER UPDATE ON ${table} REFERENCING NEW TABLE AS new_rows OLD TABLE AS old_rows FOR EACH STATEMENT EXECUTE FUNCTION dossier_touch_site_data();
+    CREATE TRIGGER dossier_${table}_delete_version AFTER DELETE ON ${table} REFERENCING OLD TABLE AS old_rows FOR EACH STATEMENT EXECUTE FUNCTION dossier_touch_site_data();
+  `).join('')+['team_networks','visitor_groups'].map(table=>`
+    CREATE TRIGGER dossier_${table}_version AFTER INSERT OR UPDATE OR DELETE OR TRUNCATE ON ${table} FOR EACH STATEMENT EXECUTE FUNCTION dossier_touch_global_data();
+  `).join('')},
+
 ];
 
 export const LATEST_MIGRATION = MIGRATIONS[MIGRATIONS.length - 1]!.id;

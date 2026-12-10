@@ -118,6 +118,7 @@ export type SendInput = {
   nextStep?: string|null;
   waitingOn?: WaitingOn|null;
   nextStepUpdatedAt?: Date|null;
+  waitingOnUpdatedAt?: Date|null;
   /** Landing path for a new link. */
   page?: string;
   /** The CRM record's comments; replaces what is stored when given. */
@@ -156,6 +157,8 @@ export type SendRow = SendOutcomes & {
   waiting_on?:WaitingOn|null;
   next_step_updated_at?:string|null;
   waiting_period_at?:string|null;
+  waiting_since?:string|null;
+  created_at?:string|null;
   waiting_task_epoch?:string|null;
 };
 
@@ -724,7 +727,7 @@ export async function listSends(db: Db, siteId: string, opts: { campaign?: strin
   const { rows } = await db.query<SendRow & { id: string | number }>(
     `SELECT s.id, s.site_id, c.name AS campaign, s.link_id, s.manifest, s.send_order, s.email, s.name, s.title, s.org, s.county,
             s.segment, s.towns, s.domains, s.cc, s.arm, s.sender, s.planned_at, s.sent_at, s.bounced, s.replied, s.reply_type,
-            s.call_booked, s.notes, s.door1, s.door2, s.opted_out, s.excluded, s.stage, s.hook, s.external_id, s.crm_notes, s.crm_url, s.replied_at,s.next_step,s.waiting_on,s.next_step_updated_at,s.waiting_period_at,s.waiting_task_epoch
+            s.call_booked, s.notes, s.door1, s.door2, s.opted_out, s.excluded, s.stage, s.hook, s.external_id, s.crm_notes, s.crm_url, s.replied_at,s.next_step,s.waiting_on,s.next_step_updated_at,s.waiting_period_at,s.waiting_task_epoch,s.created_at
        FROM sends s LEFT JOIN campaigns c ON c.id = s.campaign_id
       WHERE s.site_id = $1 AND ($2::text IS NULL OR c.name = $2) AND s.superseded_by IS NULL
       ORDER BY s.manifest, s.send_order, s.id LIMIT 100001`,
@@ -741,6 +744,8 @@ export async function listSends(db: Db, siteId: string, opts: { campaign?: strin
     cc: r.cc ?? [],
     crm_notes: r.crm_notes ?? [],
     next_step_updated_at:r.next_step_updated_at?new Date(r.next_step_updated_at).toISOString():null,
+    waiting_since:r.waiting_period_at?new Date(r.waiting_period_at).toISOString():null,
+    created_at:r.created_at?new Date(r.created_at).toISOString():null,
     waiting_period_at:r.waiting_period_at?new Date(r.waiting_period_at).toISOString():null,
     waiting_task_epoch:r.waiting_task_epoch?new Date(r.waiting_task_epoch).toISOString():null,
     replied_at: r.replied_at ? new Date(r.replied_at).toISOString() : null,

@@ -37,6 +37,8 @@ export type Send = {
   waiting_on?:'Us'|'Prospect'|'Nobody'|null;
   next_step_updated_at?:string|null;
   waiting_period_at?:string|null;
+  waiting_since?:string|null;
+  created_at?:string|null;
   waiting_task_epoch?:string|null;
   replied_at?: string | null;
 };

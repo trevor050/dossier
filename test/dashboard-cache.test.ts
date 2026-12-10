@@ -1,5 +1,6 @@
-import {afterAll,beforeAll,describe,expect,it} from 'vitest';
-import {createPgDb,createPgliteDb,type Db} from '../src/server/db.js';
+import {afterAll,beforeAll,describe,expect,it,vi} from 'vitest';
+import {inTransaction,createPgDb,createPgliteDb,type Db} from '../src/server/db.js';
+import {dataVersion} from '../src/server/data-version.js';
 import {createSite,type Site} from '../src/server/sites.js';
 import {migrate} from '../src/server/migrations.js';
 import {upsertSends} from '../src/server/outreach/sends.js';
@@ -39,31 +40,50 @@ for(const engine of ['PGlite',...(process.env.DOSSIER_TEST_PG?['Postgres']:[])])
  it('reflects a second connection send update/delete and campaign rename on the very next request',async()=>{
   expect((await get('waves')).waves[0].key).toBe('Wave 1');
   const task=(await get('tasks')).tasks.find((t:any)=>t.kind==='reply');expect(task.value).toBeGreaterThanOrEqual(70);
+  const legacyVersion=(await reader.query<{v:string}>(`SELECT data_version::text v FROM sites WHERE id=$1`,[id])).rows[0]!.v;
   await writer.query(`UPDATE sends SET waiting_on='Prospect',next_step='Await signature',next_step_updated_at=NOW(),waiting_period_at=NOW() WHERE site_id=$1`,[id]);
+  expect((await reader.query<{v:string}>(`SELECT data_version::text v FROM sites WHERE id=$1`,[id])).rows[0]!.v).toBe(legacyVersion);
   expect((await get('tasks')).tasks.find((t:any)=>t.id===task.id)).toMatchObject({headline:'Waiting on Buyer Schools',value:55});
   await writer.query(`UPDATE campaigns SET name='Renamed wave' WHERE site_id=$1`,[id]);
   expect((await get('waves')).waves[0].key).toBe('Renamed wave');
   await writer.query(`DELETE FROM sends WHERE site_id=$1`,[id]);
   expect((await get('waves')).waves).toEqual([]);
  });
- it('refreshes cached site/compare reports after session/page/event writes from the second connection',async()=>{
-  expect((await get('analytics.site&range=90d&qt=all')).total).toBe(1);
-  const compare=`analytics.compare&at=${encodeURIComponent(new Date(at).toISOString())}&days=7&path=%2F&qt=all`;
-  expect((await get(compare)).comparisons[0].after.visits).toBe(0);
-  await writeVisit(writer,id,{sid:id+'-after',vid:id+'-second',start:new Date(at+600000),host:'cache.test',pages:[{path:'/',at:0,active:20}]});
-  expect((await get('analytics.site&range=90d&qt=all')).total).toBe(2);
-  expect((await get(compare)).comparisons[0].after.visits).toBe(1);
+ it('keeps cache hits during traffic and refreshes traffic reports at the sixty-second TTL',async()=>{
+  const now=Date.now(),clock=vi.spyOn(Date,'now').mockReturnValue(now);
+  try {
+    expect((await get('analytics.site&range=90d&qt=all')).total).toBe(1);
+    const compare=`analytics.compare&at=${encodeURIComponent(new Date(at).toISOString())}&days=7&path=%2F&qt=all`;
+    expect((await get(compare)).comparisons[0].after.visits).toBe(0);
+    const version=await dataVersion(reader,id);
+    await writeVisit(writer,id,{sid:id+'-after',vid:id+'-second',start:new Date(at+600000),host:'cache.test',pages:[{path:'/',at:0,active:20}]});
+    expect(await dataVersion(reader,id)).toBe(version);
+    expect((await get('analytics.site&range=90d&qt=all')).total).toBe(1);
+    expect((await get(compare)).comparisons[0].after.visits).toBe(0);
+    clock.mockReturnValue(now+60001);
+    expect((await get('analytics.site&range=90d&qt=all')).total).toBe(2);
+    expect((await get(compare)).comparisons[0].after.visits).toBe(1);
+  }finally{clock.mockRestore();}
  });
  it('refreshes site settings from another process and scopes version bumps to the changed site',async()=>{
-  const before=(await reader.query<{v:string}>(`SELECT data_version::text v FROM sites WHERE id=$1`,[id])).rows[0]!.v;
+  const before=(await reader.query<{v:string}>(`SELECT version::text v FROM site_data_versions WHERE site_id=$1`,[id])).rows[0]!.v;
   await writer.query(`UPDATE sites SET name='Renamed site' WHERE id=$1`,[id]);
   expect((await get('outreach.graph')).site_name).toBe('Renamed site');
   const other=await createSite(writer,{id:id+'-other',hosts:['other-cache.test']});
-  const current=(await reader.query<{v:string}>(`SELECT data_version::text v FROM sites WHERE id=$1`,[id])).rows[0]!.v;
+  const current=(await reader.query<{v:string}>(`SELECT version::text v FROM site_data_versions WHERE site_id=$1`,[id])).rows[0]!.v;
   expect(current).not.toBe(before);
   await writer.query(`INSERT INTO messages(id,site_id,kind,body,created_at)VALUES($1,$2,'form','Other',NOW())`,[id+'-other-message',other.id]);
-  expect((await reader.query<{v:string}>(`SELECT data_version::text v FROM sites WHERE id=$1`,[id])).rows[0]!.v).toBe(current);
+  expect((await reader.query<{v:string}>(`SELECT version::text v FROM site_data_versions WHERE site_id=$1`,[id])).rows[0]!.v).toBe(current);
   await writer.query('DELETE FROM messages WHERE site_id=$1',[other.id]);await writer.query('DELETE FROM sites WHERE id=$1',[other.id]);
+ });
+ it.runIf(engine==='Postgres')('does not block a beacon while an import holds the version counter lock',async()=>{
+   await inTransaction(writer,async tx=>{
+     await tx.query(`UPDATE site_data_versions SET version=version+1 WHERE site_id=$1`,[id]);
+     const beacon=writeVisit(reader,id,{sid:id+'-unblocked',vid:id+'-unblockedperson',start:new Date(),host:'cache.test',pages:[{path:'/',at:0,active:5}]});
+     let timer:ReturnType<typeof setTimeout>|undefined;
+     try{await Promise.race([beacon,new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error('Beacon blocked by import counter')),1500);})]);}
+     finally{clearTimeout(timer);}
+   });
  });
  it('refreshes cached inbox tasks when another connection inserts a message',async()=>{
   const before=(await get('tasks')).counts.inbox;
