@@ -79,7 +79,7 @@ async function buildSite(db: Db, o: ReportOpts) {
     gaps: [
       ...(!strips.length ? ['No section data in this range.'] : []),
       ...(!q.vitals_by_page.length ? ['No Web Vitals in this range.'] : []),
-      ...(o.segment === 'target' && !data.stories.length ? ['No target networks matched; organization names may be unavailable.'] : []),
+      ...(o.segment === 'target' && !data.stories.length ? ['No target buyers in this range.'] : []),
     ],
   };
 }

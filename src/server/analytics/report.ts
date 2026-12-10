@@ -12,16 +12,21 @@ export const homeCountries = (site: Site) => (site.settings.home_countries ? sit
 export const sourceLabels = (site: Site) =>
   Object.fromEntries(Object.entries(site.settings.labels ?? {}).filter(([k]) => k.startsWith('source:')).map(([k, v]) => [k.slice(7).toLowerCase(), v]));
 export const networkAllow = (site: Site) => (site.settings.network_allow ? site.settings.network_allow.split(',').map(Number) : []);
-import { segmentCatalog, targetSegments, WHO_LABELS, whoSegment } from './segments.js';
+import { segmentCatalog, segmentFacts, targetSegments, WHO_LABELS, whoSegment } from './segments.js';
+import { prospectLens } from './prospects.js';
 
 /** Load visits and keep the selected segment only. */
 export async function loadSegment(db: Db, o: Pick<ReportOpts, 'segment' | 'site' | 'quality'>, q: VisitQuery) {
-  const loaded = await loadVisits(db, { homeCountries: homeCountries(o.site), networkAllow: networkAllow(o.site), sourceLabels: sourceLabels(o.site), ...q });
+  const [loaded, lens] = await Promise.all([
+    loadVisits(db, { homeCountries: homeCountries(o.site), networkAllow: networkAllow(o.site), sourceLabels: sourceLabels(o.site), ...q }),
+    prospectLens(db, o.site),
+  ]);
+  for (const v of loaded.visits) v.prospect = lens.sids.get(v.sid) ?? null;
   const res={...loaded,visits:filterQuality(loaded.visits,o.quality,q.includeBots)};
   if (!o.segment) return res;
   const seg = segmentCatalog(targetSegments(o.site.settings)).find((s) => s.key === o.segment);
   if (!seg) return { ...res, visits: [] };
-  return { ...res, visits: res.visits.filter((v) => seg.test({ who: v.who, how: v.how, returning: v.returning, converted: v.conversions.size > 0 })) };
+  return { ...res, visits: res.visits.filter((v) => seg.test(segmentFacts(v))) };
 }
 
 export function filterQuality(visits:Visit[],quality:ReportOpts['quality']='humans',includeBots=false) {

@@ -83,12 +83,23 @@ export function targetSegments(settings: SiteSettings): WhoSegment[] {
   return (settings.target_segments ?? 'k12,gov').split(',').map((s) => s.trim()) as WhoSegment[];
 }
 
-export type SegmentFacts = { who: WhoSegment; how: HowSegment; returning: boolean; converted: boolean };
+/** `prospect`: the outreach model credits the visit to a prospect we are working (analytics/prospects.ts). */
+export type SegmentFacts = { who: WhoSegment; how: HowSegment; returning: boolean; converted: boolean; prospect?: boolean };
+
+/** Segment facts of a visit (one place, so every filter and comparison agrees). */
+export const segmentFacts = (v: { who: WhoSegment; how: HowSegment; returning: boolean; conversions: { size: number }; prospect?: unknown }): SegmentFacts => ({
+  who: v.who,
+  how: v.how,
+  returning: v.returning,
+  converted: v.conversions.size > 0,
+  prospect: !!v.prospect,
+});
 
 /** Every segment key the dashboard can filter by, with its label and test. */
 export function segmentCatalog(targets: WhoSegment[]) {
   const list: Array<{ key: string; label: string; family: 'who' | 'how' | 'when' | 'outcome'; test: (f: SegmentFacts) => boolean }> = [
-    { key: 'target', label: `Target organizations`, family: 'who', test: (f) => targets.includes(f.who) },
+    // A target buyer: a network named like one (k12, gov by default), or a visit outreach credits to a prospect.
+    { key: 'target', label: `Target organizations`, family: 'who', test: (f) => targets.includes(f.who) || f.prospect === true },
     ...(Object.keys(WHO_LABELS) as WhoSegment[]).map((k) => ({ key: k, label: WHO_LABELS[k], family: 'who' as const, test: (f: SegmentFacts) => f.who === k })),
     ...(Object.keys(HOW_LABELS) as HowSegment[]).map((k) => ({
       key: `via-${k}`,
