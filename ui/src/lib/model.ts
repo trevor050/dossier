@@ -284,7 +284,7 @@ export const KIND_LABEL: Record<TaskKind, string> = {
   reply: 'Reply',
   inbox: 'Inbox',
   scan: 'Scanned their domain',
-  came_back: 'Came back',
+  came_back: 'Visited after the email',
   org_cluster: 'Several visitors',
   send_due: 'Send',
   sender_check: 'Checked our email',
