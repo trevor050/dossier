@@ -1,3 +1,4 @@
+import { normalizeWaitingOn } from './waiting.js';
 import { parseWhen } from '../../outreach/manifest.js';
 import type { CrmSendRecord, CrmSync } from './crm.js';
 import type { CrmNote } from './sends.js';
@@ -168,6 +169,7 @@ export function retryAfterMs(value: string | null, now: number): number {
 // ---- Attio shapes ----------------------------------------------------------------
 
 type AttioValue = {
+  active_from?: string;
   active_until?: string | null;
   attribute_type?: string;
   value?: unknown;
@@ -248,6 +250,8 @@ export type AttioMapOptions = {
    * without it falls back to its arm, then the list slug.
    */
   campaignAttribute?: string;
+  nextStepAttribute?: string;
+  waitingOnAttribute?: string;
 };
 
 export type MappedEntry = { record: CrmSendRecord; problems: string[] };
@@ -269,10 +273,18 @@ export function mapEntry(entry: AttioEntry, person: AttioRecord | undefined, com
   const sentRaw = plainValue(ev, 'sent_at');
   const sent = time(sentRaw);
   if (sentRaw !== null && !sent) problems.push(`unreadable sent_at: ${String(sentRaw)}`);
+  const nextSlug=opts.nextStepAttribute??'next_step',waitingSlug=opts.waitingOnAttribute??'waiting_on';
+  const waiting:Partial<CrmSendRecord>={};
+  if(Object.hasOwn(ev,nextSlug))waiting.nextStep=text(plainValue(ev,nextSlug))||null;
+  if(Object.hasOwn(ev,waitingSlug))waiting.waitingOn=normalizeWaitingOn(plainValue(ev,waitingSlug));
+  const nextAt=time(current(ev,nextSlug)?.active_from),waitingAt=time(current(ev,waitingSlug)?.active_from);
+  if(nextAt&&waiting.nextStep!==undefined)waiting.nextStepUpdatedAt=nextAt;
+  if(waitingAt&&waiting.waitingOn!==undefined)waiting.waitingOnUpdatedAt=waitingAt;
   const cv = company?.values ?? {};
   const domains = currentAll(cv, 'domains').map((d) => text(d.domain)).filter(Boolean);
   return {
     record: {
+      ...waiting,
       externalId: entry.id.entry_id,
       crmUrl: person?.web_url ?? null,
       repliedAt: time(plainValue(ev, 'replied_at')),
