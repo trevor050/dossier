@@ -241,7 +241,10 @@ export function TaskRow({ task: t, rank, state, me }: { task: Task; rank: number
             <Menu
               trigger={
                 <Button size="sm" variant="ghost" aria-label={`Assigned to ${owner}. Change`}>
-                  <UserRound size={14} aria-hidden />
+                  <UserRound size={14} strokeWidth={1.5} aria-hidden className="max-sm:hidden" />
+                  <span className="grid size-6 place-items-center rounded-full bg-paper-3 text-[11px] font-semibold text-ink-2 shadow-[inset_0_0_0_1px_var(--color-rule)] sm:hidden" aria-hidden>
+                    {owner && owner !== 'Unassigned' ? owner.slice(0, 1) : '?'}
+                  </span>
                   <span className={cx('max-sm:hidden', owner === me && 'text-ink')}>{owner}</span>
                 </Button>
               }

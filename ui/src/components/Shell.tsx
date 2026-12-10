@@ -1,4 +1,4 @@
-import { ChartNoAxesColumn, ChevronDown, Globe, Inbox, ListTodo, ScanEye, Search, Send, UserRound } from 'lucide-react';
+import { ChartNoAxesColumn, ChevronDown, Inbox, ListTodo, ScanEye, Search, Send, UserRound } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { fixtureMode, useSiteBrand } from '../lib/api';
 import { useGraph } from '../lib/data';
@@ -54,9 +54,10 @@ export function Shell({ children, counts }: { children: ReactNode; counts: Parti
             )}
             <span className="text-md font-semibold tracking-[-0.02em]">Dossier</span>
           </a>
-          <span className="hidden h-5 w-px bg-rule-2 sm:block" aria-hidden />
-          <span className="hidden items-center gap-1.5 text-sm text-muted sm:flex" title="Site">
-            <Globe size={14} strokeWidth={1.5} aria-hidden />
+          <span className="-mx-1 text-lg font-light text-rule-2" aria-hidden>
+            /
+          </span>
+          <span className="max-w-[96px] truncate text-sm text-muted sm:max-w-none" title="Site">
             {brand.data?.name ?? SITE_NAME}
           </span>
           <nav aria-label="Main" className="ml-2 hidden items-center gap-0.5 md:flex">
@@ -70,9 +71,9 @@ export function Shell({ children, counts }: { children: ReactNode; counts: Parti
                   active === n.id ? 'bg-paper-2 font-medium text-ink shadow-[inset_0_0_0_1px_var(--color-rule)]' : 'text-muted hover:bg-paper-2/70 hover:text-ink',
                 )}
               >
-                <n.icon size={16} strokeWidth={1.5} aria-hidden className={active === n.id ? 'text-ink' : 'text-faint'} />
+                <n.icon size={16} strokeWidth={1.5} aria-hidden className={active === n.id ? 'text-ink' : 'text-muted'} />
                 {n.label}
-                {!!counts[n.id] && <span className="num ml-0.5 rounded-full bg-accent px-1.5 text-[11px] leading-[18px] font-medium text-white">{counts[n.id]}</span>}
+                {!!counts[n.id] && <span className={cx('num ml-0.5 rounded-full px-1.5 text-[11px] leading-[18px] font-medium', n.id === 'today' ? 'bg-accent-wash text-accent-2' : 'bg-paper-3 text-ink-2')}>{counts[n.id]}</span>}
               </a>
             ))}
           </nav>
@@ -123,7 +124,7 @@ export function Shell({ children, counts }: { children: ReactNode; counts: Parti
               {active === n.id && <span className="absolute top-0 h-0.5 w-8 rounded-full bg-ink" aria-hidden />}
               <span className="relative">
                 <n.icon size={22} strokeWidth={active === n.id ? 1.9 : 1.5} aria-hidden />
-                {!!counts[n.id] && <span className="num absolute -top-1.5 -right-3 min-w-[18px] rounded-full bg-accent px-1 text-center text-[10px] leading-[18px] font-medium text-white ring-2 ring-paper">{counts[n.id]}</span>}
+                {!!counts[n.id] && <span className="num absolute -top-1.5 -right-3 min-w-[18px] rounded-full bg-badge px-1 text-center text-[10px] leading-[18px] font-medium text-white ring-2 ring-paper">{counts[n.id]}</span>}
               </span>
               {n.label}
             </a>
