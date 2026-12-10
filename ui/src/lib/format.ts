@@ -57,7 +57,7 @@ export function cleanLabel(s: string): string {
   return s.replace(/(\b[a-z]{2,})([A-Z][a-z])/g, '$1 $2').replace(/\s+/g, ' ').trim();
 }
 
-/** "Email: eevzvab" -> the link's label when Dossier knows the code, else "Email link (unknown code eevzvab)". */
+/** "Email: abc1234" -> the link's label when Dossier knows the code, else "Email link (unknown code abc1234)". */
 export function sourceLabel(label: string, codes: Map<string, string>): string {
   const m = label.match(/^(Email|Link|Campaign): ([A-Za-z0-9_-]{4,24})$/);
   if (!m) return label;
