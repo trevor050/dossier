@@ -178,6 +178,27 @@
      "value": "2026-12-09",
      "attribute_type": "date"
     }
+   ],
+   "wave": [
+    {
+     "active_from": "2026-12-08T21:30:00.000000000Z",
+     "active_until": null,
+     "created_by_actor": {
+      "type": "workspace-member",
+      "id": "22222222-2222-4222-8222-222222222222"
+     },
+     "option": {
+      "id": {
+       "workspace_id": "w",
+       "object_id": "l",
+       "attribute_id": "a-wave",
+       "option_id": "o-Wave 1 (Dec 9)"
+      },
+      "title": "Wave 1 (Dec 9)",
+      "is_archived": false
+     },
+     "attribute_type": "select"
+    }
    ]
   }
  },
@@ -328,7 +349,28 @@
      "attribute_type": "date"
     }
    ],
-   "hook": []
+   "hook": [],
+   "wave": [
+    {
+     "active_from": "2026-12-08T21:30:00.000000000Z",
+     "active_until": null,
+     "created_by_actor": {
+      "type": "workspace-member",
+      "id": "22222222-2222-4222-8222-222222222222"
+     },
+     "option": {
+      "id": {
+       "workspace_id": "w",
+       "object_id": "l",
+       "attribute_id": "a-wave",
+       "option_id": "o-Wave 1 (Dec 9)"
+      },
+      "title": "Wave 1 (Dec 9)",
+      "is_archived": false
+     },
+     "attribute_type": "select"
+    }
+   ]
   }
  },
  {
@@ -467,7 +509,28 @@
     }
    ],
    "hook": [],
-   "sent_at": []
+   "sent_at": [],
+   "wave": [
+    {
+     "active_from": "2026-12-08T21:30:00.000000000Z",
+     "active_until": null,
+     "created_by_actor": {
+      "type": "workspace-member",
+      "id": "22222222-2222-4222-8222-222222222222"
+     },
+     "option": {
+      "id": {
+       "workspace_id": "w",
+       "object_id": "l",
+       "attribute_id": "a-wave",
+       "option_id": "o-Wave 1 (Dec 9)"
+      },
+      "title": "Wave 1 (Dec 9)",
+      "is_archived": false
+     },
+     "attribute_type": "select"
+    }
+   ]
   }
  },
  {
@@ -575,7 +638,28 @@
    "sender": [],
    "hook": [],
    "scheduled_send": [],
-   "sent_at": []
+   "sent_at": [],
+   "wave": [
+    {
+     "active_from": "2026-12-08T21:30:00.000000000Z",
+     "active_until": null,
+     "created_by_actor": {
+      "type": "workspace-member",
+      "id": "22222222-2222-4222-8222-222222222222"
+     },
+     "option": {
+      "id": {
+       "workspace_id": "w",
+       "object_id": "l",
+       "attribute_id": "a-wave",
+       "option_id": "o-Wave 1 (Dec 9)"
+      },
+      "title": "Wave 1 (Dec 9)",
+      "is_archived": false
+     },
+     "attribute_type": "select"
+    }
+   ]
   }
  },
  {
@@ -714,7 +798,28 @@
     }
    ],
    "hook": [],
-   "sent_at": []
+   "sent_at": [],
+   "wave": [
+    {
+     "active_from": "2026-12-08T21:30:00.000000000Z",
+     "active_until": null,
+     "created_by_actor": {
+      "type": "workspace-member",
+      "id": "22222222-2222-4222-8222-222222222222"
+     },
+     "option": {
+      "id": {
+       "workspace_id": "w",
+       "object_id": "l",
+       "attribute_id": "a-wave",
+       "option_id": "o-Wave 2 (Dec 10)"
+      },
+      "title": "Wave 2 (Dec 10)",
+      "is_archived": false
+     },
+     "attribute_type": "select"
+    }
+   ]
   }
  },
  {
@@ -853,7 +958,28 @@
     }
    ],
    "hook": [],
-   "send_date": []
+   "send_date": [],
+   "wave": [
+    {
+     "active_from": "2026-12-08T21:30:00.000000000Z",
+     "active_until": null,
+     "created_by_actor": {
+      "type": "workspace-member",
+      "id": "22222222-2222-4222-8222-222222222222"
+     },
+     "option": {
+      "id": {
+       "workspace_id": "w",
+       "object_id": "l",
+       "attribute_id": "a-wave",
+       "option_id": "o-Wave 1 (Dec 9)"
+      },
+      "title": "Wave 1 (Dec 9)",
+      "is_archived": false
+     },
+     "attribute_type": "select"
+    }
+   ]
   }
  },
  {
@@ -972,7 +1098,28 @@
    ],
    "sender": [],
    "hook": [],
-   "send_date": []
+   "send_date": [],
+   "wave": [
+    {
+     "active_from": "2026-12-08T21:30:00.000000000Z",
+     "active_until": null,
+     "created_by_actor": {
+      "type": "workspace-member",
+      "id": "22222222-2222-4222-8222-222222222222"
+     },
+     "option": {
+      "id": {
+       "workspace_id": "w",
+       "object_id": "l",
+       "attribute_id": "a-wave",
+       "option_id": "o-Wave 1 (Dec 9)"
+      },
+      "title": "Wave 1 (Dec 9)",
+      "is_archived": false
+     },
+     "attribute_type": "select"
+    }
+   ]
   }
  },
  {
@@ -1091,7 +1238,28 @@
    ],
    "sender": [],
    "hook": [],
-   "send_date": []
+   "send_date": [],
+   "wave": [
+    {
+     "active_from": "2026-12-08T21:30:00.000000000Z",
+     "active_until": null,
+     "created_by_actor": {
+      "type": "workspace-member",
+      "id": "22222222-2222-4222-8222-222222222222"
+     },
+     "option": {
+      "id": {
+       "workspace_id": "w",
+       "object_id": "l",
+       "attribute_id": "a-wave",
+       "option_id": "o-Wave 1 (Dec 9)"
+      },
+      "title": "Wave 1 (Dec 9)",
+      "is_archived": false
+     },
+     "attribute_type": "select"
+    }
+   ]
   }
  },
  {
@@ -1210,7 +1378,28 @@
    ],
    "sender": [],
    "hook": [],
-   "send_date": []
+   "send_date": [],
+   "wave": [
+    {
+     "active_from": "2026-12-08T21:30:00.000000000Z",
+     "active_until": null,
+     "created_by_actor": {
+      "type": "workspace-member",
+      "id": "22222222-2222-4222-8222-222222222222"
+     },
+     "option": {
+      "id": {
+       "workspace_id": "w",
+       "object_id": "l",
+       "attribute_id": "a-wave",
+       "option_id": "o-Wave 1 (Dec 9)"
+      },
+      "title": "Wave 1 (Dec 9)",
+      "is_archived": false
+     },
+     "attribute_type": "select"
+    }
+   ]
   }
  }
 ]

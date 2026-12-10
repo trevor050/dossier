@@ -91,7 +91,17 @@ export type OutreachModel = {
   intentLabels: string[];
   scoreHelp: string;
   senderCheckPage: string | null;
+  /** Arms (lowercase) that are not cold outreach: shown and matched, but left out of cold-outreach rates. */
+  nonColdArms: ReadonlySet<string>;
 };
+
+/** Arms that are not cold outreach unless the site says otherwise (`non_cold_arms`, `-` for none). */
+export const DEFAULT_NON_COLD_ARMS = 'RFP-SPEC-REQUEST';
+
+export function nonColdArmsOf(setting: string | undefined): Set<string> {
+  const v = setting ?? DEFAULT_NON_COLD_ARMS;
+  return new Set(v.trim() === '-' ? [] : listSetting(v).map((a) => a.toLowerCase()));
+}
 
 
 export function homeRegionOf(value: string | undefined): HomeRegion | null {
@@ -246,6 +256,7 @@ export async function buildOutreachModel({ db, site, now = Date.now() }: BuildIn
   return {
     siteId: site.id, generated: now, builtMs: Math.round(performance.now() - started), events: events.length, book, sends, sendIndex,
     records, kinds, forwarded, rules, intentLabels: intentLevels(rules), scoreHelp: scoreHelp(rules), senderCheckPage,
+    nonColdArms: nonColdArmsOf(settings.non_cold_arms),
   };
 }
 

@@ -292,8 +292,11 @@ export type UpsertOptions = {
   links?: 'mint' | 'existing';
 };
 
-/** How far apart two sources' planned times may be for their rows to be the same send. */
-const TWIN_WINDOW_MS = 72 * 3600_000;
+/**
+ * How far apart two sources' send times (planned, else sent) may be for rows of different
+ * campaigns to be the same send. Waves go out a day apart; one wave's slots span a few hours.
+ */
+const TWIN_WINDOW_MS = 12 * 3600_000;
 
 const iso = (d: Date | null | undefined) => (d ? d.toISOString() : null);
 const sameTime = (a: string | Date | null, b: string | Date | null) =>
@@ -324,7 +327,7 @@ export async function upsertSends(db: Db, siteId: string, source: string, inputs
       result.skipped.push({ row: line, reason: `token must be 4-32 lowercase letters and digits: ${token}` });
       continue;
     }
-    const arm = clean(input.arm, 120);
+    let arm = clean(input.arm, 120);
     const campaignName = clean(input.campaign, 120) || arm || manifest;
     const stage = clean(input.stage, 60);
     const outcomes: SendOutcomes = { ...noOutcomes(), ...stageOutcomes(stage) };
@@ -369,7 +372,8 @@ export async function upsertSends(db: Db, siteId: string, source: string, inputs
       external_id: clean(input.externalId, 200) || null,
       crm_notes: input.crmNotes === undefined ? null : notesJson(cleanNotes(input.crmNotes)),
     };
-    const sendKey = email ? `${email}|${campaignName.toLowerCase()}|${arm.toLowerCase()}` : `token:${token}`;
+    // A CRM record is its entry: two entries never share a send, even for the same email, wave and arm.
+    let sendKey = fields.external_id ? `ext:${fields.external_id}` : email ? `${email}|${campaignName.toLowerCase()}|${arm.toLowerCase()}` : `token:${token}`;
     // A record with an id in its source system (a CRM entry) is that record, even after its email changes.
     type Existing = SendRow & { campaign_id: string | number | null; send_key: string; superseded_by: string | number | null };
     let existing: Existing | undefined;
@@ -381,26 +385,48 @@ export async function upsertSends(db: Db, siteId: string, source: string, inputs
       ).rows[0];
     }
     existing ??= (await db.query<Existing>(`SELECT * FROM sends WHERE site_id = $1 AND manifest = $2 AND send_key = $3`, [siteId, manifest, sendKey])).rows[0];
-    // The same send stored by another source (same email, campaign and arm, planned within 72 h).
-    // A CRM record takes over a manifest row (it moves into the CRM source, keeping its id, link
-    // and the fields the CRM lacks); a manifest row for a send a CRM owns enriches that row and
-    // leaves it in the CRM source. Two manifests, or two CRM lists, never join each other.
+    // The same send stored by another source: same email, and the same campaign (a CRM's wave) or
+    // send times within 12 h. Never the lead number or arm alone (CRM lead numbers predate the final
+    // manifests). A CRM record takes over a manifest row (it moves into the CRM source, keeping its
+    // id, link and the fields the CRM lacks); a manifest row for a send a CRM owns only fills in that
+    // row (link, towns, domains...) and leaves its campaign, arm and stage to the CRM. Two manifests,
+    // or two CRM lists, never join each other; a tie between candidates joins nothing.
     let adopt = false;
     let twinOfCrm = false;
     if (!existing && email) {
-      const { rows: twins } = await db.query<Existing>(
-        `SELECT * FROM sends WHERE site_id = $1 AND manifest <> $2 AND send_key = $3 AND superseded_by IS NULL
-            AND (external_id IS NULL) = $4::boolean
-          ORDER BY id DESC`,
-        [siteId, manifest, sendKey, fields.external_id !== null],
+      const { rows: twins } = await db.query<Existing & { campaign_name: string | null }>(
+        `SELECT s.*, c.name AS campaign_name FROM sends s LEFT JOIN campaigns c ON c.id = s.campaign_id
+          WHERE s.site_id = $1 AND s.manifest <> $2 AND lower(s.email) = $3 AND s.superseded_by IS NULL
+            AND (s.external_id IS NULL) = $4::boolean`,
+        [siteId, manifest, email, fields.external_id !== null],
       );
-      const plannedAt = input.planned ? input.planned.getTime() : null;
-      const gap = (r: Existing) => (plannedAt === null || !r.planned_at ? 0 : Math.abs(new Date(r.planned_at).getTime() - plannedAt));
-      const twin = twins.filter((r) => gap(r) <= TWIN_WINDOW_MS).sort((a, b) => gap(a) - gap(b))[0];
-      if (twin) {
+      const ref = (input.planned ?? input.sent)?.getTime() ?? null;
+      const gap = (r: Existing) => {
+        const t = r.planned_at ?? r.sent_at;
+        return ref === null || !t ? null : Math.abs(new Date(t).getTime() - ref);
+      };
+      const rank = (r: Existing & { campaign_name: string | null }) => [
+        (r.campaign_name ?? '').toLowerCase() === campaignName.toLowerCase() ? 0 : 1,
+        r.arm.toLowerCase() === arm.toLowerCase() ? 0 : 1,
+        gap(r) ?? 0,
+      ];
+      const cmp = (a: number[], b: number[]) => a[0]! - b[0]! || a[1]! - b[1]! || a[2]! - b[2]!;
+      const eligible = twins
+        .filter((r) => rank(r)[0] === 0 || (gap(r) ?? Infinity) <= TWIN_WINDOW_MS)
+        .sort((a, b) => cmp(rank(a), rank(b)) || Number(b.id) - Number(a.id));
+      const [twin, second] = eligible;
+      if (twin && second && cmp(rank(twin), rank(second)) === 0) {
+        result.warnings.push({ row: line, reason: `${email} matches several sends of other sources equally; stored on its own` });
+      } else if (twin) {
         existing = twin;
         if (fields.external_id) adopt = true;
-        else twinOfCrm = true;
+        else {
+          // The CRM owns the send's identity: campaign, arm and key stay the CRM's.
+          twinOfCrm = true;
+          campaignId = Number(twin.campaign_id);
+          arm = twin.arm;
+          sendKey = twin.send_key;
+        }
       }
     }
     // A superseded duplicate stands for the row it was merged into; its key is an alias of that row,
@@ -473,20 +499,21 @@ export async function upsertSends(db: Db, siteId: string, source: string, inputs
     const prev = existing ? Object.fromEntries(OUTCOME_KEYS.map((k) => [k, existing[k] === true])) as SendOutcomes : noOutcomes();
     const finalOutcomes: SendOutcomes = sticky || viaAlias ? Object.fromEntries(OUTCOME_KEYS.map((k) => [k, outcomes[k] || prev[k]])) as SendOutcomes : outcomes;
     // Empty values keep what is stored.
+    const crmOwned = (mine: string, theirs: string | undefined) => (twinOfCrm ? theirs || mine : mine || theirs || '');
     const merged = {
-      name: fields.name || existing?.name || '', title: fields.title || existing?.title || '', org: fields.org || existing?.org || '',
+      name: crmOwned(fields.name, existing?.name), title: crmOwned(fields.title, existing?.title), org: crmOwned(fields.org, existing?.org),
       county: fields.county || existing?.county || '', segment: fields.segment ?? existing?.segment ?? null,
       towns: fields.towns.length ? fields.towns : (existing?.towns ?? []),
       // A CRM's domains add to what a manifest listed (the CRM knows the company, the manifest the extra sites).
-      domains: sticky ? [...new Set([...(existing?.domains ?? []), ...fields.domains])].slice(0, 50)
+      domains: sticky || twinOfCrm ? [...new Set([...(existing?.domains ?? []), ...fields.domains])].slice(0, 50)
         : fields.domains.length ? fields.domains : (existing?.domains ?? []),
-      cc: fields.cc.length ? fields.cc : (existing?.cc ?? []), sender: fields.sender || existing?.sender || '',
-      send_order: fields.send_order || existing?.send_order || '', notes: fields.notes || existing?.notes || '',
-      reply_type: fields.reply_type || existing?.reply_type || '', hook: fields.hook || existing?.hook || '',
-      stage: fields.stage || existing?.stage || '', external_id: fields.external_id ?? existing?.external_id ?? null,
+      cc: fields.cc.length ? fields.cc : (existing?.cc ?? []), sender: crmOwned(fields.sender, existing?.sender),
+      send_order: crmOwned(fields.send_order, existing?.send_order), notes: fields.notes || existing?.notes || '',
+      reply_type: crmOwned(fields.reply_type, existing?.reply_type), hook: crmOwned(fields.hook, existing?.hook),
+      stage: crmOwned(fields.stage, existing?.stage), external_id: fields.external_id ?? existing?.external_id ?? null,
       crm_notes: fields.crm_notes ?? notesJson(existing?.crm_notes ?? []),
-      planned_at: input.planned ? iso(input.planned) : (existing?.planned_at ?? null),
-      sent_at: input.sent ? iso(input.sent) : (existing?.sent_at ?? null),
+      planned_at: twinOfCrm && existing?.planned_at ? existing.planned_at : input.planned ? iso(input.planned) : (existing?.planned_at ?? null),
+      sent_at: twinOfCrm && existing?.sent_at ? existing.sent_at : input.sent ? iso(input.sent) : (existing?.sent_at ?? null),
     };
     const params = [
       siteId, campaignId, linkId, manifest, sendKey, merged.send_order, email, merged.name, merged.title, merged.org, merged.county,
@@ -507,7 +534,7 @@ export async function upsertSends(db: Db, siteId: string, source: string, inputs
     } else {
       const targetManifest = adopt ? manifest : existing.manifest;
       const changed =
-        existing.manifest !== targetManifest || Number(existing.campaign_id) !== campaignId || existing.link_id !== linkId || existing.send_key !== sendKey ||
+        existing.manifest !== targetManifest || existing.email !== email || existing.arm !== arm || Number(existing.campaign_id) !== campaignId || existing.link_id !== linkId || existing.send_key !== sendKey ||
         (['name', 'title', 'org', 'county', 'segment', 'sender', 'send_order', 'notes', 'reply_type', 'hook', 'stage', 'external_id'] as const).some(
           (k) => (merged[k] ?? null) !== (existing[k] ?? null),
         ) ||

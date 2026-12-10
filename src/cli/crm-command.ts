@@ -9,9 +9,11 @@ const HELP = `Usage: dossier crm <sync|push> attio --site <id> --list <slug>[,<s
 
   sync attio   Pull every entry of the lists (and their people and companies) into sends of
                source attio:<slug>. Stages fill outcome columns (sticky), "Sent at (actual)"
-               confirms the send. A first sync takes over the matching rows of the send
-               manifest (same email, campaign and arm), keeping their links. Safe to re-run.
-               --campaign C   campaign for every entry (default: the entry's arm)
+               confirms the send. Campaign = the entry's wave. A first sync takes over the
+               matching rows of the send manifest (same email, and same wave or send time
+               within 12 h), keeping their links. Safe to re-run.
+               --campaign C        campaign for every entry
+               --campaign-attr A   entry attribute naming the campaign (default: wave; else the arm)
   push attio   Write Dossier's inferred activity onto each entry, in its own "Site: ..."
                attributes (dossier_*). Dry run by default: prints the per-entry diff.
                --apply        create missing attributes and write the diff
@@ -64,18 +66,18 @@ export async function crmCommand(argv: string[]): Promise<void> {
     await assertSchemaReady(db);
     const site = (await getSite(db, siteId)) ?? fail(`Unknown site: ${siteId}`);
     const client = new AttioClient({ token });
-    if (command === 'sync') await sync(db, site, lists, client, str('campaign'), opts.json === true);
+    if (command === 'sync') await sync(db, site, lists, client, { campaign: str('campaign'), campaignAttribute: str('campaign-attr') }, opts.json === true);
     else await push(db, site, lists, client, opts.apply === true, str('out'));
   } finally {
     await db.close();
   }
 }
 
-async function sync(db: Db, site: Site, lists: string[], client: AttioClient, campaign: string | undefined, json: boolean) {
+async function sync(db: Db, site: Site, lists: string[], client: AttioClient, map: { campaign?: string; campaignAttribute?: string }, json: boolean) {
   const out = [];
   let failed = false;
   for (const list of lists) {
-    const crm = new AttioListSync({ client, listSlug: list, campaign });
+    const crm = new AttioListSync({ client, listSlug: list, ...map });
     try {
       const result = await syncFromCrm(db, site.id, crm);
       const summary = {
@@ -109,6 +111,7 @@ function printPlan(plan: PushPlan) {
   if (plan.missing_attributes.length) console.log(`  attributes to create: ${plan.missing_attributes.join(', ')}`);
   if (plan.conflicting_attributes.length) console.log(`  CONFLICT (same slug, other type): ${plan.conflicting_attributes.join(', ')}`);
   if (plan.orphaned) console.log(`  ${plan.orphaned} sends whose entry is gone from the list`);
+  if (plan.cleared_unlinked) console.log(`  ${plan.cleared_unlinked} entries without a live send: their Dossier values are cleared`);
   for (const c of plan.changes) {
     const parts = Object.entries(c.changes).map(([k, v]) => `${k.replace(/^dossier_/, '')}: ${JSON.stringify(v.from)} -> ${JSON.stringify(v.to)}`);
     console.log(`  #${c.lead_number || '?'} ${c.org || c.entry_id}: ${parts.join('; ')}`);

@@ -1,4 +1,4 @@
-import type { ProspectAttribution, RollupBy } from '../../outreach/index.js';
+import { sendKey as sendKeyOf, type Prospect, type ProspectAttribution, type RollupBy, type Send } from '../../outreach/index.js';
 import { domainOf } from '../../outreach/manifest.js';
 import type { OutreachModel, UnitRecord } from './model.js';
 import type { Tier } from './resolve.js';
@@ -145,6 +145,7 @@ export function prospectDetail(model: OutreachModel, pid: string) {
       id: v.row?.id ?? null, manifest: v.send.manifest, campaign: v.send.campaign, arm: v.send.arm, sender: v.send.sender,
       token: v.send.token, planned_at: iso(v.row?.planned_at ? Date.parse(v.row.planned_at) : null), sent_at: iso(v.send.sent?.getTime() ?? null),
       bounced: v.send.bounced, replied: v.send.replied, call_booked: v.send.call_booked, reply_type: v.send.reply_type,
+      cold: isColdSend(model, v.send.arm || p.arm),
     }));
   return {
     ...info,
@@ -200,20 +201,105 @@ export type CampaignRow = {
   /** Sends credited through their link while still without sent_at (in no denominator). */
   inferred_sent: number;
   sender_checks: number;
+  /** Confirmed sends of non-cold arms (site setting non_cold_arms): in the counts, not in the rates. */
+  non_cold: number;
+  /** Delivered cold sends: the denominator of reply_rate and inferred_visit_rate. */
+  rate_base: number;
   small_n: boolean;
 };
 
-export const ROLLUP_DIMENSIONS: RollupBy[] = ['arm', 'sender', 'sender_domain', 'campaign', 'segment'];
+/** Rollup dimensions. `campaign_arm` = each arm within its campaign (for AenTech, arm within wave). */
+export type CampaignDimension = RollupBy | 'campaign_arm';
+export const ROLLUP_DIMENSIONS: CampaignDimension[] = ['arm', 'sender', 'sender_domain', 'campaign', 'campaign_arm', 'segment'];
 
-function groupKey(model: OutreachModel, sendKey: string, by: RollupBy): string | null {
+function sendFields(p: Prospect, s: Send): Record<CampaignDimension, string> {
+  const arm = s.arm || p.arm;
+  const campaign = s.campaign || s.arm || p.campaign || p.arm;
+  return {
+    arm, sender: s.sender || p.sender, sender_domain: domainOf(s.sender || p.sender), campaign,
+    campaign_arm: campaign && arm && campaign !== arm ? `${campaign} · ${arm}` : campaign || arm, segment: p.segment,
+  };
+}
+
+function groupKey(model: OutreachModel, sendKey: string, by: CampaignDimension): string | null {
   const v = model.sendIndex.get(sendKey);
   if (!v) return null;
-  const { prospect: p, send: s } = v;
-  const fields: Record<RollupBy, string> = {
-    arm: s.arm || p.arm, sender: s.sender || p.sender, sender_domain: domainOf(s.sender || p.sender),
-    campaign: s.campaign || s.arm || p.campaign || p.arm, segment: p.segment,
-  };
-  return fields[by] || '(none)';
+  return sendFields(v.prospect, v.send)[by] || '(none)';
+}
+
+/** Whether a send counts as cold outreach (its arm is not in the site's non_cold_arms). */
+export function isColdSend(model: OutreachModel, arm: string): boolean {
+  return !model.nonColdArms.has(arm.trim().toLowerCase());
+}
+
+/** Python's round-half-to-even at 3 decimals, as the reference rollup rounds. */
+function round3(value: number): number {
+  if (Number.isInteger(value * 16) && (value * 1000) % 1 === 0.5) {
+    const lower = Math.floor(value * 1000);
+    return (lower + (lower % 2)) / 1000;
+  }
+  return Number(value.toFixed(3));
+}
+
+type RollupCounts = {
+  key: string; sent: number; bounced: number; replied: number; calls_booked: number; planned_unconfirmed: number;
+  inferred_visited_prospects: number; inferred_visits: number; inferred_conversions: number; inferred_link_opens: number;
+  reply_rate: number; inferred_visit_rate: number; non_cold: number; cold_sent: number; rate_base: number;
+};
+
+/**
+ * Book.rollup's arithmetic (same groups, counts and rounding; test/outreach/attio.test.ts checks it
+ * against Book.rollup) over Dossier's dimensions, with non-cold sends counted but left out of the
+ * rates: reply_rate and inferred_visit_rate are over delivered cold sends only.
+ */
+export function rollupSends(model: OutreachModel, attribution: Readonly<Record<string, ProspectAttribution>>, by: CampaignDimension): RollupCounts[] {
+  const rows = new Map<string, RollupCounts & { cold_bounced: number; cold_replied: number; cold_visited: number }>();
+  for (const p of new Set(model.book.prospects)) {
+    const a = Object.hasOwn(attribution, p.pid) ? attribution[p.pid] : undefined;
+    for (const s of p.sends) {
+      const key = sendFields(p, s)[by] || '(none)';
+      let r = rows.get(key);
+      if (!r) {
+        r = {
+          key, sent: 0, bounced: 0, replied: 0, calls_booked: 0, planned_unconfirmed: 0, inferred_visited_prospects: 0, inferred_visits: 0,
+          inferred_conversions: 0, inferred_link_opens: 0, reply_rate: 0, inferred_visit_rate: 0, non_cold: 0, cold_sent: 0, rate_base: 0,
+          cold_bounced: 0, cold_replied: 0, cold_visited: 0,
+        };
+        rows.set(key, r);
+      }
+      if (!s.sent) {
+        r.planned_unconfirmed++;
+        continue;
+      }
+      const cold = isColdSend(model, s.arm || p.arm);
+      r.sent++;
+      r.bounced += Number(s.bounced);
+      r.replied += Number(s.replied);
+      r.calls_booked += Number(s.call_booked);
+      const sa = a?.sends[sendKeyOf(p, s)];
+      if (sa) {
+        r.inferred_visited_prospects++;
+        r.inferred_visits += sa.inferred_visits;
+        r.inferred_conversions += Number(sa.inferred_converted);
+        r.inferred_link_opens += Number(sa.link_opened);
+      }
+      if (!cold) {
+        r.non_cold++;
+        continue;
+      }
+      r.cold_sent++;
+      r.cold_bounced += Number(s.bounced);
+      r.cold_replied += Number(s.replied);
+      r.cold_visited += Number(Boolean(sa));
+    }
+  }
+  return [...rows.keys()].sort().map((key) => {
+    const { cold_bounced, cold_replied, cold_visited, ...row } = rows.get(key)!;
+    row.rate_base = row.cold_sent - cold_bounced;
+    row.reply_rate = row.rate_base > 0 ? round3(cold_replied / row.rate_base) : 0;
+    row.inferred_visit_rate = row.rate_base > 0 ? round3(cold_visited / row.rate_base) : 0;
+    return row;
+  });
 }
 
 export function campaigns(model: OutreachModel, range: Range) {
@@ -259,7 +345,7 @@ export function campaigns(model: OutreachModel, range: Range) {
     }
   }
   const checkRecords = model.records.filter((r) => r.check !== null && r.check >= range.from && r.check <= range.to);
-  const rollups = {} as Record<RollupBy, CampaignRow[]>;
+  const rollups = {} as Record<CampaignDimension, CampaignRow[]>;
   for (const by of ROLLUP_DIMENSIONS) {
     {
       const checks = new Map<string, Set<string>>();
@@ -271,15 +357,15 @@ export function campaigns(model: OutreachModel, range: Range) {
         set.add(r.pid);
         checks.set(key, set);
       }
-      const rows: CampaignRow[] = model.book.rollup(byProspect, by).map((row) => {
-        const key = (row as unknown as Record<string, string>)[by]!;
-        const { sent, bounced, replied, calls_booked, planned_unconfirmed, reply_rate, inferred_visited_prospects, inferred_visits,
-          inferred_conversions, inferred_link_opens, inferred_visit_rate } = row;
+      const rows: CampaignRow[] = rollupSends(model, byProspect, by).map((row) => {
+        const { key, sent, bounced, replied, calls_booked, planned_unconfirmed, reply_rate, inferred_visited_prospects, inferred_visits,
+          inferred_conversions, inferred_link_opens, inferred_visit_rate, non_cold, rate_base, cold_sent } = row;
         const more = extra.get(`${by}\0${key}`) ?? { door1: 0, door2: 0, opted_out: 0 };
         return {
           key, sent, bounced, replied, door1: more.door1, door2: more.door2, opted_out: more.opted_out, calls_booked, planned_unconfirmed, reply_rate, inferred_visited_prospects, inferred_visits,
           inferred_conversions, inferred_link_opens, inferred_visit_rate,
-          inferred_sent: inferredSends.get(`${by}\0${key}`)?.size ?? 0, sender_checks: checks.get(key)?.size ?? 0, small_n: sent < SMALL_N,
+          inferred_sent: inferredSends.get(`${by}\0${key}`)?.size ?? 0, sender_checks: checks.get(key)?.size ?? 0, non_cold, rate_base,
+          small_n: cold_sent < SMALL_N,
         };
       });
       rows.sort((a, b) => b.sent - a.sent || b.planned_unconfirmed - a.planned_unconfirmed || a.key.localeCompare(b.key));
@@ -290,12 +376,13 @@ export function campaigns(model: OutreachModel, range: Range) {
   const armRows = rollups.arm;
   const sent = armRows.reduce((n, r) => n + r.sent, 0);
   const planned = armRows.reduce((n, r) => n + r.planned_unconfirmed, 0);
+  const nonCold = armRows.reduce((n, r) => n + r.non_cold, 0);
   const notCounted = model.records.filter((r) => (r.status === 'ambiguous' || r.status === 'unconfirmed') && inRange(r, range)).length;
   return {
     generated: iso(model.generated),
     sender_check_page: model.senderCheckPage,
     totals: {
-      sent, planned_unconfirmed: planned,
+      sent, planned_unconfirmed: planned, non_cold: nonCold,
       sender_checks: checkRecords.length,
       sender_checks_matched: checkRecords.filter((r) => r.status === 'matched').length,
       optouts: checkRecords.filter((r) => r.optout).length,
@@ -429,6 +516,8 @@ export type SendAnalytics = {
   conversions: string[];
   /** sent: confirmed sent_at; inferred_sent: no sent_at but their link was used after the planned time; planned. */
   send_status: 'sent' | 'inferred_sent' | 'planned' | 'excluded';
+  /** False for non-cold arms (site setting non_cold_arms): left out of cold-outreach rates. */
+  cold: boolean;
   sent_at_inferred: string | null;
 };
 
@@ -442,8 +531,9 @@ export function sendAnalytics(model: OutreachModel): SendAnalytics[] {
     if (list) list.push(r);
     else bySend.set(r.sendKey, [r]);
   }
+  // Excluded sends are included with no activity (they are in no book), so a CRM push clears
+  // whatever it wrote before the send was excluded.
   return model.sends
-    .filter((s) => !s.excluded)
     .map((s) => {
       const key = keyOfRow.get(s.id);
       const list = (key && bySend.get(key)) || [];
@@ -457,7 +547,8 @@ export function sendAnalytics(model: OutreachModel): SendAnalytics[] {
         match_tier: list.length ? list.reduce((a, b) => (b.confidence > a.confidence ? b : a)).tier : null,
         link_opens: list.filter((r) => r.linkOpened).length,
         conversions: x?.conv ?? [],
-        send_status: s.sent_at ? 'sent' : list.some((r) => r.inferredSent) ? 'inferred_sent' : 'planned',
+        cold: isColdSend(model, s.arm),
+        send_status: s.excluded ? 'excluded' : s.sent_at ? 'sent' : list.some((r) => r.inferredSent) ? 'inferred_sent' : 'planned',
         sent_at_inferred: !s.sent_at && list.some((r) => r.inferredAt !== null) ? iso(Math.min(...list.filter((r) => r.inferredAt !== null).map((r) => r.inferredAt!))) : null,
       };
     });

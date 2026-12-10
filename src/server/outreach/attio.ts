@@ -9,7 +9,8 @@ import type { SendAnalytics } from './views.js';
  * ---------------
  * Pull: every entry of an Attio list (parent object: people) becomes one send of source
  * `attio:<list slug>`, keyed by its entry id. Expected entry attributes (all optional):
- * stage (status), arm (select), sender (select or text), lead_number (number), hook (text),
+ * wave (select: the campaign), stage (status), arm (select), sender (select or text),
+ * lead_number (number, display only: never used to join), hook (text),
  * scheduled_send (timestamp), send_date (date), sent_at (timestamp, the actual send time).
  * The parent person gives email and name, the person's company gives org and domains.
  * Comments on an entry (its threads) become the send's CRM notes: shown on the prospect,
@@ -119,7 +120,15 @@ export class AttioClient {
         await this.sleep(backoff(attempt));
         continue;
       }
-      if (status >= 200 && status < 300) return (text ? JSON.parse(text) : {}) as T;
+      if (status >= 200 && status < 300) {
+        if (!text) return {} as T;
+        try {
+          return JSON.parse(text) as T;
+        } catch {
+          // Never echo the body: it is not ours to print.
+          throw new AttioError(status, `${method} ${path}: unreadable response`);
+        }
+      }
       if ((status === 429 || status >= 500) && attempt < this.attempts) {
         this.retries++;
         await this.sleep(status === 429 ? retryAfterMs(retryAfter, this.now()) : backoff(attempt));
@@ -232,8 +241,13 @@ function time(v: unknown): Date | null {
 
 export type AttioMapOptions = {
   listSlug: string;
-  /** Campaign for every record; default the entry's arm (else the list slug). */
+  /** Campaign for every record, overriding `campaignAttribute`. */
   campaign?: string;
+  /**
+   * Entry attribute naming the campaign (default `wave`: one list holds every wave). An entry
+   * without it falls back to its arm, then the list slug.
+   */
+  campaignAttribute?: string;
 };
 
 export type MappedEntry = { record: CrmSendRecord; problems: string[] };
@@ -265,7 +279,7 @@ export function mapEntry(entry: AttioEntry, person: AttioRecord | undefined, com
       title: text(plainValue(pv, 'job_title')),
       org: text(plainValue(cv, 'name')),
       domains,
-      campaign: opts.campaign || arm || opts.listSlug,
+      campaign: opts.campaign || text(plainValue(ev, opts.campaignAttribute ?? 'wave')) || arm || opts.listSlug,
       arm,
       sender: text(plainValue(ev, 'sender')),
       order: lead === null ? '' : String(lead),
@@ -341,6 +355,8 @@ export type PushPlan = {
   changes: PushChange[];
   /** Sends of this source whose entry is no longer on the list. */
   orphaned: number;
+  /** Entries with Dossier values but no live send here (merged away, skipped): their values are cleared. */
+  cleared_unlinked: number;
 };
 
 /** Diff Dossier's values against each entry. Only `dossier_*` attributes ever appear. */
@@ -364,6 +380,30 @@ export function planPush(opts: {
   const changes: PushChange[] = [];
   let withSignal = 0;
   let orphaned = 0;
+  let clearedUnlinked = 0;
+  const linked = new Set(opts.rows.map((r) => r.external_id).filter(Boolean));
+  const diffOf = (entry: AttioEntry, want: AttioPushValues): PushChange['changes'] => {
+    const have = currentPushValues(entry);
+    const diff: PushChange['changes'] = {};
+    for (const a of ATTIO_PUSH_ATTRIBUTES) {
+      if (conflicting.includes(a.api_slug)) continue;
+      if (!same(a.api_slug, have[a.api_slug], want[a.api_slug])) diff[a.api_slug] = { from: have[a.api_slug], to: want[a.api_slug] };
+    }
+    return diff;
+  };
+  const leadOf = (entry: AttioEntry) => {
+    const lead = plainValue(entry.entry_values, 'lead_number');
+    return lead === null ? '' : String(lead);
+  };
+  const empty = Object.fromEntries(ATTIO_PUSH_ATTRIBUTES.map((a) => [a.api_slug, null])) as AttioPushValues;
+  for (const entry of opts.entries) {
+    if (linked.has(entry.id.entry_id)) continue;
+    const diff = diffOf(entry, empty);
+    if (Object.keys(diff).length) {
+      clearedUnlinked++;
+      changes.push({ entry_id: entry.id.entry_id, lead_number: leadOf(entry), org: '', changes: diff });
+    }
+  }
   for (const row of opts.rows) {
     if (!row.external_id) continue;
     const entry = entries.get(row.external_id);
@@ -371,18 +411,10 @@ export function planPush(opts: {
       orphaned++;
       continue;
     }
-    const want = pushValues(row);
+    const want = row.send_status === 'excluded' ? empty : pushValues(row);
     if (want.dossier_visits) withSignal++;
-    const have = currentPushValues(entry);
-    const diff: PushChange['changes'] = {};
-    for (const a of ATTIO_PUSH_ATTRIBUTES) {
-      if (conflicting.includes(a.api_slug)) continue;
-      if (!same(a.api_slug, have[a.api_slug], want[a.api_slug])) diff[a.api_slug] = { from: have[a.api_slug], to: want[a.api_slug] };
-    }
-    if (Object.keys(diff).length) {
-      const lead = plainValue(entry.entry_values, 'lead_number');
-      changes.push({ entry_id: row.external_id, lead_number: lead === null ? '' : String(lead), org: '', changes: diff });
-    }
+    const diff = diffOf(entry, want);
+    if (Object.keys(diff).length) changes.push({ entry_id: row.external_id, lead_number: leadOf(entry), org: '', changes: diff });
   }
   return {
     source: opts.source,
@@ -394,6 +426,7 @@ export function planPush(opts: {
     with_signal: withSignal,
     changes,
     orphaned,
+    cleared_unlinked: clearedUnlinked,
   };
 }
 
@@ -448,15 +481,35 @@ export class AttioListSync implements CrmSync {
     }
   }
 
-  /** Threads on one entry, all pages (50 per page is the API maximum). */
+  /**
+   * Threads on one entry, all pages (50 per page is the API maximum). A listed thread carries at
+   * most 80 comments (`has_more_comments`); those threads are read in full from the thread
+   * endpoint (cursor pages of 250).
+   */
   private async threads(entryId: string): Promise<AttioThread[]> {
     const out: AttioThread[] = [];
     for (let offset = 0; ; offset += 50) {
       const q = new URLSearchParams({ list: this.list, entry_id: entryId, limit: '50', offset: String(offset) });
       const page = await this.client.request<{ data: AttioThread[] }>('GET', `/v2/threads?${q}`);
-      out.push(...page.data);
+      for (const t of page.data) out.push(t.has_more_comments ? await this.fullThread(t) : t);
       if (page.data.length < 50) return out;
     }
+  }
+
+  private async fullThread(thread: AttioThread): Promise<AttioThread> {
+    const comments: AttioComment[] = [];
+    let cursor: string | null = null;
+    for (let pages = 0; pages < 100; pages++) {
+      const q = new URLSearchParams({ limit: '250' });
+      if (cursor) q.set('cursor', cursor);
+      const res: { data: AttioThread; pagination?: { next_cursor?: string | null } } = await this.client.request(
+        'GET', `/v2/threads/${encodeURIComponent(thread.id.thread_id)}?${q}`,
+      );
+      comments.push(...(res.data.comments ?? []));
+      cursor = res.pagination?.next_cursor || null;
+      if (!cursor) return { ...thread, comments, has_more_comments: false };
+    }
+    throw new Error(`thread ${thread.id.thread_id}: more than 25000 comments`);
   }
 
   private async records(object: 'people' | 'companies', ids: readonly string[]): Promise<Map<string, AttioRecord>> {
