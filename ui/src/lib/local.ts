@@ -47,7 +47,7 @@ let pending = 0;
 let queue=Promise.resolve();
 export function hydrateTaskStates(tasks:Record<string,TaskState>) {
   if (pending) return;
-  save({...store,tasks});
+  save({...store,tasks,error:undefined});
 }
 function persist(id:string,next:TaskState|null,previous:TaskState|undefined) {
   if (fixtureMode!=='off') return;
