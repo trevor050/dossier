@@ -154,7 +154,8 @@ export async function buildOutreachModel({ db, site, now = Date.now() }: BuildIn
   const rules = parseIntentPages(settings.intent_pages);
   const target = targetMatcher(settings.target_words);
   const senderCheckPage = settings.sender_check_page ? pagePath(settings.sender_check_page) : null;
-  const sends = await listSends(db, site.id);
+  const since = new Date(now - LOOKBACK_DAYS * 86_400_000);
+  const [sends,sessions]=await Promise.all([listSends(db,site.id),loadSessions(db,site.id,since)]);
   const campaignPages = listSetting(settings.campaign_pages);
   if (senderCheckPage && !campaignPages.includes(senderCheckPage)) campaignPages.push(senderCheckPage);
   const book = bookFromSends(sends, {
@@ -169,8 +170,7 @@ export async function buildOutreachModel({ db, site, now = Date.now() }: BuildIn
     for (const s of p.sends) sendIndex.set(sendKey(p, s), { prospect: p, send: s, row: s.id !== undefined ? rowsById.get(s.id) : undefined });
   }
 
-  const since = new Date(now - LOOKBACK_DAYS * 86_400_000);
-  const sessions = await loadSessions(db, site.id, since);
+
   const linkParams = listSetting(settings.link_params);
   const conversionEvents = settings.conversion_events ? listSetting(settings.conversion_events) : DEFAULT_CONVERSION_EVENTS;
   const events = await loadOutreachEvents(db, site.id, sessions, { since, conversionEvents, linkParams });

@@ -218,8 +218,21 @@ for (const engine of ['PGlite',...(process.env.DOSSIER_TEST_PG?['Postgres']:[])]
     await db.query(`INSERT INTO task_state(site_id,task_id,owner,updated_by,task) VALUES($1,'arbitrary-team','Alex','test','{}')`,[other.id]);
     process.env.DOSSIER_DEFAULT_SITE='aentech</script>';
     const response=await admin(new Request('https://next.example/api/admin?ui=next',{headers:{authorization:`Bearer ${TOKEN}`}}));
-    const html=await response.text();expect(html).toContain('aentech\\u003c/script>');expect(html).not.toContain('aentech</script>');
+    const html=await response.text();expect(html).toContain('aentech&#60;/script&#62;');expect(html).toContain('name="dossier-default-site"');expect(html).not.toContain('<script>window.');expect(html).not.toContain('aentech</script>');
     delete process.env.DOSSIER_DEFAULT_SITE;
+  });
+  it('returns 400 for malformed asset mounts without throwing',async()=>{
+    const response=await admin(new Request('https://next.example/bad%zz/admin?next_asset=assets/index-nonexistent.js'));
+    expect(response.status).toBe(404);
+    const html=await (await admin(new Request('https://next.example/api/admin?ui=next',{headers:{authorization:`Bearer ${TOKEN}`}}))).text();
+    const asset=html.match(/src="([^" ]+\.js)"/)![1]!;
+    expect((await admin(new Request('https://next.example/bad%zz/admin'+asset))).status).toBe(400);
+  });
+  it('uses a stable sid tie break while paging equal start times',async()=>{
+    const ids=Array.from({length:45},(_,i)=>prefix+'-tie-'+String(44-i).padStart(2,'0'));
+    for(const sid of ids)await writeVisit(db,site.id,{sid,vid:sid,start:new Date(now.getTime()-500000),host:'next.example',pages:[{path:'/tie',at:0,active:4}]});
+    const first=await explore.visits(db,{...opts,page:'/tie'}),second=await explore.visits(db,{...opts,page:'/tie',offset:40});
+    expect([...first.stories,...second.stories].map(s=>s.sid)).toEqual([...ids].sort());
   });
   it('serves both dashboards with query assets and preserves the token login cookie',async()=>{
     const classic=await admin(new Request('https://next.example/api/admin'));
@@ -253,6 +266,18 @@ describe('reference rule boundaries',()=>{
     expect(dayKey(addBusinessDays(Date.parse('2026-03-06T23:00:00Z'),1,'America/New_York'),'America/New_York')).toBe('2026-03-09');
     const graph=buildGraph([],[],[]);
     expect(deriveTasks({graph,sends:[],signals:[],prospects:[],inbox:[],campaigns:null,content:null,overview:null,quality:null,siteHosts:[],timezone:'Pacific/Auckland'})).toEqual({tasks:[],upcoming:[]});
+  });
+  it('distinguishes insight subjects while normalizing volatile error counters and addresses',()=>{
+    const input={graph:buildGraph([],[],[]),sends:[],signals:[],prospects:[],inbox:[],campaigns:null,content:null,quality:null,siteHosts:[],overview:{insights:[
+      {category:'Errors',score:55,bad:true,html:'JS error in 20 visits: <b>TypeError a at 0xabcdef12 line 34</b>'},
+      {category:'Errors',score:53,bad:true,html:'JS error in 18 visits: <b>ReferenceError b</b>'},
+      {category:'Broken link',score:55,bad:true,html:'<b>/old-a</b> returned 404 10 times'},
+      {category:'Broken link',score:53,bad:true,html:'<b>/old-b</b> returned 404 8 times'},
+    ]}} as unknown as Parameters<typeof deriveTasks>[0];
+    const tasks=deriveTasks(input).tasks;
+    expect(new Set(tasks.map(evidenceId)).size).toBe(4);
+    input.overview!.insights[0]!.html='JS error in 21 visits: <b>TypeError a at 0x1234abcd line 98</b>';
+    expect(evidenceId(deriveTasks(input).tasks[0]!)).toBe(evidenceId(tasks[0]!));
   });
   it('uses neutral page and deploy defaults with per-site overrides',()=>{
     expect(pageKey('/services/security')).toBe('/services/security');

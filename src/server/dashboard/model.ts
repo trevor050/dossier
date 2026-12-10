@@ -1,3 +1,4 @@
+import { insightSubject } from '../analytics/insight-identity.js';
 /**
  * The prototype's client-side model: an entity graph (orgs, people, their sends, signals and
  * messages), the wave board rows, and the ranked to-do list. Everything here is pure and is the
@@ -614,7 +615,7 @@ export function deriveTasks(x: TaskInput): { tasks: Task[]; upcoming: Upcoming[]
     const sample = raw.match(/\s*\(n=([^)]+)\)/);
     const text = raw.replace(/\s*\(n=[^)]+\)/, '');
     out.push({
-      id: `site:insight:${slug(text).slice(0, 40)}`, identity:["insight",i.category,i.page??null,Math.floor(i.score/25)],
+      id: `site:insight:${slug(text).slice(0, 40)}`, identity:["insight",i.category,insightSubject(i),Math.floor(i.score/25)],
       kind: 'site_fix',
       group: 'site',
       value: 35 + i.score / 5,

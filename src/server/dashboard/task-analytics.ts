@@ -6,16 +6,17 @@ import { resolveWindow } from '../analytics/range.js';
 /** One current visit load supplies page, traffic and seven-day speed facts for the task rules. */
 export async function taskAnalytics(db:Db,o:ReportOpts) {
   const now=o.now??new Date();
-  const first=await firstSessionAt(db,o.siteId);
-  const w=resolveWindow('30d',o.site.settings.timezone,now,first);
-  const speedWindow=resolveWindow('7d',o.site.settings.timezone,now,first);
+  const w=resolveWindow('30d',o.site.settings.timezone,now,null);
+  const speedWindow=resolveWindow('7d',o.site.settings.timezone,now,null);
   const base={siteId:o.siteId,includeBots:o.includeBots,includeStaff:o.includeStaff,host:o.host,goals:o.config.goals,ownHosts:o.site.hosts,tz:w.tz};
-  const [current, prior, orphans, previousOrphans]=await Promise.all([
-    loadSegment(db,o,{...base,from:w.from,to:w.to,eventTypes:[...QUALITY_EVENTS,...FORM_EVENTS]}),
-    w.prev?loadSegment(db,o,{...base,...w.prev}):null,
-    unattachedGoals(db,{...base,from:w.from,to:w.to}),
-    w.prev?unattachedGoals(db,{...base,...w.prev}):null,
-  ]);
+  // The current window does not depend on first-data history. Start its work immediately.
+  const currentLoad=loadSegment(db,o,{...base,from:w.from,to:w.to,eventTypes:[...QUALITY_EVENTS,...FORM_EVENTS]});
+  const orphanLoad=unattachedGoals(db,{...base,from:w.from,to:w.to});
+  const historyLoad=firstSessionAt(db,o.siteId).then(first=>{
+    const prior=resolveWindow('30d',o.site.settings.timezone,now,first).prev;
+    return Promise.all([prior?loadSegment(db,o,{...base,...prior}):null,prior?unattachedGoals(db,{...base,...prior}):null]);
+  });
+  const [current,orphans,[prior,previousOrphans]]=await Promise.all([currentLoad,orphanLoad,historyLoad]);
   const visits=current.visits;
   const samples=vitalSamples(visits.filter((v)=>v.start>speedWindow.from.getTime()));
   return {

@@ -208,7 +208,9 @@ export function createAdminHandler(options: AdminOptions = {}): Handler {
       if(/javascript|css/.test(a.type)) {
         // './?' is a valid module specifier, but drops the final admin path segment.
         // Resolve it at the serving mount so chunks and CSS fonts stay on this handler.
-        const mount=url.pathname.split('/').map(p=>encodeURIComponent(decodeURIComponent(p))).join('/');
+        let mount:string;
+        try{mount=url.pathname.split('/').map(p=>encodeURIComponent(decodeURIComponent(p))).join('/');}
+        catch{return text('Invalid asset mount',400);}
         body=Buffer.from(body.toString().replaceAll('./?next_asset=',mount+'?next_asset='));
       }
       return new Response(body,{headers:{'content-type':a.type,'cache-control':'private, max-age=31536000, immutable','x-content-type-options':'nosniff'}});
@@ -220,7 +222,7 @@ export function createAdminHandler(options: AdminOptions = {}): Handler {
       if (req.method !== 'GET') return text('Method not allowed',405);
       if (url.searchParams.get('ui') !== 'next') return page(demo);
       const auth = await authenticate(req,getConfig(),demo,jwks);
-      return auth.ok ? new Response(NEXT_HTML.replace('<head>','<head><script>window.__DOSSIER_DEFAULT_SITE__='+JSON.stringify(process.env.DOSSIER_DEFAULT_SITE??'default').replaceAll('<','\\u003c')+';</script>'),{headers:{...PAGE_HEADERS,'content-type':'text/html; charset=utf-8'}}) : page(demo);
+      return auth.ok ? new Response(NEXT_HTML.replace('<head>','<head><meta name="dossier-default-site" content="'+(process.env.DOSSIER_DEFAULT_SITE??'default').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';')+'">'),{headers:{...PAGE_HEADERS,'content-type':'text/html; charset=utf-8'}}) : page(demo);
     }
 
     const base = getConfig();

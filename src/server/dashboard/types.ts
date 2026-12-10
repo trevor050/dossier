@@ -189,7 +189,7 @@ export type OverviewData = {
   trend: Array<{ key: string; visits: number; pageviews: number; conversions: number }>;
   conversions: Array<{ type: string; label: string; visits: number }>;
   channels: Array<{ channel: string; visits: number; engaged_rate: number; bounce_rate: number; conversions: number; conversion_rate: number }>;
-  insights: Array<{ score: number; bad: boolean; category: string; html: string; page?: string }>;
+  insights: Array<{ key?:string; score: number; bad: boolean; category: string; html: string; page?: string }>;
 };
 
 export type PageRow = {
