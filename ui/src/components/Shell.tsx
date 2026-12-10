@@ -1,0 +1,228 @@
+import { BarChart3, CheckSquare, Inbox, Search, Send, ChevronDown } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { fixtureMode } from '../lib/api';
+import { useGraph } from '../lib/data';
+import { setMe, useLocal } from '../lib/local';
+import { TEAM, STAGES } from '../lib/model';
+import { useRoute } from '../lib/route';
+import { Menu, cx } from './ui';
+
+const NAV = [
+  { id: 'today', label: 'Today', href: '#/', icon: CheckSquare },
+  { id: 'outreach', label: 'Outreach', href: '#/outreach', icon: Send },
+  { id: 'inbox', label: 'Inbox', href: '#/inbox', icon: Inbox },
+  { id: 'explore', label: 'Explore', href: '#/explore', icon: BarChart3 },
+] as const;
+
+export function Shell({ children, counts }: { children: ReactNode; counts: Partial<Record<string, number>> }) {
+  const route = useRoute();
+  const local = useLocal();
+  const [searching, setSearching] = useState(false);
+  const active = route.path[0] === 'org' || route.path[0] === 'person' ? 'outreach' : (route.path[0] ?? 'today');
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setSearching(true);
+      }
+      if (e.key === '/' && !(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement)) {
+        e.preventDefault();
+        setSearching(true);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  useEffect(() => {
+    window.scrollTo({ top: 0 });
+  }, [route.path.join('/')]);
+
+  return (
+    <div className="min-h-dvh pb-[calc(64px+env(safe-area-inset-bottom))] md:pb-0">
+      <header className="sticky top-0 z-30 border-b border-rule bg-paper/92 backdrop-blur-md">
+        <div className="mx-auto flex h-14 max-w-[1200px] items-center gap-6 px-4 md:px-6">
+          <a href="#/" aria-label="Dossier home" className="flex items-baseline gap-2">
+            <span className="text-md font-semibold tracking-[-0.02em]">Dossier</span>
+            <span className="text-sm text-muted">AenTech</span>
+          </a>
+          <nav aria-label="Main" className="hidden h-full items-center gap-1 md:flex">
+            {NAV.map((n) => (
+              <a
+                key={n.id}
+                href={n.href}
+                aria-current={active === n.id ? 'page' : undefined}
+                className={cx(
+                  'relative flex h-full items-center gap-1.5 px-2.5 text-sm transition-colors duration-[var(--dur-micro)]',
+                  active === n.id ? 'font-medium text-ink' : 'text-muted hover:text-ink',
+                )}
+              >
+                {n.label}
+                {!!counts[n.id] && <span className="num text-xs text-accent-2">{counts[n.id]}</span>}
+                {active === n.id && <span className="absolute right-2.5 bottom-[-1px] left-2.5 h-0.5 rounded-full bg-ink" />}
+              </a>
+            ))}
+          </nav>
+          <div className="ml-auto flex items-center gap-1">
+            {fixtureMode !== 'off' && <span className="mr-2 text-xs text-warn">Synthetic data</span>}
+            <button
+              type="button"
+              onClick={() => setSearching(true)}
+              className="flex h-9 items-center gap-2 rounded-[var(--radius-input)] border border-rule bg-cotton px-2.5 text-sm text-muted transition-colors hover:border-rule-2 hover:text-ink md:w-56"
+              aria-label="Search organizations and people"
+            >
+              <Search size={15} aria-hidden />
+              <span className="hidden md:inline">Find an org or person</span>
+              <kbd className="ml-auto hidden font-sans text-xs text-faint md:inline">⌘K</kbd>
+            </button>
+            <Menu
+              trigger={
+                <button type="button" className="flex h-9 items-center gap-1 rounded-[var(--radius-input)] px-2 text-sm text-muted hover:bg-paper-2 hover:text-ink" aria-label={`Signed in as ${local.me}`}>
+                  {local.me}
+                  <ChevronDown size={14} aria-hidden />
+                </button>
+              }
+              items={[
+                ...TEAM.map((m) => ({ label: `I'm ${m}`, checked: local.me === m, onSelect: () => setMe(m) })),
+                'sep' as const,
+                { label: 'Light', onSelect: () => setTheme('light') },
+                { label: 'Dark', onSelect: () => setTheme('dark') },
+                { label: 'Match system', onSelect: () => setTheme(null) },
+              ]}
+            />
+          </div>
+        </div>
+      </header>
+
+      <main className="mx-auto max-w-[1200px] px-4 pt-6 pb-16 md:px-6 md:pt-8">{children}</main>
+
+      <nav aria-label="Main" className="fixed inset-x-0 bottom-0 z-30 border-t border-rule bg-paper/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-md md:hidden">
+        <div className="grid grid-cols-4">
+          {NAV.map((n) => (
+            <a
+              key={n.id}
+              href={n.href}
+              aria-current={active === n.id ? 'page' : undefined}
+              className={cx('flex h-16 flex-col items-center justify-center gap-1 text-xs', active === n.id ? 'font-medium text-ink' : 'text-muted')}
+            >
+              <span className="relative">
+                <n.icon size={20} strokeWidth={active === n.id ? 2.2 : 1.7} aria-hidden />
+                {!!counts[n.id] && <span className="num absolute -top-1.5 -right-3 rounded-full bg-accent px-1 text-[10px] leading-4 text-[var(--color-accent-ink)]">{counts[n.id]}</span>}
+              </span>
+              {n.label}
+            </a>
+          ))}
+        </div>
+      </nav>
+
+      {searching && <SearchDialog onClose={() => setSearching(false)} />}
+    </div>
+  );
+}
+
+function setTheme(t: 'light' | 'dark' | null) {
+  if (t) document.documentElement.dataset.theme = t;
+  else delete document.documentElement.dataset.theme;
+  try {
+    if (t) localStorage.setItem('dossier.theme', t);
+    else localStorage.removeItem('dossier.theme');
+  } catch {
+    /* ignore */
+  }
+}
+
+function SearchDialog({ onClose }: { onClose: () => void }) {
+  const { graph } = useGraph();
+  const [q, setQ] = useState('');
+  const [sel, setSel] = useState(0);
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    ref.current?.showModal();
+  }, []);
+  const results = useMemo(() => {
+    if (!graph) return [];
+    const needle = q.trim().toLowerCase();
+    const orgs = [...graph.orgs.values()].map((o) => ({
+      key: `o:${o.key}`,
+      href: `#/org/${encodeURIComponent(o.key)}`,
+      title: o.name,
+      sub: `${o.people.length} ${o.people.length === 1 ? 'person' : 'people'}${o.stage >= 0 ? `, ${STAGES[o.stage]}` : ', not sent'}`,
+      hay: `${o.name} ${o.county ?? ''} ${o.people.map((p) => `${p.name} ${p.email}`).join(' ')}`.toLowerCase(),
+      heat: o.heat,
+    }));
+    const people = [...graph.people.values()]
+      .filter((p) => p.name || p.email)
+      .map((p) => ({
+        key: `p:${p.key}`,
+        href: `#/person/${encodeURIComponent(p.key)}`,
+        title: p.name ?? p.email ?? '',
+        sub: [p.title, p.org].filter(Boolean).join(', '),
+        hay: `${p.name} ${p.email} ${p.title} ${p.org}`.toLowerCase(),
+        heat: p.heat,
+      }));
+    const all = [...orgs, ...people];
+    const hits = needle ? all.filter((r) => r.hay.includes(needle)) : orgs.sort((a, b) => b.heat - a.heat);
+    return hits.slice(0, 12);
+  }, [graph, q]);
+
+  const go = (h: string) => {
+    location.hash = h.slice(1);
+    onClose();
+  };
+
+  return (
+    <dialog
+      ref={ref}
+      onClose={onClose}
+      onClick={(e) => e.target === ref.current && onClose()}
+      className="mx-auto mt-[12vh] w-[min(560px,calc(100vw-32px))] rounded-[var(--radius-card)] border border-rule bg-cotton p-0 text-ink shadow-[var(--shadow-pop)] backdrop:bg-[oklch(20%_0.01_40/0.25)]"
+    >
+      <div className="flex items-center gap-2 border-b border-rule px-3">
+        <Search size={16} aria-hidden className="text-muted" />
+        <input
+          autoFocus
+          value={q}
+          onChange={(e) => {
+            setQ(e.target.value);
+            setSel(0);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'ArrowDown') {
+              e.preventDefault();
+              setSel((s) => Math.min(results.length - 1, s + 1));
+            } else if (e.key === 'ArrowUp') {
+              e.preventDefault();
+              setSel((s) => Math.max(0, s - 1));
+            } else if (e.key === 'Enter' && results[sel]) go(results[sel]!.href);
+          }}
+          placeholder="Organization, person or email"
+          aria-label="Search"
+          name="q"
+          autoComplete="off"
+          className="h-12 flex-1 bg-transparent text-md outline-none placeholder:text-faint"
+        />
+        <kbd className="text-xs text-faint">esc</kbd>
+      </div>
+      <ul role="listbox" aria-label="Results" className="max-h-[50vh] overflow-y-auto p-1">
+        {results.length === 0 && <li className="px-3 py-6 text-sm text-muted">{graph ? 'No organization or person matches.' : 'Loading…'}</li>}
+        {results.map((r, i) => (
+          <li key={r.key} role="option" aria-selected={i === sel}>
+            <a
+              href={r.href}
+              onClick={(e) => {
+                e.preventDefault();
+                go(r.href);
+              }}
+              onPointerEnter={() => setSel(i)}
+              className={cx('flex flex-col rounded px-3 py-2', i === sel && 'bg-paper-2')}
+            >
+              <span className="truncate text-sm font-medium">{r.title}</span>
+              <span className="truncate text-xs text-muted">{r.sub}</span>
+            </a>
+          </li>
+        ))}
+      </ul>
+    </dialog>
+  );
+}
