@@ -305,9 +305,11 @@ describe('re-check of the rulings', () => {
       expect(active).toHaveLength(1);
       expect(active[0]).toMatchObject({ email: 'old@x.example', external_id: 'dup-1', door1: true, replied: true, stage: 'Door 1' });
       const { rows } = await fresh.query<{ send_key: string; superseded_by: string | null }>(`SELECT send_key, superseded_by FROM sends ORDER BY id`);
-      expect(rows[0]!.send_key).toMatch(/^superseded:\d+:old@x\.example\|wave\|a$/);
+      // CRM rows are keyed by their entry id, so the keeper never needs the copy's email key back;
+      // the copy keeps its old key as provenance.
+      expect(rows[0]).toMatchObject({ send_key: 'old@x.example|wave|a' });
       expect(Number(rows[0]!.superseded_by)).toBe(active[0]!.id);
-      expect(rows[1]).toMatchObject({ send_key: 'old@x.example|wave|a', superseded_by: null });
+      expect(rows[1]).toMatchObject({ send_key: 'ext:dup-1', superseded_by: null });
     } finally {
       await fresh.close();
     }
