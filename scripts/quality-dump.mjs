@@ -5,6 +5,7 @@ import { createPgDb } from './dist/server/db.js';
 import { getConfig } from './dist/server/config.js';
 import { loadSites, siteConfig } from './dist/server/sites.js';
 import { loadVisits } from './dist/server/analytics/visits.js';
+import { homeCountries, networkAllow, sourceLabels } from './dist/server/analytics/report.js';
 
 const siteId = process.argv[2] ?? 'aentech';
 const db = createPgDb(process.env.DATABASE_URL);
@@ -20,12 +21,16 @@ const { visits } = await loadVisits(db, {
   host: null,
   goals: config.goals,
   ownHosts: site.hosts,
-  homeCountries: site.settings.home_countries ? site.settings.home_countries.split(',') : [],
+  // The same site settings the reports apply.
+  homeCountries: homeCountries(site),
+  networkAllow: networkAllow(site),
+  sourceLabels: sourceLabels(site),
   eventTypes: ['form_start', 'form_submit', 'scan', 'contact', 'lookup'],
   clicks: true,
 });
+const out = [];
 for (const v of visits) {
-  console.log(
+  out.push(
     JSON.stringify({
       sid: v.sid,
       start: new Date(v.start).toISOString(),
@@ -44,8 +49,10 @@ for (const v of visits) {
       device: v.device,
       channel: v.attribution.channel,
       signals: v.signals ?? null,
+      link_label: v.linkLabel ?? null,
     }),
   );
 }
 await db.close?.();
-process.exit(0);
+// Piped stdout is asynchronous: exit only once everything is written, or the tail is lost.
+process.stdout.write(out.join('\n') + '\n', () => process.exit(0));
