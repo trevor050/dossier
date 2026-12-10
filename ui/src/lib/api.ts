@@ -88,12 +88,12 @@ export const useAllVisits = (range: Range, seg?: string) =>
     queryKey: ['all-visits', range, seg ?? ''],
     queryFn: async () => {
       const first = await get<VisitsData>('analytics.visits', { range, seg });
-      const stories = [...first.stories];
-      while (stories.length < first.total && stories.length < 2000) {
-        const next = await get<VisitsData>('analytics.visits', { range, seg, offset: stories.length });
-        if (!next.stories.length) break;
-        stories.push(...next.stories);
-      }
+      const size = first.stories.length || 1;
+      const offsets: number[] = [];
+      for (let o = size; o < Math.min(first.total, 2000); o += size) offsets.push(o);
+      const rest = await Promise.all(offsets.map((offset) => get<VisitsData>('analytics.visits', { range, seg, offset })));
+      const seen = new Set<string>();
+      const stories = [first, ...rest].flatMap((r) => r.stories).filter((s) => !seen.has(s.sid) && !!seen.add(s.sid));
       return { total: first.total, summary: first.summary, stories };
     },
     staleTime: 5 * STALE,
