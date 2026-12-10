@@ -1,3 +1,9 @@
+import { NEXT_ASSETS, NEXT_HTML } from '../../generated/next-assets.js';
+import { graphReport, wavesReport, orgReport } from '../dashboard/graph.js';
+import { listTasks, updateTask } from '../dashboard/tasks.js';
+import { listDeploys } from '../dashboard/deploys.js';
+import { compareReport, siteReport } from '../dashboard/site-report.js';
+import { KEY_PAGES } from '../dashboard/site.js';
 import { ADMIN_ASSETS } from '../../generated/admin-assets.js';
 import { getConfig, MIN_ADMIN_TOKEN_LENGTH, type DossierConfig } from '../config.js';
 import { getDb, type Db } from '../db.js';
@@ -194,10 +200,20 @@ export function createAdminHandler(options: AdminOptions = {}): Handler {
   const jwks = options.jwks ?? defaultJwks;
   return async (req: Request, ctx?: RequestContext) => {
     const url = new URL(req.url, 'http://localhost');
+    const nextAsset = url.searchParams.get('next_asset');
+    if (nextAsset) {
+      const a = NEXT_ASSETS[nextAsset];
+      return a ? new Response(Buffer.from(a.body,'base64'),{headers:{'content-type':a.type,'cache-control':'private, max-age=31536000, immutable','x-content-type-options':'nosniff'}}) : text('Not found',404);
+    }
     const assetName = url.searchParams.get('asset');
     if (assetName) return asset(assetName);
     const route = url.searchParams.get('api');
-    if (!route) return req.method === 'GET' ? page(demo) : text('Method not allowed', 405);
+    if (!route) {
+      if (req.method !== 'GET') return text('Method not allowed',405);
+      if (url.searchParams.get('ui') !== 'next') return page(demo);
+      const auth = await authenticate(req,getConfig(),demo,jwks);
+      return auth.ok ? new Response(NEXT_HTML,{headers:{...PAGE_HEADERS,'content-type':'text/html; charset=utf-8'}}) : page(demo);
+    }
 
     const base = getConfig();
     const db = options.db ?? getDb();
@@ -299,6 +315,14 @@ export function createAdminHandler(options: AdminOptions = {}): Handler {
             quality: (['all', 'engaged'] as const).find((x) => x === url.searchParams.get('qt')) ?? 'humans',
           };
           switch (route) {
+            case 'analytics.site': return json(await siteReport(db,opts));
+            case 'analytics.compare': {
+              const at = Date.parse(url.searchParams.get('at') ?? '');
+              const span = Number(url.searchParams.get('days') ?? 14);
+              const path = q(url,'path');
+              if (!Number.isFinite(at) || ![7,14,30].includes(span) || at>Date.now()) return json({error:'invalid comparison window'},{status:400});
+              return json(await compareReport(db,opts,at,span,path ? [path] : KEY_PAGES.map((p)=>p.key)));
+            }
             case 'analytics.brief':
               return json(await explore.brief(db, opts));
             case 'analytics.visits':
@@ -348,6 +372,16 @@ export function createAdminHandler(options: AdminOptions = {}): Handler {
           }
         }
         switch (route) {
+          case 'outreach.graph': return json(await graphReport(db,site));
+          case 'waves': return json(await wavesReport(db,site));
+          case 'org': {
+            const key=q(url,'key');
+            if (!key) return json({error:'missing key'},{status:400});
+            const data=await orgReport(db,site,key);
+            return data?json(data):json({error:'not_found'},{status:404});
+          }
+          case 'tasks': return json(await listTasks(db,site));
+          case 'deploys': return json(await listDeploys(db,siteId));
           case 'overview':
             return json(await api.overview(db, config, { ...scope, days: days(url), includeBots }));
           case 'person': {
@@ -419,6 +453,7 @@ export function createAdminHandler(options: AdminOptions = {}): Handler {
         return json({ error: 'Disabled in demo mode' }, { status: 403 });
       }
       const body = await readJsonObject(req, route === 'outreach_import' ? IMPORT_BODY_BYTES : 16_384);
+      if (route === 'task') return json(await updateTask(db,site,body,auth.email ?? (auth.via === 'demo' ? 'demo' : 'token')));
       if (ALERT_POST_ROUTES.includes(route)) {
         if (demo && ALERT_WRITE_ROUTES.includes(route)) return json({ error: 'Disabled in demo mode' }, { status: 403 });
         try {

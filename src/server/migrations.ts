@@ -689,6 +689,39 @@ export const MIGRATIONS: Migration[] = [
       );
     `,
   },
+  {
+    id: 12,
+    name: 'dashboard-tasks-deploys',
+    sql: `
+      CREATE TABLE IF NOT EXISTS task_state (
+        site_id TEXT NOT NULL REFERENCES sites(id),
+        task_id TEXT NOT NULL,
+        state TEXT CHECK (state IN ('done','dismissed','snoozed')),
+        until TIMESTAMPTZ,
+        owner TEXT CHECK (owner IN ('Trevor','Damien','Gavin')),
+        updated_by TEXT NOT NULL,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        task JSONB NOT NULL,
+        PRIMARY KEY (site_id, task_id),
+        CHECK (state IS DISTINCT FROM 'snoozed' OR until IS NOT NULL)
+      );
+      CREATE INDEX IF NOT EXISTS idx_task_state_recent ON task_state(site_id, updated_at DESC);
+      CREATE TABLE IF NOT EXISTS deploys (
+        site_id TEXT NOT NULL REFERENCES sites(id),
+        sha TEXT NOT NULL,
+        at TIMESTAMPTZ NOT NULL,
+        title TEXT NOT NULL,
+        exact BOOLEAN NOT NULL DEFAULT false,
+        pages JSONB NOT NULL DEFAULT '[]'::jsonb,
+        commits INTEGER NOT NULL DEFAULT 1,
+        PRIMARY KEY (site_id, sha, at)
+      );
+      CREATE INDEX IF NOT EXISTS idx_deploys_site_at ON deploys(site_id, at DESC);
+      ALTER TABLE sends ADD COLUMN IF NOT EXISTS crm_url TEXT;
+      ALTER TABLE sends ADD COLUMN IF NOT EXISTS replied_at TIMESTAMPTZ;
+    `,
+  },
+
 ];
 
 export const LATEST_MIGRATION = MIGRATIONS[MIGRATIONS.length - 1]!.id;

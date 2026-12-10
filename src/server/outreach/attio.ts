@@ -186,7 +186,7 @@ export type AttioEntry = {
   parent_object?: string;
   entry_values: Values;
 };
-export type AttioRecord = { id: { record_id: string }; values: Values };
+export type AttioRecord = { web_url?: string; id: { record_id: string }; values: Values };
 export type AttioAttribute = { api_slug: string; title: string; type: string; is_archived?: boolean };
 export type AttioComment = {
   id: { comment_id: string };
@@ -274,6 +274,8 @@ export function mapEntry(entry: AttioEntry, person: AttioRecord | undefined, com
   return {
     record: {
       externalId: entry.id.entry_id,
+      crmUrl: person?.web_url ?? null,
+      repliedAt: time(plainValue(ev, 'replied_at')),
       email,
       name: text(plainValue(pv, 'name')),
       title: text(plainValue(pv, 'job_title')),

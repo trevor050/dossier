@@ -43,6 +43,8 @@ export type SiteSettings = {
   brand_accent_2?: string;
   /** IANA time zone for day boundaries and times in the dashboard (default: UTC). */
   timezone?: string;
+  /** Suggested task assignee by task kind or group. */
+  task_owners?: Record<string, string>;
   /** Configured funnels for the Funnels view. */
   funnels?: FunnelDef[];
   /** Outreach: the page recipients open to check that an email really came from you (e.g. `/contacted`). */
@@ -216,6 +218,14 @@ const SETTING_PARSERS: { [K in keyof SiteSettings]-?: (v: unknown) => SiteSettin
   intent_pages: (v) =>
     typeof v === 'string' && v.length <= 1000 && /^\s*\/[^,=\s]*(=\d{1,3})?(\s*,\s*\/[^,=\s]*(=\d{1,3})?)*\s*$/.test(v) ? v.trim() : undefined,
   campaign_pages: (v) => (typeof v === 'string' && v.length <= 1000 && /^\s*\/[^,\s]*(\s*,\s*\/[^,\s]*)*\s*$/.test(v) ? v.trim() : undefined),
+  task_owners: (v) => {
+    const raw = parseJson(v);
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+    const entries = Object.entries(raw);
+    const keys = ['outreach','inbox','site','reply','scan','came_back','org_cluster','send_due','sender_check','site_fix','opportunity'];
+    if (!entries.length || entries.some(([k, o]) => !keys.includes(k) || !['Trevor','Damien','Gavin'].includes(String(o)))) return undefined;
+    return Object.fromEntries(entries) as Record<string, string>;
+  },
   non_cold_arms: (v) => (typeof v === 'string' && v.trim() && v.length <= 1000 && !/[\n\r]/.test(v) ? v.trim() : undefined),
   own_domains: (v) => (typeof v === 'string' && v.length <= 1000 && /^[a-z0-9.,\s-]+$/i.test(v) && v.trim() ? v.trim().toLowerCase() : undefined),
   home_region: (v) => (typeof v === 'string' && /^[A-Za-z]{2}(:[^:,]{1,60}(\|[^:|,]{1,60})*)?$/.test(v.trim()) ? v.trim() : undefined),

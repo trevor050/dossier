@@ -111,6 +111,8 @@ export type SendInput = {
   hook?: string;
   /** The record's id in the source system (a CRM list entry). */
   externalId?: string | null;
+  crmUrl?: string | null;
+  repliedAt?: Date | null;
   /** Landing path for a new link. */
   page?: string;
   /** The CRM record's comments; replaces what is stored when given. */
@@ -142,6 +144,8 @@ export type SendRow = SendOutcomes & {
   notes: string;
   hook: string;
   external_id: string | null;
+  crm_url: string | null;
+  replied_at: string | null;
   crm_notes: CrmNote[];
 };
 
@@ -370,6 +374,8 @@ export async function upsertSends(db: Db, siteId: string, source: string, inputs
       hook: clean(input.hook, 500),
       stage,
       external_id: clean(input.externalId, 200) || null,
+      crm_url: /^https:\/\//.test(input.crmUrl ?? '') ? clean(input.crmUrl,2000) : null,
+      replied_at: input.repliedAt ? iso(input.repliedAt) : null,
       crm_notes: input.crmNotes === undefined ? null : notesJson(cleanNotes(input.crmNotes)),
     };
     // A CRM record is its entry: two entries never share a send, even for the same email, wave and arm.
@@ -536,6 +542,8 @@ export async function upsertSends(db: Db, siteId: string, source: string, inputs
       send_order: fields.send_order || existing?.send_order || '', notes: fields.notes || existing?.notes || '',
       reply_type: fields.reply_type || existing?.reply_type || '', hook: fields.hook || existing?.hook || '',
       stage: fields.stage || existing?.stage || '', external_id: fields.external_id ?? existing?.external_id ?? null,
+      crm_url: fields.crm_url ?? existing?.crm_url ?? null,
+      replied_at: fields.replied_at ?? existing?.replied_at ?? null,
       crm_notes: fields.crm_notes ?? notesJson(existing?.crm_notes ?? []),
       planned_at: input.planned ? iso(input.planned) : (existing?.planned_at ?? null),
       sent_at: input.sent ? iso(input.sent) : (existing?.sent_at ?? null),
@@ -544,15 +552,15 @@ export async function upsertSends(db: Db, siteId: string, source: string, inputs
       siteId, campaignId, linkId, manifest, sendKey, merged.send_order, email, merged.name, merged.title, merged.org, merged.county,
       merged.segment, merged.towns, merged.domains, merged.cc, arm, merged.sender, merged.planned_at, merged.sent_at,
       finalOutcomes.bounced, finalOutcomes.replied, merged.reply_type, finalOutcomes.call_booked, merged.notes, finalOutcomes.door1,
-      finalOutcomes.door2, finalOutcomes.opted_out, finalOutcomes.excluded, merged.stage, merged.hook, merged.external_id, merged.crm_notes,
+      finalOutcomes.door2, finalOutcomes.opted_out, finalOutcomes.excluded, merged.stage, merged.hook, merged.external_id, merged.crm_notes, merged.crm_url, merged.replied_at,
     ];
     if (!existing) {
       await db.query(
         `INSERT INTO sends (site_id, campaign_id, link_id, manifest, send_key, send_order, email, name, title, org, county, segment,
                             towns, domains, cc, arm, sender, planned_at, sent_at, bounced, replied, reply_type, call_booked, notes,
-                            door1, door2, opted_out, excluded, stage, hook, external_id, crm_notes)
+                            door1, door2, opted_out, excluded, stage, hook, external_id, crm_notes, crm_url, replied_at)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::text[], $14::text[], $15::text[], $16, $17,
-                 $18::timestamptz, $19::timestamptz, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32::jsonb)`,
+                 $18::timestamptz, $19::timestamptz, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32::jsonb, $33, $34::timestamptz)`,
         params,
       );
       result.created++;
@@ -571,10 +579,11 @@ export async function upsertSends(db: Db, siteId: string, source: string, inputs
       }
       const changed =
         existing.manifest !== targetManifest || existing.email !== email || existing.arm !== arm || Number(existing.campaign_id) !== campaignId || existing.link_id !== linkId || existing.send_key !== sendKey ||
-        (['name', 'title', 'org', 'county', 'segment', 'sender', 'send_order', 'notes', 'reply_type', 'hook', 'stage', 'external_id'] as const).some(
+        (['name', 'title', 'org', 'county', 'segment', 'sender', 'send_order', 'notes', 'reply_type', 'hook', 'stage', 'external_id','crm_url'] as const).some(
           (k) => (merged[k] ?? null) !== (existing[k] ?? null),
         ) ||
         (['towns', 'domains', 'cc'] as const).some((k) => merged[k].join('\n') !== (existing[k] ?? []).join('\n')) ||
+        !sameTime(merged.replied_at,existing.replied_at) ||
         !sameTime(merged.planned_at, existing.planned_at) || !sameTime(merged.sent_at, existing.sent_at) ||
         merged.crm_notes !== notesJson(existing.crm_notes ?? []) ||
         OUTCOME_KEYS.some((k) => finalOutcomes[k] !== prev[k]);
@@ -583,14 +592,14 @@ export async function upsertSends(db: Db, siteId: string, source: string, inputs
           existing.id, campaignId, linkId, sendKey, email, arm, merged.send_order, merged.name, merged.title, merged.org, merged.county, merged.segment,
           merged.towns, merged.domains, merged.cc, merged.sender, merged.planned_at, merged.sent_at, finalOutcomes.bounced,
           finalOutcomes.replied, merged.reply_type, finalOutcomes.call_booked, merged.notes, finalOutcomes.door1, finalOutcomes.door2,
-          finalOutcomes.opted_out, finalOutcomes.excluded, merged.stage, merged.hook, merged.external_id, targetManifest, merged.crm_notes,
+          finalOutcomes.opted_out, finalOutcomes.excluded, merged.stage, merged.hook, merged.external_id, targetManifest, merged.crm_notes, merged.crm_url, merged.replied_at,
         ];
         await db.query(
           `UPDATE sends SET campaign_id = $2, link_id = $3, send_key = $4, email = $5, arm = $6, send_order = $7, name = $8, title = $9,
              org = $10, county = $11, segment = $12, towns = $13::text[], domains = $14::text[], cc = $15::text[], sender = $16,
              planned_at = $17::timestamptz, sent_at = $18::timestamptz, bounced = $19, replied = $20, reply_type = $21, call_booked = $22,
              notes = $23, door1 = $24, door2 = $25, opted_out = $26, excluded = $27, stage = $28, hook = $29, external_id = $30,
-             manifest = $31, crm_notes = $32::jsonb, updated_at = NOW()
+             manifest = $31, crm_notes = $32::jsonb, crm_url = $33, replied_at = $34::timestamptz, updated_at = NOW()
            WHERE id = $1`,
           update,
         );
@@ -701,12 +710,13 @@ export async function listSends(db: Db, siteId: string, opts: { campaign?: strin
   const { rows } = await db.query<SendRow & { id: string | number }>(
     `SELECT s.id, s.site_id, c.name AS campaign, s.link_id, s.manifest, s.send_order, s.email, s.name, s.title, s.org, s.county,
             s.segment, s.towns, s.domains, s.cc, s.arm, s.sender, s.planned_at, s.sent_at, s.bounced, s.replied, s.reply_type,
-            s.call_booked, s.notes, s.door1, s.door2, s.opted_out, s.excluded, s.stage, s.hook, s.external_id, s.crm_notes
+            s.call_booked, s.notes, s.door1, s.door2, s.opted_out, s.excluded, s.stage, s.hook, s.external_id, s.crm_notes, s.crm_url, s.replied_at
        FROM sends s LEFT JOIN campaigns c ON c.id = s.campaign_id
       WHERE s.site_id = $1 AND ($2::text IS NULL OR c.name = $2) AND s.superseded_by IS NULL
-      ORDER BY s.manifest, s.send_order, s.id`,
+      ORDER BY s.manifest, s.send_order, s.id LIMIT 100001`,
     [siteId, opts.campaign ?? null],
   );
+  if (rows.length>100000) throw new Error('outreach exceeds 100000 sends; narrow the campaign');
   return rows.map((r) => ({
     ...r,
     id: Number(r.id),
@@ -716,6 +726,7 @@ export async function listSends(db: Db, siteId: string, opts: { campaign?: strin
     domains: r.domains ?? [],
     cc: r.cc ?? [],
     crm_notes: r.crm_notes ?? [],
+    replied_at: r.replied_at ? new Date(r.replied_at).toISOString() : null,
   }));
 }
 

@@ -76,6 +76,9 @@ export function viewsOf(stories: Story[]): View[] {
 }
 
 export type PageStat = {
+  verdict?: string;
+  from?:Array<{key:string;visits:number}>;
+  clicks?:Array<{label:string;target:string;type:string;clicks:number;visits:number}>;
   key: string;
   label: string;
   views: number;

@@ -61,6 +61,10 @@ jobs:
           curl -sf "localhost:8787/api/admin?api=overview&days=1" -H "authorization: Bearer $DOSSIER_ADMIN_TOKEN" | tee overview.json
           grep -q '"ci-link"' overview.json
       - run: node dist/cli/index.js prune
+      - name: Shared dashboard state and analytics on Postgres
+        run: npx vitest run test/dashboard-next.test.ts --maxWorkers=1
+        env:
+          DOSSIER_TEST_PG: postgres://postgres:postgres@localhost:5432/dossier
       - name: Alert engine concurrency on a real Postgres (advisory locks, one connection per transaction)
         run: npx vitest run test/alerts.test.ts -t "Postgres"
         env:

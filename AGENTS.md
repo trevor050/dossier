@@ -114,3 +114,10 @@ Self-hosted person-level analytics. Package `@trevor050/dossier` (not yet on npm
 - `writesDuring` (no-write spy) lives in `test/browser-helpers.ts`; use it for every privacy-mode guarantee.
 - E2E waits for real collector summaries before leaving each section. `E2E_OBSERVER_DELAY_MS=5000` stresses delayed browser visibility callbacks; fixed sleeps missed Projects in that case.
 - Linux E2E clears DISPLAY/WAYLAND_DISPLAY only for the launched headless browsers. With inherited WSLg values, a blank page reproduced 0 RAF/IntersectionObserver callbacks; clearing them restored ~60fps. GPU flags alone did not fix it.
+
+## Trial dashboard (0.5)
+- `src/server/dashboard/`: prototype-derived pure rules + cached reports. `?ui=next` serves React, classic remains default. New assets are embedded by `scripts/build-next-assets.mjs`; build installs `ui/` dependencies if missing. Runtime needs no static files.
+- Migration 12: shared `task_state`, `deploys`, `sends.crm_url/replied_at`. Task ids hash evidence (never generated time); join state after cached calculations. Owner patches must not clear state. Token-only users are audited as `token`; Access users by verified email.
+- `task_owners` setting maps kinds/groups to Trevor/Damien/Gavin. Non-cold policy remains `non_cold_arms` + `isColdSend`, waves remain campaign keys from Attio.
+- `test/dashboard-next.test.ts`: PGlite always, real Postgres with `DOSSIER_TEST_PG`. Both migration-name assertions live in multipage/sites tests.
+- Deploy history import: `dossier deploys import --site aentech --file /state/deploy-history.json --log /deploy/deploy.log`. File carries `gh api` main-commit history; log is read-only. Missing future commit metadata is explicitly site-wide/unknown, never omitted or treated as exact page mapping.

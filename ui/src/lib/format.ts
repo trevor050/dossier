@@ -3,7 +3,9 @@ const DAY = 86_400_000;
 export const now = () => Date.now();
 
 /** All day math in the site's timezone, not the viewer's (AenTech: America/New_York). */
-export const TZ: string = import.meta.env.VITE_TZ || 'America/New_York';
+export let TZ: string = import.meta.env.VITE_TZ || 'America/New_York';
+
+export function configureTimezone(tz:string) { try { new Intl.DateTimeFormat('en-US',{timeZone:tz}); TZ=tz; } catch { /* invalid server setting */ } }
 
 const ymd = (t: number) => new Date(t).toLocaleDateString('en-CA', { timeZone: TZ });
 /** Calendar day number in the site timezone. */
@@ -116,4 +118,16 @@ export function pageLabel(path: string): string {
   if (path === '/') return 'Home';
   const last = path.replace(/\/$/, '').split('/').pop() ?? path;
   return last.replace(/[-_]+/g, ' ').replace(/^\w/, (c) => c.toUpperCase());
+}
+
+/** The next calendar midnight in the site timezone, including DST transitions. */
+export function tomorrow():number {
+  const key=ymd(Date.now());
+  const next=new Date(Date.parse(key+'T00:00:00Z')+DAY).toISOString().slice(0,10);
+  const guess=Date.parse(next+'T00:00:00Z');
+  const offset=(at:number)=>{
+    const p=Object.fromEntries(new Intl.DateTimeFormat('en-US',{timeZone:TZ,hourCycle:'h23',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit'}).formatToParts(at).map((x)=>[x.type,x.value]));
+    return Date.UTC(+p.year!,+p.month!-1,+p.day!,+p.hour!,+p.minute!,+p.second!)-Math.floor(at/1000)*1000;
+  };
+  let at=guess-offset(guess);at=guess-offset(at);return at;
 }

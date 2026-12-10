@@ -1,3 +1,4 @@
+import { resolvedSource } from '../dashboard/source.js';
 import type { Db } from '../db.js';
 import { normPath } from './channel.js';
 import { kpis, loadSegment, pageStats, sectionData, type Kpis, type ReportOpts } from './report.js';
@@ -157,7 +158,7 @@ export function story(v: Visit, L: Labeler) {
       bot: v.isBot,
       staff: v.staff,
     },
-    source: { channel: v.attribution.channel, source: v.attribution.source, label: sourceLabel(v) },
+    source: { channel: v.attribution.channel, source: v.attribution.source, label: resolvedSource(sourceLabel(v),v.linkCode??null,v.linkLabel), link_id:v.linkId, link_label:v.linkLabel },
     steps: merged,
     conversions: [...v.conversions.keys()].map((t) => L.event(t)),
   };
