@@ -1,3 +1,4 @@
+import { NextStep } from '../components/NextStep';
 import { useMemo, useState } from 'react';
 import { Button, Empty, ErrorNote, ListSkeleton, PageHead, Segmented, StageTrack, cx } from '../components/ui';
 import { useGraph } from '../lib/data';
@@ -250,11 +251,12 @@ function Compact({ rows, kind }: { rows: OrgRow[]; kind: 'quiet' | 'planned' | '
         const detail = kind === 'out' ? r.furthest.outReason : kind === 'planned' ? `Planned ${day(r.lead.sends[0]?.planned_at)}` : r.arms.join(', ');
         return (
           <li key={r.key} className="flex items-baseline justify-between gap-4 py-2 pl-5 text-sm">
-            <span className="min-w-0 truncate">
+            <span className="min-w-0">
               <a href={r.href} className="font-medium hover:underline hover:decoration-rule-2 hover:underline-offset-3">
                 {r.name}
               </a>
               <span className="ml-2 text-muted">{person(r)}</span>
+              <NextStep sends={r.people.flatMap(p=>p.sends)}/>
             </span>
             <span className="max-w-[45%] shrink-0 truncate text-muted max-sm:max-w-[35%]">{detail}</span>
           </li>
@@ -292,6 +294,7 @@ function Board({ rows: all }: { rows: OrgRow[] }) {
                   <span className="truncate">{person(r)}</span>
                   {more > 0 && <span className="ml-1.5 shrink-0 text-faint">+{more} more</span>}
                 </span>
+                <NextStep sends={r.people.flatMap(p=>p.sends)}/>
               </div>
               <span className="col-start-1 truncate text-sm text-muted md:col-start-auto md:text-ink-2">{r.arms.join(', ')}</span>
               <div className="col-start-2 row-span-2 row-start-1 flex flex-col items-end gap-1.5 md:col-start-auto md:row-span-1 md:row-start-auto md:items-start">

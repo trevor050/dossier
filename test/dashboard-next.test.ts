@@ -173,7 +173,7 @@ for (const engine of ['PGlite',...(process.env.DOSSIER_TEST_PG?['Postgres']:[])]
     const limited={...opts,maxKeptEvents:1};
     const a=await compareReport(counted,limited,at,7,['/']);
     expect(a.truncated).toBe(true);expect(a.comparisons.every(c=>c.tone==='unknown'&&c.verdict.includes('Incomplete'))).toBe(true);
-    const first=reads;expect(await compareReport(counted,limited,at,7,['/'])).toEqual(a);expect(reads).toBe(first);
+    const first=reads;expect(await compareReport(counted,limited,at,7,['/'])).toEqual(a);expect(reads).toBe(first+1); // one cheap cross-process version read, no report reload
     expect((await request('analytics.compare&at='+encodeURIComponent(new Date(at).toISOString())+'&path=/unknown-page')).status).toBe(400);
   });
   it('keeps only handled snapshots, scrubs private payloads, and prunes unseen ids',async()=>{
