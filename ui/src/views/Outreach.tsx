@@ -1,3 +1,4 @@
+import { DoorOpen, Eye, Filter, MousePointerClick, Phone, Reply, Send, Trophy, type LucideIcon } from 'lucide-react';
 import { useMemo, useState, type ReactNode } from 'react';
 import { Button, Empty, ErrorNote, ListSkeleton, PageHead, Segmented, StageTrack, cx } from '../components/ui';
 import { useGraph } from '../lib/data';
@@ -138,7 +139,7 @@ export function Outreach() {
       {loading || !graph ? (
         <ListSkeleton rows={6} />
       ) : everyone.length === 0 ? (
-        <Empty title="No sends yet.">Import a manifest or let the Attio sync run.</Empty>
+        <Empty icon={Send} title="No sends yet.">Import a manifest or let the Attio sync run.</Empty>
       ) : (
         <div className="grid gap-x-12 gap-y-10 xl:grid-cols-[minmax(0,1fr)_340px]">
           <section aria-labelledby="board-h" className="min-w-0">
@@ -164,7 +165,7 @@ export function Outreach() {
               />
             </div>
             {rows.length === 0 ? (
-              <Empty title="Nobody at this stage." />
+              <Empty icon={Filter} title="Nobody at this stage." />
             ) : sf === 'all' ? (
               <Folded key={`${wave}|${arm}`} rows={rows} byWave={!wave} labels={allWaves} />
             ) : sf === 'quiet' || sf === 'planned' || sf === 'out' ? (
@@ -181,6 +182,9 @@ export function Outreach() {
     </div>
   );
 }
+
+/** One icon per stage, in STAGES order. */
+const STAGE_ICON: LucideIcon[] = [Send, Eye, MousePointerClick, Reply, DoorOpen, Phone, Trophy];
 
 type WaveInfo = ReturnType<typeof waves>[number];
 
@@ -253,8 +257,14 @@ function Funnel({ people }: { people: Person[] }) {
       <ol className="grid grid-cols-4 gap-x-4 gap-y-4 sm:grid-cols-7">
         {steps.map(({ s, n }, i) => (
           <li key={s} className="min-w-0 border-t-2 pt-2" style={{ borderColor: n > 0 ? (i >= 4 ? 'var(--color-accent)' : 'var(--color-ink-2)') : 'var(--color-rule)' }}>
-            <div className={cx('num text-xl leading-none', n === 0 && 'text-muted')}>{n}</div>
-            <div className="mt-1 text-sm text-muted">{s}</div>
+            <div className={cx('num text-xl leading-none font-medium tracking-[-0.02em]', n === 0 && 'font-normal text-muted')}>{n}</div>
+            <div className="mt-1.5 flex items-center gap-1.5 text-sm text-muted">
+              {(() => {
+                const I = STAGE_ICON[i]!;
+                return <I size={14} strokeWidth={1.5} aria-hidden className={cx('shrink-0', n > 0 && i >= 4 ? 'text-accent-2' : 'text-faint')} />;
+              })()}
+              {s}
+            </div>
           </li>
         ))}
       </ol>

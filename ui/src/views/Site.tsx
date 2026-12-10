@@ -1,4 +1,4 @@
-import { ChevronRight } from 'lucide-react';
+import { ChartNoAxesColumn, ChevronRight, Eye, FileText, GitCommitHorizontal, Route, ShieldCheck, TriangleAlert } from 'lucide-react';
 import { useMemo, useState, type ReactNode } from 'react';
 import { DailyBars } from '../components/DailyBars';
 import { Empty, ErrorNote, ListSkeleton, Segmented, Skeleton, cx } from '../components/ui';
@@ -28,21 +28,21 @@ import type { Range, Story } from '../lib/types';
 import { Explore } from './Explore';
 
 const SECTIONS = [
-  { id: 'pages', label: 'Pages' },
-  { id: 'paths', label: 'Paths' },
-  { id: 'changes', label: 'Changes' },
-  { id: 'problems', label: 'Problems' },
-  { id: 'visits', label: 'Visits' },
+  { id: 'pages', label: 'Pages', icon: FileText },
+  { id: 'paths', label: 'Paths', icon: Route },
+  { id: 'changes', label: 'Changes', icon: GitCommitHorizontal },
+  { id: 'problems', label: 'Problems', icon: TriangleAlert },
+  { id: 'visits', label: 'Visits', icon: Eye },
 ] as const;
 
 const OUTCOME_ORDER: Outcome[] = ['quick', 'read', 'untimed', 'onward', 'converted'];
-/** Losses light and warm, progress dark, conversion coral: a page that keeps people reads darker. */
+/** Validated dataviz slots (see styles.css): losses magenta and yellow, progress blue, conversion aqua. */
 const OUTCOME_FILL: Record<Outcome, string> = {
-  quick: 'bg-warn/70',
-  read: 'bg-warn/30 ring-1 ring-inset ring-warn/40',
+  quick: 'bg-viz-quick',
+  read: 'bg-viz-read',
   untimed: 'hatch',
-  onward: 'bg-ink-2',
-  converted: 'bg-accent',
+  onward: 'bg-viz-onward',
+  converted: 'bg-viz-converted',
 };
 
 type Lens = 'all' | 'target';
@@ -80,10 +80,11 @@ export function Site({ section }: { section: string | undefined }) {
               href={`#/site/${s.id}${keep()}`}
               aria-current={sec === s.id || (sec === 'page' && s.id === 'pages') ? 'page' : undefined}
               className={cx(
-                'rounded-[var(--radius-input)] px-2.5 py-1.5 text-base whitespace-nowrap md:px-3 md:text-md',
-                sec === s.id || (sec === 'page' && s.id === 'pages') ? 'bg-paper-2 font-semibold' : 'text-muted hover:text-ink',
+                'flex items-center gap-1.5 rounded-[var(--radius-input)] px-2.5 py-1.5 text-sm whitespace-nowrap transition-[background-color,color] duration-[var(--dur-micro)] md:px-3',
+                sec === s.id || (sec === 'page' && s.id === 'pages') ? 'bg-paper-2 font-medium text-ink shadow-[inset_0_0_0_1px_var(--color-rule)]' : 'text-muted hover:bg-paper-2/70 hover:text-ink',
               )}
             >
+              <s.icon size={16} strokeWidth={1.5} aria-hidden className="shrink-0" />
               {s.label}
             </a>
           ))}
@@ -186,7 +187,7 @@ function Pages({ data, keep }: { data: Data; keep: (x?: Record<string, string>) 
   const others = data.stats.filter((s) => !KEY_PAGES.some((k) => k.key === s.key) && s.views >= 3).sort((a, b) => b.views - a.views);
   const visits = data.visits.data!.total;
   const top = (data.visits.data?.problems ?? []).slice(0,3);
-  if (visits === 0) return <Empty title="No visits in this range.">Try a longer range{keep().includes('lens') ? ' or Everyone' : ''}.</Empty>;
+  if (visits === 0) return <Empty icon={ChartNoAxesColumn} title="No visits in this range.">Try a longer range{keep().includes('lens') ? ' or Everyone' : ''}.</Empty>;
   return (
     <div className="max-w-[980px]">
       <h1 className="sr-only">Pages</h1>
@@ -483,7 +484,7 @@ function PathList({ title, total, rows, noun, accent, data }: { title: string; t
                 <span className={cx(accent ? 'font-medium text-accent-2' : 'text-muted')}>{r.end}</span>
               </span>
               <span className="flex items-center justify-end gap-2">
-                <span className={cx('h-1.5 rounded-full', accent ? 'bg-accent' : 'bg-ink-2/60')} style={{ width: `${(r.count / max) * 28}px` }} aria-hidden />
+                <span className={cx('h-1.5 rounded-full', accent ? 'bg-viz-conv' : 'bg-ink-2/50')} style={{ width: `${(r.count / max) * 28}px` }} aria-hidden />
                 <span className="num text-sm">{r.count}</span>
               </span>
               </button>
@@ -572,10 +573,10 @@ function Changes({ data, range }: { data: Data; range: Range }) {
                 <span className="size-2 rounded-sm bg-bar" /> Visits
               </span>
               <span className="flex items-center gap-1.5">
-                <span className="size-2 rounded-sm bg-accent" /> Converted
+                <span className="size-2 rounded-sm bg-viz-conv" /> Converted
               </span>
               <span className="flex items-center gap-1.5">
-                <span className="h-2.5 w-px bg-accent" /> Site change (selected is darker)
+                <span className="h-2.5 w-px bg-ink-2" /> Site change (selected is darker)
               </span>
             </div>
           </>
@@ -583,7 +584,7 @@ function Changes({ data, range }: { data: Data; range: Range }) {
         {deploys.isPending ? (
           <ListSkeleton rows={3} />
         ) : !sel ? (
-          <Empty title={deploys.error ? 'Deploy history unavailable.' : 'No visitor-facing changes yet.'} />
+          <Empty icon={GitCommitHorizontal} title={deploys.error ? 'Deploy history unavailable.' : 'No visitor-facing changes yet.'} />
         ) : (
           <>
             <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
@@ -706,7 +707,7 @@ function Problems({ data, keep }: { data: Data; keep: (x?: Record<string, string
         {q.isPending ? (
           <ListSkeleton rows={3} />
         ) : list.length === 0 ? (
-          <Empty title="Nothing broken that we can see." />
+          <Empty icon={ShieldCheck} title="Nothing broken that we can see." />
         ) : (
           <ol className="divide-y divide-rule border-y border-rule">
             {list.map((p) => (

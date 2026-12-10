@@ -1,4 +1,4 @@
-import { ExternalLink } from 'lucide-react';
+import { CalendarClock, ExternalLink, Eye, MessageSquare, Reply, SearchX, Send } from 'lucide-react';
 import { useMemo } from 'react';
 import { CopyButton, Empty, ErrorNote, LinkButton, ListSkeleton, StageTrack, cx } from '../components/ui';
 import { useInbox, useProspect } from '../lib/api';
@@ -30,7 +30,7 @@ export function Entity({ kind, id }: { kind: 'org' | 'person'; id: string }) {
 
   if (error) return <ErrorNote error={error} retry={refetch} />;
   if (loading || !graph) return <ListSkeleton rows={4} />;
-  if (!org && !person) return <Empty title="Not found.">Nobody in the outreach book matches this link.</Empty>;
+  if (!org && !person) return <Empty icon={SearchX} title="Not found.">Nobody in the outreach book matches this link.</Empty>;
 
   const stage = Math.max(...people.map((p) => p.stage));
   const out = people.every((p) => p.status === 'out');
@@ -199,11 +199,18 @@ function Timeline({ people, inbox }: { people: Person[]; inbox: InboxItem[] }) {
   return (
     <ol className="relative flex flex-col">
       {events.map((e, i) => (
-        <li key={i} className="grid grid-cols-[6.5rem_1rem_minmax(0,1fr)] gap-x-2 pb-5 last:pb-0">
+        <li key={i} className="grid grid-cols-[6.5rem_1.5rem_minmax(0,1fr)] gap-x-3 pb-5 last:pb-0">
           <span className="num pt-0.5 text-xs text-muted">{(e.kind === 'planned' && e.at > Date.now()) || e.kind === 'reply' ? day(new Date(e.at).toISOString()) : dayTime(new Date(e.at).toISOString())}</span>
           <span className="relative flex justify-center">
-            <span className={cx('mt-1.5 size-2 rounded-full', e.kind === 'reply' ? 'bg-accent' : e.kind === 'message' ? 'bg-ink' : e.kind === 'visit' ? 'bg-ink-2' : e.kind === 'planned' ? 'ring-1 ring-rule-2' : 'bg-faint')} />
-            {i < events.length - 1 && <span className="absolute top-4 bottom-[-1rem] w-px bg-rule" />}
+            {(() => {
+              const I = e.kind === 'reply' ? Reply : e.kind === 'message' ? MessageSquare : e.kind === 'visit' ? Eye : e.kind === 'planned' ? CalendarClock : Send;
+              return (
+                <span className={cx('relative z-10 grid size-6 place-items-center rounded-full bg-paper shadow-[inset_0_0_0_1px_var(--color-rule-2)]', e.kind === 'reply' ? 'text-accent-2' : e.kind === 'planned' ? 'text-faint' : 'text-muted')}>
+                  <I size={13} strokeWidth={1.75} aria-hidden />
+                </span>
+              );
+            })()}
+            {i < events.length - 1 && <span className="absolute top-6 bottom-[-1.25rem] w-px bg-rule" />}
           </span>
           <div className="min-w-0 text-sm">
             <div className={cx('font-medium', e.kind === 'reply' && 'text-accent-2', e.kind === 'planned' && 'font-normal text-muted')}>
