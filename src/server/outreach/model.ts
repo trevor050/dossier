@@ -1,3 +1,4 @@
+import { dataVersion } from '../data-version.js';
 import { invalidateDashboard } from '../dashboard/cache.js';
 import type { HomeRegion, Prospect, RollupBy, Send } from '../../outreach/index.js';
 import { sendKey, units } from '../../outreach/index.js';
@@ -305,7 +306,7 @@ function visitSignals(list: readonly DossierEvent[], senderCheckPage: string | n
 // ---- cache ---------------------------------------------------------------------
 
 /** After the TTL a request still gets the previous model (up to MODEL_MAX_STALE_MS old) while a new one builds. */
-export const MODEL_MAX_STALE_MS = 10 * 60_000;
+export const MODEL_MAX_STALE_MS = MODEL_TTL_MS;
 
 type Entry = { key: string; ready: { at: number; model: OutreachModel } | null; building: Promise<OutreachModel> | null };
 const cache = new WeakMap<Db, Map<string, Entry>>();
@@ -314,7 +315,7 @@ const cache = new WeakMap<Db, Map<string, Entry>>();
 export async function outreachModel(db: Db, site: Site, now = Date.now()): Promise<OutreachModel> {
   let perDb = cache.get(db);
   if (!perDb) cache.set(db, (perDb = new Map()));
-  const key = JSON.stringify(site.settings);
+  const key = JSON.stringify([site.settings,await dataVersion(db,site.id)]);
   let entry = perDb.get(site.id);
   if (!entry || entry.key !== key) {
     entry = { key, ready: null, building: null };
@@ -335,7 +336,7 @@ export async function outreachModel(db: Db, site: Site, now = Date.now()): Promi
         throw err;
       },
     );
-    // A background rebuild that fails is retried on the next request; the stale model stays.
+    // A failed rebuild is retried on the next request; expired data is not served.
     e.building.catch(() => {});
   }
   if (ready && now - ready.at < MODEL_MAX_STALE_MS) return ready.model;

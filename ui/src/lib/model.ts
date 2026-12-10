@@ -166,12 +166,9 @@ export function orgOfEmail(g: Graph, email: string | null | undefined): Org | nu
   return null;
 }
 
-/**
- * A wave is the CRM's wave field (Attio `wave`, synced into `campaign`, e.g. "Wave 1 (Dec 9)").
- * Until that sync is live `campaign` holds the arm, so fall back to the import manifest.
- */
+/** A wave is the CRM campaign; source manifests are provenance, never a fallback wave. */
 export function waveKey(s: Send): string {
-  return s.campaign && s.campaign !== s.arm ? s.campaign : s.manifest;
+  return s.campaign?.trim() || 'Unassigned';
 }
 
 /** Arms that are not cold outreach (buyer requests, partners): shown, never in cold rates. */
