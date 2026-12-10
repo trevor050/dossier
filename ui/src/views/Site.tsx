@@ -1,4 +1,4 @@
-import { ChevronRight } from 'lucide-react';
+import { ChartNoAxesColumn, ChevronRight, Eye, FileText, GitCommitHorizontal, Route, ShieldCheck, TriangleAlert } from 'lucide-react';
 import { useMemo, useState, type ReactNode } from 'react';
 import { DailyBars } from '../components/DailyBars';
 import { Empty, ErrorNote, ListSkeleton, Segmented, Skeleton, cx } from '../components/ui';
@@ -28,21 +28,21 @@ import type { Range, Story } from '../lib/types';
 import { Explore } from './Explore';
 
 const SECTIONS = [
-  { id: 'pages', label: 'Pages' },
-  { id: 'paths', label: 'Paths' },
-  { id: 'changes', label: 'Changes' },
-  { id: 'problems', label: 'Problems' },
-  { id: 'visits', label: 'Visits' },
+  { id: 'pages', label: 'Pages', icon: FileText },
+  { id: 'paths', label: 'Paths', icon: Route },
+  { id: 'changes', label: 'Changes', icon: GitCommitHorizontal },
+  { id: 'problems', label: 'Problems', icon: TriangleAlert },
+  { id: 'visits', label: 'Visits', icon: Eye },
 ] as const;
 
 const OUTCOME_ORDER: Outcome[] = ['quick', 'read', 'untimed', 'onward', 'converted'];
-/** Losses light and warm, progress dark, conversion coral: a page that keeps people reads darker. */
+/** Validated dataviz slots (see styles.css): losses magenta and yellow, progress blue, conversion aqua. */
 const OUTCOME_FILL: Record<Outcome, string> = {
-  quick: 'bg-warn/70',
-  read: 'bg-warn/30 ring-1 ring-inset ring-warn/40',
+  quick: 'bg-viz-quick',
+  read: 'bg-viz-read',
   untimed: 'hatch',
-  onward: 'bg-ink-2',
-  converted: 'bg-accent',
+  onward: 'bg-viz-onward',
+  converted: 'bg-viz-converted',
 };
 
 type Lens = 'all' | 'target';
@@ -72,21 +72,26 @@ export function Site({ section }: { section: string | undefined }) {
 
   return (
     <div>
-      <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
-        <nav aria-label="Site" className="-mx-1 flex max-w-full gap-0.5 overflow-x-auto px-1 [scrollbar-width:none]">
-          {SECTIONS.map((s) => (
-            <a
-              key={s.id}
-              href={`#/site/${s.id}${keep()}`}
-              aria-current={sec === s.id || (sec === 'page' && s.id === 'pages') ? 'page' : undefined}
-              className={cx(
-                'rounded-[var(--radius-input)] px-2.5 py-1.5 text-base whitespace-nowrap md:px-3 md:text-md',
-                sec === s.id || (sec === 'page' && s.id === 'pages') ? 'bg-paper-2 font-semibold' : 'text-muted hover:text-ink',
-              )}
-            >
-              {s.label}
-            </a>
-          ))}
+      <div className="mb-6 flex flex-wrap items-center justify-between gap-3 border-b border-rule">
+        <nav aria-label="Site" className="-mx-1 flex max-w-full gap-1 overflow-x-auto px-1 [scrollbar-width:none]">
+          {SECTIONS.map((s) => {
+            const cur = sec === s.id || (sec === 'page' && s.id === 'pages');
+            return (
+              <a
+                key={s.id}
+                href={`#/site/${s.id}${keep()}`}
+                aria-current={cur ? 'page' : undefined}
+                className={cx(
+                  'relative flex h-9 items-center gap-1.5 px-2 text-sm whitespace-nowrap transition-colors duration-[var(--dur-micro)] sm:px-2.5',
+                  cur ? 'font-medium text-ink' : 'text-muted hover:text-ink',
+                )}
+              >
+                <s.icon size={16} strokeWidth={1.5} aria-hidden className="hidden shrink-0 sm:block" />
+                {s.label}
+                {cur && <span className="absolute inset-x-2 -bottom-px h-0.5 rounded-full bg-ink" aria-hidden />}
+              </a>
+            );
+          })}
         </nav>
         <div className="flex flex-wrap items-center gap-2">
           <Segmented<Lens>
@@ -172,7 +177,7 @@ function OutcomeLegend() {
 
 function OutcomeBar({ p, className }: { p: PageStat; className?: string }) {
   return (
-    <div className={cx('flex h-2.5 w-full gap-[2px] overflow-hidden rounded-[3px]', className)} role="img" aria-label={OUTCOME_ORDER.map((o) => `${OUTCOME_LABEL[o]}: ${p.outcomes[o]}`).join(', ')}>
+    <div className={cx('flex h-2 w-full gap-[2px] overflow-hidden rounded-full', className)} role="img" aria-label={OUTCOME_ORDER.map((o) => `${OUTCOME_LABEL[o]}: ${p.outcomes[o]}`).join(', ')}>
       {OUTCOME_ORDER.filter((o) => p.outcomes[o] > 0).map((o) => (
         <span key={o} title={`${OUTCOME_LABEL[o]}: ${p.outcomes[o]} of ${p.views}`} className={OUTCOME_FILL[o]} style={{ flex: p.outcomes[o] }} />
       ))}
@@ -186,7 +191,7 @@ function Pages({ data, keep }: { data: Data; keep: (x?: Record<string, string>) 
   const others = data.stats.filter((s) => !KEY_PAGES.some((k) => k.key === s.key) && s.views >= 3).sort((a, b) => b.views - a.views);
   const visits = data.visits.data!.total;
   const top = (data.visits.data?.problems ?? []).slice(0,3);
-  if (visits === 0) return <Empty title="No visits in this range.">Try a longer range{keep().includes('lens') ? ' or Everyone' : ''}.</Empty>;
+  if (visits === 0) return <Empty icon={ChartNoAxesColumn} title="No visits in this range.">Try a longer range{keep().includes('lens') ? ' or Everyone' : ''}.</Empty>;
   return (
     <div className="max-w-[980px]">
       <h1 className="sr-only">Pages</h1>
@@ -195,19 +200,31 @@ function Pages({ data, keep }: { data: Data; keep: (x?: Record<string, string>) 
           <h2 id="start-h" className="mb-2 font-medium">
             Start here
           </h2>
-          <ol className="flex flex-col gap-1.5">
-            {top.map((p) => (
-              <li key={p.id} className="flex gap-3 text-md">
-                <span className="num w-8 shrink-0 text-right text-muted">{p.affected}</span>
-                {p.href ? (
-                  <a className="link min-w-0" href={p.href.replace(/^#\/site\/page\?/, `#/site/page${keep()}${keep() ? '&' : '?'}`)}>
-                    {p.title}
-                  </a>
-                ) : (
-                  <span className="min-w-0">{p.title}</span>
-                )}
-              </li>
-            ))}
+          <ol className="flex flex-col gap-2">
+            {top.map((p) => {
+              const body = (
+                <>
+                  <TriangleAlert size={16} strokeWidth={1.5} aria-hidden className="shrink-0 text-warn" />
+                  <span className="min-w-0 flex-1">{p.title}</span>
+                  <span className="num shrink-0 text-xs text-muted">
+                    {p.affected} {p.unit}
+                  </span>
+                  {p.href && <ChevronRight size={16} strokeWidth={1.5} aria-hidden className="shrink-0 text-muted" />}
+                </>
+              );
+              const cls = 'flex items-center gap-3 rounded-[var(--radius-card)] border border-rule bg-cotton px-3.5 py-2.5 text-sm transition-[border-color] duration-[var(--dur-micro)]';
+              return (
+                <li key={p.id}>
+                  {p.href ? (
+                    <a className={cx(cls, 'hover:border-rule-2')} href={p.href.replace(/^#\/site\/page\?/, `#/site/page${keep()}${keep() ? '&' : '?'}`)}>
+                      {body}
+                    </a>
+                  ) : (
+                    <div className={cls}>{body}</div>
+                  )}
+                </li>
+              );
+            })}
           </ol>
         </section>
       )}
@@ -298,7 +315,7 @@ function PageView({ data, range, pageKeyParam, keep }: { data: Data; range: Rang
       <div className="mt-6 grid gap-x-12 gap-y-10 lg:grid-cols-[minmax(0,1fr)_320px]">
         <div className="min-w-0">
           <h2 className="mb-3 font-medium">What happened after a view</h2>
-          {p.views >= MIN_VIEWS ? <OutcomeBar p={p} className="h-3" /> : p.views > 0 ? <OutcomePips p={p} /> : null}
+          {p.views >= MIN_VIEWS ? <OutcomeBar p={p} className="h-2.5" /> : p.views > 0 ? <OutcomePips p={p} /> : null}
           <dl className="mt-3 grid grid-cols-[minmax(0,1fr)_auto] gap-y-1.5 text-sm sm:max-w-md">
             {OUTCOME_ORDER.map((o) => (
               <div key={o} className="contents">
@@ -417,7 +434,7 @@ function Silhouette({ strip }: { strip: Strip | null }) {
             <li key={s.key} className="relative grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 overflow-hidden rounded-[4px] border border-rule px-3 py-2 text-sm">
               {shade && <span className="absolute inset-y-0 left-0 bg-accent-wash" style={{ width: `${Math.max(2, s.seen_share * 100)}%` }} aria-hidden />}
               <span className="relative min-w-0 truncate font-medium">{prettySection(s.label)}</span>
-              <span className="num relative text-xs text-muted">
+              <span className="num relative text-xs text-ink-2">
                 {reached} of {strip.n}
                 {s.median_seconds != null && (
                   <>
@@ -483,7 +500,7 @@ function PathList({ title, total, rows, noun, accent, data }: { title: string; t
                 <span className={cx(accent ? 'font-medium text-accent-2' : 'text-muted')}>{r.end}</span>
               </span>
               <span className="flex items-center justify-end gap-2">
-                <span className={cx('h-1.5 rounded-full', accent ? 'bg-accent' : 'bg-ink-2/60')} style={{ width: `${(r.count / max) * 28}px` }} aria-hidden />
+                <span className={cx('h-1.5 rounded-full', accent ? 'bg-viz-conv' : 'bg-ink-2/50')} style={{ width: `${(r.count / max) * 28}px` }} aria-hidden />
                 <span className="num text-sm">{r.count}</span>
               </span>
               </button>
@@ -572,10 +589,10 @@ function Changes({ data, range }: { data: Data; range: Range }) {
                 <span className="size-2 rounded-sm bg-bar" /> Visits
               </span>
               <span className="flex items-center gap-1.5">
-                <span className="size-2 rounded-sm bg-accent" /> Converted
+                <span className="size-2 rounded-sm bg-viz-conv" /> Converted
               </span>
               <span className="flex items-center gap-1.5">
-                <span className="h-2.5 w-px bg-accent" /> Site change (selected is darker)
+                <span className="h-2.5 w-px bg-ink-2" /> Site change (selected is solid)
               </span>
             </div>
           </>
@@ -583,7 +600,7 @@ function Changes({ data, range }: { data: Data; range: Range }) {
         {deploys.isPending ? (
           <ListSkeleton rows={3} />
         ) : !sel ? (
-          <Empty title={deploys.error ? 'Deploy history unavailable.' : 'No visitor-facing changes yet.'} />
+          <Empty icon={GitCommitHorizontal} title={deploys.error ? 'Deploy history unavailable.' : 'No visitor-facing changes yet.'} />
         ) : (
           <>
             <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
@@ -706,7 +723,7 @@ function Problems({ data, keep }: { data: Data; keep: (x?: Record<string, string
         {q.isPending ? (
           <ListSkeleton rows={3} />
         ) : list.length === 0 ? (
-          <Empty title="Nothing broken that we can see." />
+          <Empty icon={ShieldCheck} title="Nothing broken that we can see." />
         ) : (
           <ol className="divide-y divide-rule border-y border-rule">
             {list.map((p) => (

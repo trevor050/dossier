@@ -1,3 +1,4 @@
+import { Inbox as InboxIcon } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { Empty, ErrorNote, ListSkeleton, PageHead, Segmented, cx } from '../components/ui';
 import { useInbox } from '../lib/api';
@@ -39,7 +40,7 @@ export function Inbox() {
       ) : isPending ? (
         <ListSkeleton />
       ) : items.length === 0 ? (
-        <Empty title="No messages.">Forms and chats from the site land here.</Empty>
+        <Empty icon={InboxIcon} title="No messages.">Forms and chats from the site land here.</Empty>
       ) : (
         <ul className="divide-y divide-rule border-y border-rule">
           {items.map((m) => {
