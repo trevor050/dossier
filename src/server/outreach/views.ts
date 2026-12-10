@@ -145,7 +145,7 @@ export function prospectDetail(model: OutreachModel, pid: string) {
       id: v.row?.id ?? null, manifest: v.send.manifest, campaign: v.send.campaign, arm: v.send.arm, sender: v.send.sender,
       token: v.send.token, planned_at: iso(v.row?.planned_at ? Date.parse(v.row.planned_at) : null), sent_at: iso(v.send.sent?.getTime() ?? null),
       bounced: v.send.bounced, replied: v.send.replied, call_booked: v.send.call_booked, reply_type: v.send.reply_type,
-      cold: isColdSend(model, v.send.arm || p.arm),
+      cold: isColdSend(model, v.send),
     }));
   return {
     ...info,
@@ -227,9 +227,14 @@ function groupKey(model: OutreachModel, sendKey: string, by: CampaignDimension):
   return sendFields(v.prospect, v.send)[by] || '(none)';
 }
 
-/** Whether a send counts as cold outreach (its arm is not in the site's non_cold_arms). */
-export function isColdSend(model: OutreachModel, arm: string): boolean {
-  return !model.nonColdArms.has(arm.trim().toLowerCase());
+/**
+ * Whether a send counts as cold outreach: decided by the send's OWN arm only (never the
+ * prospect's arm from another send); a blank arm is cold. Used by rollups, prospect detail and
+ * per-send analytics alike.
+ */
+export function isColdSend(model: OutreachModel, send: { readonly arm: string | null | undefined }): boolean {
+  const arm = (send.arm ?? '').trim().toLowerCase();
+  return !arm || !model.nonColdArms.has(arm);
 }
 
 /** Python's round-half-to-even at 3 decimals, as the reference rollup rounds. */
@@ -271,7 +276,7 @@ export function rollupSends(model: OutreachModel, attribution: Readonly<Record<s
         r.planned_unconfirmed++;
         continue;
       }
-      const cold = isColdSend(model, s.arm || p.arm);
+      const cold = isColdSend(model, s);
       r.sent++;
       r.bounced += Number(s.bounced);
       r.replied += Number(s.replied);
@@ -547,7 +552,7 @@ export function sendAnalytics(model: OutreachModel): SendAnalytics[] {
         match_tier: list.length ? list.reduce((a, b) => (b.confidence > a.confidence ? b : a)).tier : null,
         link_opens: list.filter((r) => r.linkOpened).length,
         conversions: x?.conv ?? [],
-        cold: isColdSend(model, s.arm),
+        cold: isColdSend(model, s),
         send_status: s.excluded ? 'excluded' : s.sent_at ? 'sent' : list.some((r) => r.inferredSent) ? 'inferred_sent' : 'planned',
         sent_at_inferred: !s.sent_at && list.some((r) => r.inferredAt !== null) ? iso(Math.min(...list.filter((r) => r.inferredAt !== null).map((r) => r.inferredAt!))) : null,
       };
