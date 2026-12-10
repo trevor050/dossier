@@ -72,7 +72,7 @@ export function SiteOverview({ range, seg, keep }: { range: Range; seg?: string;
                   head={['Source', 'Visits', 'Converted']}
                   rows={(sources.data?.sources ?? []).slice(0, 8).map((s) => ({
                     key: `${s.channel}:${s.source}`,
-                    cells: [sourceLabel(s.source ? `${s.channel}: ${s.source}` : s.channel, codes), int(s.visits), int(s.conversions)],
+                    cells: [!s.source || s.source === '(direct)' || s.source.toLowerCase() === s.channel.toLowerCase() ? s.channel : sourceLabel(`${s.channel}: ${s.source}`, codes), int(s.visits), int(s.conversions)],
                   }))}
                 />
               )}
@@ -155,7 +155,8 @@ function Actions({ stories, pending, conversions }: { stories: Story[]; pending:
   const byLabel = new Map<string, { label: string; visits: Set<string>; conversion: boolean }>();
   for (const s of stories)
     for (const e of s.steps) {
-      if (e.kind !== 'event') continue;
+      // 'visit' is the importer's landing marker, not something the visitor did.
+      if (e.kind !== 'event' || e.type === 'visit' || e.label === 'Visit') continue;
       const label = e.detail ? `${e.label}: ${e.detail}` : e.label;
       const row = byLabel.get(label) ?? { label, visits: new Set<string>(), conversion: e.conversion };
       row.visits.add(s.sid);
@@ -184,17 +185,20 @@ function Actions({ stories, pending, conversions }: { stories: Story[]; pending:
 /** Named people and organizations first, then places; anonymous visits counted, never listed. */
 function Who({ stories, pending }: { stories: Story[]; pending: boolean }) {
   if (pending) return <ListSkeleton rows={4} />;
-  const groups = new Map<string, { label: string; note: string | null; visits: number; returning: boolean }>();
+  const groups = new Map<string, { label: string; note: string | null; visits: number; returning: number }>();
   let anonymous = 0;
   for (const s of stories) {
-    const label = s.who.name ?? s.who.org ?? s.who.place;
+    // A country alone says nothing about who it was; a city or a named network does.
+    const place = s.who.place && s.who.place.includes(',') ? s.who.place : null;
+    const label = s.who.name ?? s.who.org ?? place;
     if (!label) {
       anonymous++;
       continue;
     }
-    const g = groups.get(label) ?? { label, note: s.who.name ? s.who.org : s.who.segment_label, visits: 0, returning: false };
+    const segment = s.who.segment_label && !/unknown/i.test(s.who.segment_label) ? s.who.segment_label : null;
+    const g = groups.get(label) ?? { label, note: s.who.name ? s.who.org : (s.who.org && place ? place : segment), visits: 0, returning: 0 };
     g.visits++;
-    g.returning ||= s.who.returning;
+    if (s.who.returning) g.returning++;
     groups.set(label, g);
   }
   const rows = [...groups.values()].sort((a, b) => b.visits - a.visits).slice(0, 10);
@@ -207,7 +211,7 @@ function Who({ stories, pending }: { stories: Story[]; pending: boolean }) {
               <span className="min-w-0 flex-1 truncate">
                 {g.label}
                 {g.note && <span className="text-muted"> · {g.note}</span>}
-                {g.returning && <span className="text-muted"> · returning</span>}
+                {g.returning > 0 && <span className="text-muted"> · {g.returning === g.visits ? 'returning' : `${g.returning} returning`}</span>}
               </span>
               <span className="num shrink-0 text-muted">{plural(g.visits, 'visit')}</span>
             </li>
