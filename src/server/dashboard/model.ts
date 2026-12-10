@@ -240,7 +240,7 @@ export const KIND_LABEL: Record<TaskKind, string> = {
   reply: 'Reply',
   inbox: 'Inbox',
   scan: 'Scanned their domain',
-  came_back: 'Came back',
+  came_back: 'Visited after the email',
   org_cluster: 'Several visitors',
   send_due: 'Send',
   sender_check: 'Checked our email',
@@ -323,7 +323,8 @@ export function deriveTasks(x: TaskInput): { tasks: Task[]; upcoming: Upcoming[]
       id: `reply:${p.key}`, identity:followUp?[p.key,'followup',current.external_id??current.id,new Date(waitingAt).toISOString()]:[p.key,s.door2?2:s.door1?1:0,s.replied_at??null,...(current.waiting_task_epoch?[current.waiting_task_epoch]:[])], sourcePeople:[p.key],
       kind: 'reply',
       group: 'outreach',
-      value: waiting&&!followUp?55:door2 ? 100 : door1 ? 97 : 94,
+      // Waiting on the prospect needs nothing from us until the follow-up date: lowest of the observations.
+      value: waiting&&!followUp?25:door2 ? 100 : door1 ? 97 : 94,
       at:waiting?waitingAt:t(current.waiting_task_epoch)||at,
       due: null,
       who: waiting&&!followUp?'':p.org ?? p.name ?? p.email ?? 'Unknown',
@@ -433,11 +434,17 @@ export function deriveTasks(x: TaskInput): { tasks: Task[]; upcoming: Upcoming[]
     if (confidence < 0.5) continue;
     const cold = (x.isCold ?? isCold)(s?.arm);
     const topic = topicFromPages(pages);
+    // A prospect who read the site after our email is the warmest lead we get: engaged visits
+    // (several pages, a minute or more, or a buying page) are Act now. Match confidence trims the
+    // score a little but cannot sink a real read below a passive note.
+    const intent = pages.some((pg) => /\/(procurement|contact|packages|assessment|scan|pricing)/.test(pg));
+    const engagedVisit = visits > 1 || engaged >= 60 || intent || (sig?.pages?.length ?? 0) > 1;
+    const base = engagedVisit ? Math.min(95, 88 + score / 10) : Math.min(65, 50 + score / 3); // engaged: Act now for ~3 days
     out.push({
       id: `back:${p.key}:${Math.floor(last / DAY)}`, identity:[p.key,last], sourcePeople:[p.key],
       kind: 'came_back',
       group: 'outreach',
-      value: Math.min(89, 55 + score / 3) * decay(last, ref) * Math.min(1, confidence + 0.15),
+      value: base * decay(last, ref) * (0.85 + 0.15 * Math.min(1, confidence)),
       at: last,
       due: null,
       who: p.org ?? p.name ?? 'Unknown',
