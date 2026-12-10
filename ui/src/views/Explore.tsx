@@ -86,6 +86,8 @@ function Visits({ range }: { range: Range }) {
           <ErrorNote error={overview.error} retry={() => void overview.refetch()} />
         ) : !k ? (
           <Skeleton className="h-[180px] w-full" />
+        ) : k.visits === 0 ? (
+          <Empty title="No visits in this range.">Try a longer range.</Empty>
         ) : (
           <>
             <p className="mb-5 text-lg leading-snug">
@@ -188,7 +190,7 @@ function Visits({ range }: { range: Range }) {
         )}
       </div>
       <aside className="flex min-w-0 flex-col gap-8 text-sm">
-        {k && (
+        {k && k.visits > 0 && (
           <dl className="grid grid-cols-[1fr_auto] gap-y-1.5">
             <Stat k="Median engaged time" v={secs(k.median_engaged)} />
             <Stat k="Pages per visit" v={visits.data ? visits.data.summary.pages_per_visit.toFixed(1) : ''} />
@@ -319,10 +321,10 @@ function Sources({ range }: { range: Range }) {
           cells: [
             <span className="font-medium">{c.channel}</span>,
             int(c.visits),
-            pct(c.engaged_rate),
+            c.visits < 20 ? <span className="text-muted">{Math.round(c.engaged_rate * c.visits)} of {c.visits}</span> : pct(c.engaged_rate),
             <span>
               {c.conversions}
-              <span className="text-faint"> of {c.visits}</span>
+              <span className="text-muted"> of {c.visits}</span>
             </span>,
           ],
         }))}
@@ -389,7 +391,7 @@ function Table({ head, rows, align }: { head: string[]; align: Array<'left' | 'r
           {rows.map((r) => (
             <tr key={r.key} className={cx('border-b border-rule', r.focus && 'bg-accent-wash')}>
               {r.cells.map((c, i) => (
-                <td key={i} className={cx('py-2.5 align-top', i === 0 ? 'sticky left-0 max-w-[16rem] bg-paper pr-4' : 'num pl-4 whitespace-nowrap', align[i] === 'right' ? 'text-right' : 'text-left', r.focus && i === 0 && 'bg-accent-wash')}>
+                <td key={i} className={cx('py-2.5 align-top', i === 0 ? 'sticky left-0 max-w-[9.5rem] bg-paper pr-4 shadow-[1px_0_0_var(--color-rule)] sm:max-w-[16rem] sm:shadow-none' : 'num pl-4 whitespace-nowrap', align[i] === 'right' ? 'text-right' : 'text-left', r.focus && i === 0 && 'bg-accent-wash')}>
                   {c}
                 </td>
               ))}

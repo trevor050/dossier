@@ -49,15 +49,29 @@ export function DailyBars({ data, markers = [], unit = 'visit', subUnit, height 
                 {marked && <line x1={x + bw / 2} x2={x + bw / 2} y1={0} y2={plotH} stroke="var(--color-accent)" strokeWidth={1.5} vectorEffect="non-scaling-stroke" />}
                 <rect x={x} y={plotH - bh} width={bw} height={bh} rx={Math.min(bw / 2, 0.8)} fill={hover === i ? 'var(--color-ink)' : 'var(--color-bar)'} />
                 {sh > 0 && <rect x={x} y={plotH - sh} width={bw} height={sh} fill="var(--color-accent)" />}
-                <rect x={(i * W) / n} y={0} width={W / n} height={H} fill="transparent" onPointerEnter={() => setHover(i)} onPointerDown={() => setHover(i)} />
+                <rect
+                  x={(i * W) / n}
+                  y={0}
+                  width={W / n}
+                  height={H}
+                  fill="transparent"
+                  tabIndex={0}
+                  role="img"
+                  aria-label={`${day(d.key + 'T12:00:00')}: ${plural(d.value, unit)}${subUnit && d.sub ? `, ${plural(d.sub, subUnit)}` : ''}${marked ? `, ${markSet.get(d.key)}` : ''}`}
+                  className="outline-none focus-visible:fill-[var(--color-accent-wash)]"
+                  onPointerEnter={() => setHover(i)}
+                  onPointerDown={() => setHover(i)}
+                  onFocus={() => setHover(i)}
+                  onBlur={() => setHover(null)}
+                />
               </g>
             );
           })}
         </svg>
-        <span className="num pointer-events-none absolute top-0 left-0 text-xs text-faint" style={{ top: `${plotH * (1 - max / nice) - 16}px` }}>
+        <span className="num pointer-events-none absolute top-0 left-0 text-xs text-muted" style={{ top: `${Math.max(0, plotH * (1 - max / nice) - 16)}px` }}>
           {max}
         </span>
-        <div className="pointer-events-none absolute right-0 bottom-0 left-0 flex justify-between text-xs text-faint">
+        <div className="pointer-events-none absolute right-0 bottom-0 left-0 flex justify-between text-xs text-muted">
           {ticks.map((i) => (
             <span key={i} className="num">
               {data[i] ? day(data[i]!.key + 'T12:00:00') : ''}

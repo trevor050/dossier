@@ -206,6 +206,9 @@ export type TaskKind =
   | 'site_fix'
   | 'opportunity';
 
+/** Act now = a person is waiting or a send is due. Worth knowing = observations. */
+export const ACT_NOW = 70;
+
 export type Task = {
   id: string;
   kind: TaskKind;
@@ -258,10 +261,11 @@ const senderName = (s: Send | undefined) => {
 
 /** Follow-up copy never mentions what we saw them do on the site. */
 function topicFromPages(pages: string[]): { subject: string; line: string } {
+  // Picks an angle from what they read without saying so: no "your scan", no "I saw".
   const has = (re: RegExp) => pages.some((p) => re.test(p));
-  if (has(/scan/)) return { subject: 'Your free domain check', line: 'If it helps, I can send over a plain-English readout of your domain check and what we would fix first.' };
-  if (has(/packages|pricing|procurement/)) return { subject: 'Pricing and how districts buy from us', line: 'Happy to send the package breakdown and how other districts have handled procurement with us.' };
-  if (has(/assessment/)) return { subject: 'A quick security assessment', line: 'We can run a short assessment at no cost and walk you through it in 15 minutes.' };
+  if (has(/scan/)) return { subject: 'A quick check of your public setup', line: 'We can run a short external check of your domain and email setup at no cost and send a plain-English readout.' };
+  if (has(/packages|pricing|procurement/)) return { subject: 'How districts usually buy from us', line: 'If useful, I can send our package breakdown and how other districts have handled procurement.' };
+  if (has(/assessment/)) return { subject: 'A short security assessment', line: 'We can run a short assessment at no cost and walk you through it in 15 minutes.' };
   return { subject: 'Following up', line: 'Happy to answer anything, or run the free check so you have something concrete to look at.' };
 }
 
@@ -315,7 +319,7 @@ export function deriveTasks(x: TaskInput): { tasks: Task[]; upcoming: Upcoming[]
       owner: 'Damien',
       draft: {
         to: p.email,
-        subject: door2 ? `Free security check for ${p.org ?? 'your team'}` : `Re: ${p.org ?? 'your note'}`,
+        subject: door2 ? `Free security check for ${p.org ?? 'your team'}` : 'Thanks for getting back to us',
         body: door2
           ? `Hi ${first || 'there'},\n\nThanks for getting back to us. Happy to run the free check for ${p.org ?? 'you'}. There is nothing to install on your side.\n\nWould ${nextTwoDays(ref)} work for a 15-minute call to walk through what we find?\n\nBest,\n${senderName(s)}`
           : `Hi ${first || 'there'},\n\nThanks for the reply. Would ${nextTwoDays(ref)} work for a quick 15-minute call?\n\nBest,\n${senderName(s)}`,
@@ -363,6 +367,7 @@ export function deriveTasks(x: TaskInput): { tasks: Task[]; upcoming: Upcoming[]
   }
 
   // 3. Own-domain scans and 4. prospects who came back after the send.
+  const clustered = new Set([...graph.orgs.values()].filter((o) => o.stage < 3 && o.people.filter((p) => p.facts[1] && p.stage < 3 && p.status !== 'out').length >= 2).map((o) => o.key));
   for (const p of graph.people.values()) {
     if (p.status === 'out' || p.stage >= 3) continue;
     const sig = p.signal;
@@ -402,13 +407,16 @@ export function deriveTasks(x: TaskInput): { tasks: Task[]; upcoming: Upcoming[]
     const visits = Math.max(sig?.visits ?? 0, pr?.visits ?? 0);
     const engaged = Math.max(sig?.engaged_seconds ?? 0, pr?.engaged ?? 0);
     const score = Math.max(sig?.lead_score ?? 0, pr?.score ?? 0);
-    if (!visits) continue;
+    if (!visits || (p.orgKey && clustered.has(p.orgKey))) continue;
+    const confidence = pr?.confidence ?? sig?.match_confidence ?? 1;
+    if (confidence < 0.5) continue;
+    const cold = isCold(s?.arm);
     const topic = topicFromPages(pages);
     out.push({
       id: `back:${p.key}:${Math.floor(last / DAY)}`,
       kind: 'came_back',
       group: 'outreach',
-      value: Math.min(89, 55 + score / 3) * decay(last, ref),
+      value: Math.min(89, 55 + score / 3) * decay(last, ref) * Math.min(1, confidence + 0.15),
       at: last,
       due: null,
       who: p.org ?? p.name ?? 'Unknown',
@@ -421,11 +429,11 @@ export function deriveTasks(x: TaskInput): { tasks: Task[]; upcoming: Upcoming[]
         ...(sig?.checked_our_email || pr?.sender_check ? [{ at: null, text: 'Checked that our email is real' }] : []),
         ...(pr && pr.confidence < 1 ? [{ at: null, text: `Match ${pct(pr.confidence)}: ${pr.reasons.slice(0, 2).join(', ')}` }] : []),
       ],
-      next: 'Follow up while it is fresh',
+      next: cold ? 'Follow up while it is fresh' : 'Check in on their request',
       owner: 'Trevor',
       draft: {
         to: p.email,
-        subject: `Re: ${topic.subject}`,
+        subject: topic.subject,
         body: `Hi ${firstName(p.name) || 'there'},\n\nFollowing up on my note from ${day(s?.sent_at)}. ${topic.line}\n\nWould ${nextTwoDays(ref)} work for 15 minutes?\n\nBest,\n${senderName(s)}`,
       },
       crm: crmUrl(p),
@@ -452,7 +460,13 @@ export function deriveTasks(x: TaskInput): { tasks: Task[]; upcoming: Upcoming[]
       evidence: visited.slice(0, 4).map((p) => ({ at: p.lastActivity, text: `${p.name ?? p.email ?? 'Someone'}: ${plural(p.signal?.visits ?? p.prospect?.visits ?? 0, 'visit')}` })),
       next: 'Send the next touch now instead of waiting',
       owner: 'Trevor',
-      draft: null,
+      draft: visited[0]?.email
+        ? {
+            to: visited[0].email,
+            subject: 'Following up',
+            body: `Hi ${firstName(visited[0].name) || 'there'},\n\nFollowing up on my note from ${day(visited[0].sends[0]?.sent_at)}. Happy to answer anything, or run the free check for ${o.name} so you have something concrete to look at.\n\nWould ${nextTwoDays(ref)} work for 15 minutes?\n\nBest,\n${senderName(visited[0].sends[0])}`,
+          }
+        : null,
       crm: crmUrl(visited[0] ?? null),
       links: [],
     });
