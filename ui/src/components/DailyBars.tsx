@@ -2,7 +2,7 @@ import { useId, useMemo, useState } from 'react';
 import { day, plural } from '../lib/format';
 
 type Point = { key: string; value: number; sub?: number };
-type Marker = { key: string; label: string };
+type Marker = { key: string; label: string; selected?: boolean };
 
 /**
  * One series of daily counts. Small numbers read best as bars with a direct value on hover,
@@ -44,9 +44,10 @@ export function DailyBars({ data, markers = [], unit = 'visit', subUnit, height 
             const bh = d.value ? Math.max(2, (d.value / nice) * plotH) : 0;
             const sh = d.sub ? Math.max(2, (d.sub / nice) * plotH) : 0;
             const marked = markSet.has(d.key);
+            const selected = markers.some((m) => m.key === d.key && m.selected);
             return (
               <g key={d.key}>
-                {marked && <line x1={x + bw / 2} x2={x + bw / 2} y1={0} y2={plotH} stroke="var(--color-accent)" strokeWidth={1.5} vectorEffect="non-scaling-stroke" />}
+                {marked && <line x1={x + bw / 2} x2={x + bw / 2} y1={0} y2={plotH} stroke={selected ? 'var(--color-accent-2)' : 'var(--color-accent)'} strokeWidth={selected ? 2.5 : 1.5} strokeOpacity={selected || !markers.some((m) => m.selected) ? 1 : 0.5} vectorEffect="non-scaling-stroke" />}
                 <rect x={x} y={plotH - bh} width={bw} height={bh} rx={Math.min(bw / 2, 0.8)} fill={hover === i ? 'var(--color-ink)' : 'var(--color-bar)'} />
                 {sh > 0 && <rect x={x} y={plotH - sh} width={bw} height={sh} fill="var(--color-accent)" />}
                 <rect

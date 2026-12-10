@@ -91,7 +91,10 @@ export const useAllVisits = (range: Range, seg?: string) =>
       const size = first.stories.length || 1;
       const offsets: number[] = [];
       for (let o = size; o < Math.min(first.total, 2000); o += size) offsets.push(o);
-      const rest = await Promise.all(offsets.map((offset) => get<VisitsData>('analytics.visits', { range, seg, offset })));
+      const rest: VisitsData[] = [];
+      for (let i = 0; i < offsets.length; i += 6) {
+        rest.push(...(await Promise.all(offsets.slice(i, i + 6).map((offset) => get<VisitsData>('analytics.visits', { range, seg, offset })))));
+      }
       const seen = new Set<string>();
       const stories = [first, ...rest].flatMap((r) => r.stories).filter((s) => !seen.has(s.sid) && !!seen.add(s.sid));
       return { total: first.total, summary: first.summary, stories };

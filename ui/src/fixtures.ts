@@ -289,8 +289,9 @@ export function fixture(route: string, params: Record<string, string | number | 
       const off = Number(params.offset ?? 0);
       return { total: st.length, summary: { visits: st.length, people: st.length, median_engaged: 40, pages_per_visit: 2.1, converted: 3 }, stories: st.slice(off, off + 20), offset: off } satisfies VisitsData;
     }
-    case 'analytics.attention':
-      return {
+    case 'analytics.attention': {
+      const k = params.seg === 'target' ? 0.2 : 1;
+      const att = {
         total: 160,
         sections_since: null,
         strips:
@@ -302,12 +303,20 @@ export function fixture(route: string, params: Record<string, string | number | 
                 { path: '/about', n: 3, sections: ['The people who watch you', 'Team', 'Partners'].map((label, i) => ({ order: i + 1, key: label.toLowerCase(), label, seen_share: [1, 0.67, 0.33][i]!, median_seconds: [4, 30, 3][i]! })) },
               ],
       };
+      return { ...att, strips: att.strips.map((s) => ({ ...s, n: Math.max(1, Math.round(s.n * k)) })) };
+    }
     case 'analytics.page':
       return {
         path: params.path,
-        from: [{ key: 'Direct (entry)', visits: 60 }, { key: 'Search · google (entry)', visits: 14 }, { key: '/about', visits: 6 }],
+        from:
+          params.path === '/'
+            ? [{ key: 'Direct (entry)', visits: 60 }, { key: 'Search · google (entry)', visits: 14 }, { key: '/about', visits: 6 }]
+            : [{ key: '/', visits: 9 }, { key: 'Direct (entry)', visits: 3 }, { key: '/about', visits: 2 }],
         next: [],
-        clicks: [{ label: 'Book a free check', target: '/contact', type: 'link', clicks: 9, visits: 8 }, { label: 'Open menu', target: '(button)', type: 'button', clicks: 6, visits: 5 }],
+        clicks:
+          params.path === '/'
+            ? [{ label: 'Book a free check', target: '/contact', type: 'link', clicks: 9, visits: 8 }, { label: 'Open menu', target: '(button)', type: 'button', clicks: 6, visits: 5 }]
+            : [{ label: 'Get a quote', target: '/contact', type: 'link', clicks: 3, visits: 3 }],
         vitals: [],
       };
     case 'deploys':

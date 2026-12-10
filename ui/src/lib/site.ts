@@ -33,8 +33,8 @@ export function keyLabel(key: string): string {
 
 export type Outcome = 'quick' | 'read' | 'onward' | 'converted' | 'untimed';
 export const OUTCOME_LABEL: Record<Outcome, string> = {
-  quick: `Left within ${QUICK_S} s`,
-  read: 'Read, then left',
+  quick: `Left within ${QUICK_S}s`,
+  read: `Stayed ${QUICK_S}s+, then left`,
   onward: 'Went to another page',
   converted: 'Converted after',
   untimed: 'Left, no timing',
@@ -140,20 +140,21 @@ export function verdict(p: PageStat, strip?: Strip | null): string {
   if (p.views < MIN_VIEWS) return `Too few views to judge (${p.views}).`;
   const o = p.outcomes;
   const modes: Array<[number, string]> = [
-    [o.quick, `${o.quick} left within ${QUICK_S} s`],
-    [o.read, `${o.read} read for ${QUICK_S} s or more, then left`],
-    [o.onward, `${o.onward} went on${p.next[0] ? `, most to ${p.next[0][0]}` : ''}`],
+    [o.quick, `${o.quick} of ${p.views} left within ${QUICK_S}s`],
+    [o.read, `${o.read} of ${p.views} stayed ${QUICK_S}s or more, then left`],
+    [o.onward, `${o.onward} of ${p.views} went on${p.next[0] ? `, most to ${p.next[0][0]}` : ''}`],
+    [o.converted, `${o.converted} of ${p.views} led to a conversion`],
   ];
   modes.sort((a, b) => b[0] - a[0]);
-  const parts = [`${modes[0]![1].replace(/^(\d+)/, `$1 of ${p.views}`)}`];
-  if (modes[1]![0] >= p.views * 0.2) parts.push(modes[1]![1]);
-  parts.push(o.converted ? `${o.converted} led to a conversion` : 'none led to a conversion');
-  if (strip && strip.n >= 5 && strip.sections.length > 1) {
+  const lead = modes[0]!;
+  const conv = lead[0] === o.converted ? null : o.converted ? `${o.converted} led to a conversion` : 'none led to a conversion';
+  let s = [lead[1], conv].filter(Boolean).join('; ') + '.';
+  // Section reach only when the sample comes from this page's own views.
+  if (strip && strip.n >= 5 && strip.n <= p.views && strip.sections.length > 1) {
     const last = strip.sections[strip.sections.length - 1]!;
-    parts.push(`${Math.round(last.seen_share * strip.n)} of ${strip.n} reached ${last.label}`);
+    s += ` ${Math.round(last.seen_share * strip.n)} of ${strip.n} tracked views reached ${last.label}.`;
   }
-  const s = parts.join('; ');
-  return s[0]!.toUpperCase() + s.slice(1) + '.';
+  return s;
 }
 
 // ---- paths -------------------------------------------------------------------------------
@@ -183,10 +184,10 @@ export function paths(stories: Story[]): { converting: PathRow[]; convertingTota
       lt++;
       const last = pages[pages.length - 1]!;
       const trail = dedupe(pages.map((p) => keyLabel(pageKey(p.path)))).slice(-2);
-      const end = last.seconds == null ? 'Left' : last.seconds < QUICK_S ? `Left within ${QUICK_S} s` : `Left after ${secs(last.seconds)}`;
+      const end = last.seconds == null ? 'Left' : last.seconds < QUICK_S ? `Left within ${QUICK_S}s` : `Left after ${secs(last.seconds)}`;
       const bucket = last.seconds == null ? 'Left' : last.seconds < QUICK_S ? 'quick' : last.seconds < 60 ? 'under a minute' : 'a minute or more';
       const key = `${trail.join('>')}|${bucket}`;
-      const r = leave.get(key) ?? { steps: trail, end: bucket === 'quick' ? `Left within ${QUICK_S} s` : bucket === 'Left' ? end : `Left after ${bucket}`, count: 0, sids: [] };
+      const r = leave.get(key) ?? { steps: trail, end: bucket === 'quick' ? `Left within ${QUICK_S}s` : bucket === 'Left' ? end : `Left after ${bucket}`, count: 0, sids: [] };
       r.count++;
       r.sids.push(s.sid);
       leave.set(key, r);
@@ -198,40 +199,47 @@ export function paths(stories: Story[]): { converting: PathRow[]; convertingTota
 
 // ---- before / after ----------------------------------------------------------------------
 
-export type Side = { views: number; quick: number; converted: number; medianSeconds: number | null; visits: number };
-export type Compare = { key: string; label: string; before: Side; after: Side; verdict: string; tone: 'better' | 'worse' | 'same' | 'unknown' };
+export type Side = { views: number; visits: number; quickVisits: number; converted: number; medianSeconds: number | null };
+export type Compare = { key: string; label: string; before: Side; after: Side; verdict: string; tone: 'better' | 'worse' | 'same' | 'unknown'; days: number };
 
+/** Per visit: did any view of this page in the visit end it within 10 s. Visits are the independent unit. */
 function side(vs: View[]): Side {
+  const bySid = new Map<string, View[]>();
+  for (const v of vs) bySid.set(v.sid, [...(bySid.get(v.sid) ?? []), v]);
   return {
     views: vs.length,
-    quick: vs.filter((v) => v.outcome === 'quick').length,
-    converted: vs.filter((v) => v.outcome === 'converted').length,
+    visits: bySid.size,
+    quickVisits: [...bySid.values()].filter((l) => l.some((v) => v.outcome === 'quick')).length,
+    converted: [...bySid.values()].filter((l) => l.some((v) => v.outcome === 'converted')).length,
     medianSeconds: median(vs.map((v) => v.seconds).filter((x): x is number => x != null)),
-    visits: new Set(vs.map((v) => v.sid)).size,
   };
 }
 
-/** Two-proportion z on the "left within 10 s" share. */
-function z(a: number, n: number, b: number, m: number): number {
+/** Two-proportion z. */
+export function z(a: number, n: number, b: number, m: number): number {
+  if (!n || !m) return 0;
   const p = (a + b) / (n + m);
   const se = Math.sqrt(p * (1 - p) * (1 / n + 1 / m));
   return se === 0 ? 0 : (b / m - a / n) / se;
 }
 
+/** Equal windows on both sides: the "after" side is cut at now, and "before" is cut to match. */
 export function compareAround(views: View[], at: number, days: number, keys: string[], until = Date.now()): Compare[] {
-  const lo = at - days * DAY;
-  const hi = Math.min(until, at + days * DAY);
+  const span = Math.max(0, Math.min(days * DAY, until - at));
+  const lo = at - span;
+  const hi = at + span;
+  const shownDays = Math.max(1, Math.round(span / DAY));
   return keys.map((key) => {
     const vs = views.filter((v) => v.key === key);
     const before = side(vs.filter((v) => v.ts >= lo && v.ts < at));
     const after = side(vs.filter((v) => v.ts >= at && v.ts < hi));
     let verdict: string;
     let tone: Compare['tone'] = 'unknown';
-    if (before.views < MIN_COMPARE || after.views < MIN_COMPARE) {
-      verdict = `Too few views to tell (${before.views} before, ${after.views} after; ${MIN_COMPARE} each needed).`;
+    if (before.visits < MIN_COMPARE || after.visits < MIN_COMPARE) {
+      verdict = `Too few visits to tell (${before.visits} before, ${after.visits} after; ${MIN_COMPARE} each needed).`;
     } else {
-      const zz = z(before.quick, before.views, after.quick, after.views);
-      const desc = `${before.quick} of ${before.views} left within ${QUICK_S} s before, ${after.quick} of ${after.views} after`;
+      const zz = z(before.quickVisits, before.visits, after.quickVisits, after.visits);
+      const desc = `${before.quickVisits} of ${before.visits} visits left within ${QUICK_S}s before, ${after.quickVisits} of ${after.visits} after`;
       if (Math.abs(zz) < 1.96) {
         verdict = `No clear change: ${desc}.`;
         tone = 'same';
@@ -243,7 +251,7 @@ export function compareAround(views: View[], at: number, days: number, keys: str
         tone = 'worse';
       }
     }
-    return { key, label: keyLabel(key), before, after, verdict, tone };
+    return { key, label: keyLabel(key), before, after, verdict, tone, days: shownDays };
   });
 }
 
@@ -265,26 +273,27 @@ type QualityLike = {
 export function problems(stats: PageStat[], q: QualityLike | null): Problem[] {
   const out: Problem[] = [];
   for (const p of stats) {
-    if (p.outcomes.quick >= 10 && p.outcomes.quick / p.views >= 0.3) {
+    if (p.outcomes.quick >= 10 && p.outcomes.quick / p.views >= 0.25) {
       out.push({
         id: `quick:${p.key}`,
         affected: p.outcomes.quick,
         unit: 'views',
         kind: 'loss',
-        title: `${p.label}: ${p.outcomes.quick} of ${p.views} views left within ${QUICK_S} s`,
+        title: `${p.label}: ${p.outcomes.quick} of ${p.views} views left within ${QUICK_S}s`,
         detail: `Median time on page ${secs(p.medianSeconds)}.`,
         href: `#/site/page?p=${encodeURIComponent(p.key)}`,
       });
     }
     const m = p.mobile;
     const d = p.desktop;
-    if (m.views >= 8 && d.views >= 8 && m.quick / m.views - d.quick / d.views >= 0.2) {
+    // Only a gap that is unlikely to be chance: 6+ fast phone exits and a one-sided z of 1.65.
+    if (m.views >= 8 && d.views >= 8 && m.quick >= 6 && z(d.quick, d.views, m.quick, m.views) >= 1.65) {
       out.push({
         id: `mobile:${p.key}`,
         affected: m.quick,
         unit: 'phone views',
         kind: 'mobile',
-        title: `${p.label} on phones: ${m.quick} of ${m.views} left within ${QUICK_S} s`,
+        title: `${p.label} on phones: ${m.quick} of ${m.views} left within ${QUICK_S}s`,
         detail: `On desktop ${d.quick} of ${d.views}. Check the layout at phone width.`,
         href: `#/site/page?p=${encodeURIComponent(p.key)}`,
       });
@@ -294,11 +303,11 @@ export function problems(stats: PageStat[], q: QualityLike | null): Problem[] {
     if ((v.lcp ?? 0) > 2500 && v.loads >= 5) {
       out.push({
         id: `lcp:${v.path}`,
-        affected: v.loads,
-        unit: 'loads',
+        affected: Math.max(1, Math.round(v.loads * 0.25)),
+        unit: 'slow loads',
         kind: 'speed',
         title: `${pageLabel(v.path)}: main content shows after ${((v.lcp ?? 0) / 1000).toFixed(1)} s for 1 in 4 loads`,
-        detail: `${v.loads} loads measured. Under 2.5 s is the bar.`,
+        detail: `The slowest quarter of ${v.loads} measured loads. Under 2.5 s is the bar.`,
         href: `#/site/page?p=${encodeURIComponent(pageKey(v.path))}`,
       });
     }

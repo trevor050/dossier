@@ -84,26 +84,26 @@ export function Outreach() {
   const people = useMemo(() => (graph ? peopleInWave(graph, wave).sort((a, b) => b.heat - a.heat) : []), [graph, wave]);
   const arms = useMemo(() => armRows(people), [people]);
   const inArm = arm ? people.filter((p) => armOf(p) === arm) : people;
-  const match = (f: StageFilter) => (p: Person) => {
+  /** Org-level predicates (an org sits in exactly one bucket), the same ones the folds use. */
+  const match = (f: StageFilter) => (r: OrgRow) => {
     switch (f) {
       case 'moving':
-        return p.status === 'active' && p.stage >= 1 && p.stage < 3;
+        return r.status === 'active' && r.stage >= 1 && r.stage < 3;
       case 'replied':
-        return p.stage >= 3;
+        return r.stage >= 3;
       case 'quiet':
-        return p.status === 'active' && p.stage === 0;
+        return r.status === 'active' && r.stage < 1;
       case 'planned':
-        return p.status === 'planned';
+        return r.status === 'planned';
       case 'out':
-        return p.status === 'out';
+        return r.status === 'out';
       default:
         return true;
     }
   };
-  const rows = useMemo(() => groupOrgs(inArm.filter(match(sf))), [inArm, sf]);
   const allRows = useMemo(() => groupOrgs(inArm), [inArm]);
-  /** Rows (organizations) per filter, so the counts match what the board lists. */
-  const c = (f: StageFilter) => (f === 'all' ? allRows.length : groupOrgs(inArm.filter(match(f))).length);
+  const rows = useMemo(() => allRows.filter(match(sf)), [allRows, sf]);
+  const c = (f: StageFilter) => allRows.filter(match(f)).length;
 
   if (error) return <ErrorNote error={error} retry={refetch} />;
   const label = all.find((w) => w.id === wave)?.label ?? 'Outreach';
