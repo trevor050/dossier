@@ -46,9 +46,12 @@ function build(mode: Mode) {
     if (mode === 'worst' && i === 1) org = 'Ñandú Schools 学校 مدرسة';
     const first = mode === 'worst' && i === 2 ? 'Bartholomew-Maximilian' : pick(FIRST);
     const last = mode === 'worst' && i === 2 ? 'Featherstonehaugh-Cholmondeley' : pick(LAST);
-    const wave = i < n * 0.6 ? 'Wave 1 (Dec 2)' : 'Wave 2 (Dec 9)';
+    // Demo: two waves. Worst: a new wave every day for two weeks (the scale problem).
+    const waveNo = mode === 'worst' ? 1 + Math.floor((i / n) * 14) : i < n * 0.6 ? 1 : 2;
+    const waveDay = mode === 'worst' ? 15 - waveNo : waveNo === 1 ? 8 : 1;
+    const wave = `Wave ${waveNo} (${new Date(NOW - waveDay * DAY).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })})`;
     const arm = i % 17 === 16 ? 'RFP-SPEC-REQUEST' : ARMS[i % ARMS.length]!;
-    const sentDay = wave.startsWith('Wave 1') ? 8 : 1;
+    const sentDay = waveDay;
     const planned = i >= n * 0.85;
     const email = mode === 'worst' && i === 3 ? 'averyveryveryverylongaddress.with.many.dots@subdomain.department.example-district.k12.nj.example' : `${first.toLowerCase()}.${last.toLowerCase()}${i}@${org.toLowerCase().replace(/[^a-z]+/g, '').slice(0, 14)}.example`;
     const replied = i === 4 || i === 19;
@@ -81,6 +84,9 @@ function build(mode: Mode) {
       stage: door2 ? 'Door 2 (wants free check)' : call ? 'Call booked' : i === 7 ? 'Bounced' : planned ? 'Drafted' : 'Sent',
       hook: i % 5 === 0 ? 'District site redirects to an expired domain; flagged in the scan' : null,
       external_id: null,
+      next_step: i === 4 ? 'Authorization form sent' : i === 19 ? 'Send the scan report before the call' : i === 13 ? 'Send the pricing sheet they asked for' : null,
+      waiting_on: i === 4 ? 'prospect' : i === 19 || i === 13 ? 'us' : null,
+      waiting_since: i === 4 || i === 19 || i === 13 ? iso(NOW - DAY) : null,
     };
     sends.push(s);
     const visited = !planned && (i % 4 === 1 || i === 4 || i === 12 || i === 13 || i === 22);

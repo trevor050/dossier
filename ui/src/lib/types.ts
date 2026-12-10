@@ -33,6 +33,12 @@ export type Send = {
   external_id: string | null;
   /** Proposed (docs/design/v0.5-ui.md): deep link to the CRM record. */
   crm_url?: string | null;
+  crm_notes?: unknown;
+  replied_at?: string | null;
+  /** Proposed (backend lane): the agreed next step and who it waits on. */
+  next_step?: string | null;
+  waiting_on?: 'us' | 'prospect' | 'nobody' | null;
+  waiting_since?: string | null;
 };
 
 export type SendAnalytics = {
