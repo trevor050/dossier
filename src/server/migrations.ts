@@ -672,6 +672,23 @@ export const MIGRATIONS: Migration[] = [
       ALTER TABLE sends ADD COLUMN IF NOT EXISTS crm_notes JSONB NOT NULL DEFAULT '[]'::jsonb;
     `,
   },
+  {
+    id: 11,
+    name: 'send-manifest-rows',
+    sql: `
+      -- Which manifest row stands for which send of another source (a CRM entry), decided once by
+      -- the email + campaign/send-time match and then fixed: one manifest row <-> one send.
+      -- row_key = the row's send_key within its manifest.
+      CREATE TABLE IF NOT EXISTS send_manifest_rows (
+        site_id TEXT NOT NULL REFERENCES sites(id),
+        manifest TEXT NOT NULL,
+        row_key TEXT NOT NULL,
+        send_id BIGINT NOT NULL UNIQUE REFERENCES sends(id) ON DELETE CASCADE,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (site_id, manifest, row_key)
+      );
+    `,
+  },
 ];
 
 export const LATEST_MIGRATION = MIGRATIONS[MIGRATIONS.length - 1]!.id;

@@ -176,7 +176,8 @@ describe('Attio pull', () => {
 
     // The manifest again: its rows are now the CRM's; they are updated, never duplicated.
     const again = await importSends(db, 'acme', { filename: '2026-12-09-wave1.csv', csv: WAVE1 });
-    expect(again).toMatchObject({ created: 0, adopted: 3 });
+    // Through the stored association (no second guess): enrich only, nothing new claimed.
+    expect(again).toMatchObject({ created: 0, adopted: 0, skipped: [] });
     expect(await listSends(db, 'acme')).toHaveLength(9);
     expect(await byEmail('pat@brindle.example')).toMatchObject({ manifest: SOURCE, external_id: 'e0000001-0000-4000-8000-000000000001', door2: true });
     expect(await syncFromCrm(db, 'acme', attio.sync())).toMatchObject({ created: 0, adopted: 0 });
@@ -191,7 +192,7 @@ describe('Attio pull', () => {
     const csv = manifestCsv([
       'analink9,ana@wavetwo.example,Ana Ruiz,Wavetwo District,ARM-B,2026-12-10T13:00:00Z,,Wavetown,',
       // Same person and arm planned a week later: another send, not this one.
-      'anaweek2,ana@wavetwo.example,Ana Ruiz,Wavetwo District,ARM-B,2026-12-17T13:00:00Z,,,',
+      'anaweek2,ana@wavetwo.example,Ana Ruiz,Wavetwo District,ARM-C,2026-12-17T13:00:00Z,,,',
     ]);
     const res = await importSends(db, 'acme', { filename: '2026-12-10-wave2.csv', csv });
     expect(res).toMatchObject({ adopted: 1 });
@@ -479,5 +480,93 @@ describe('review fixes (#13)', () => {
     expect(String(err)).toMatch(/unreadable response/);
     expect(String(err)).not.toMatch(/secret|html/);
     expect(String(err)).not.toContain(TOKEN);
+  });
+});
+
+describe('re-check fixes (#13 @9d2c67d)', () => {
+  const rec = (id: string, campaign: string, arm: string, h: number, sent = true) => ({
+    externalId: id, email: 'pat@example.test', campaign, arm, stage: sent ? 'Sent' : 'Drafted',
+    planned: new Date(Date.UTC(2026, 11, 9, h)), sent: sent ? new Date(Date.UTC(2026, 11, 9, h)) : null,
+  });
+  const crm = (records: ReturnType<typeof rec>[]) => syncFromCrm(db, 'acme', { source: SOURCE, links: 'existing', pull: async () => records });
+  const csv = (token: string, campaign: string, arm: string, h: number, extra = '') =>
+    `token,email,campaign,arm,planned_at,sent_at,replied,hook,sender\n${token},pat@example.test,${campaign},${arm},2026-12-09T${String(h).padStart(2, '0')}:00:00Z,${extra}`;
+  const links = async () => Object.fromEntries((await listSends(db, 'acme')).filter((s) => s.external_id).map((s) => [s.external_id, s.link_id]));
+
+  test('P1-a: the match is made once; re-imports after arm changes never swap link codes between waves', async () => {
+    const first = [rec('e1', 'Wave1', 'A', 9), rec('e2', 'Wave2', 'B', 15)];
+    await crm(first);
+    const m1 = csv('tokenone', 'LegacyA', 'A', 9);
+    const m2 = csv('tokentwo', 'LegacyB', 'B', 15);
+    await importSends(db, 'acme', { filename: 'm1.csv', csv: m1 });
+    await importSends(db, 'acme', { filename: 'm2.csv', csv: m2 });
+    expect(await links()).toEqual({ e1: 'tokenone', e2: 'tokentwo' });
+    first[0]!.arm = 'B';
+    first[1]!.arm = 'A';
+    await crm(first);
+    await importSends(db, 'acme', { filename: 'm1.csv', csv: m1 });
+    await importSends(db, 'acme', { filename: 'm2.csv', csv: m2 });
+    expect(await links()).toEqual({ e1: 'tokenone', e2: 'tokentwo' });
+  });
+
+  test('P1-a: the exact send slot beats the arm; both import orders link the same way', async () => {
+    const crossed = [rec('e1', 'Wave1', 'B', 9), rec('e2', 'Wave2', 'A', 15)];
+    const m1 = csv('tokenone', 'LegacyA', 'A', 9);
+    const m2 = csv('tokentwo', 'LegacyB', 'B', 15);
+    await importSends(db, 'acme', { filename: 'm1.csv', csv: m1 });
+    await importSends(db, 'acme', { filename: 'm2.csv', csv: m2 });
+    await crm(crossed);
+    const manifestFirst = await links();
+    await db.exec(`TRUNCATE visitors, links, sends, campaigns CASCADE`);
+    await crm(crossed);
+    await importSends(db, 'acme', { filename: 'm1.csv', csv: m1 });
+    await importSends(db, 'acme', { filename: 'm2.csv', csv: m2 });
+    expect(await links()).toEqual(manifestFirst);
+    expect(manifestFirst).toEqual({ e1: 'tokenone', e2: 'tokentwo' });
+  });
+
+  test('P1-a: one manifest row <-> one send; a second row never takes over a claimed send; a different code is skipped', async () => {
+    await crm([rec('only', 'Wave1', 'A', 9)]);
+    const res = await importSends(db, 'acme', {
+      filename: 'two-waves.csv',
+      csv: 'token,email,campaign,arm,planned_at\nfirsttok,pat@example.test,Wave1,A,2026-12-09T09:00:00Z\nsecondtk,pat@example.test,Wave2,A,2026-12-09T15:00:00Z',
+    });
+    expect(res).toMatchObject({ adopted: 1, created: 1 });
+    const rows = await listSends(db, 'acme');
+    expect(rows.find((r) => r.external_id === 'only')).toMatchObject({ link_id: 'firsttok' });
+    expect(rows.find((r) => r.external_id === null)).toMatchObject({ link_id: 'secondtk', campaign: 'Wave2' });
+    const { rows: claims } = await db.query<{ manifest: string; send_id: string }>(`SELECT manifest, send_id FROM send_manifest_rows`);
+    expect(claims).toHaveLength(1);
+    // The same manifest row later carrying another code: the CRM send keeps its code.
+    const changed = await importSends(db, 'acme', { filename: 'two-waves.csv', csv: 'token,email,campaign,arm,planned_at\nothertok,pat@example.test,Wave1,A,2026-12-09T09:00:00Z' });
+    expect(changed.skipped).toEqual([{ row: 2, reason: expect.stringMatching(/already has link firsttok/) }]);
+    expect((await listSends(db, 'acme')).find((r) => r.external_id === 'only')).toMatchObject({ link_id: 'firsttok' });
+    // A CRM entry never borrows another row's code either.
+    // (Planned a week later: no manifest row is near it, so only the old same-campaign link reuse could give it one.)
+    await crm([rec('only', 'Wave1', 'A', 9), { ...rec('second', 'Wave1', 'A', 9, false), planned: new Date(Date.UTC(2026, 11, 20, 9)) }]);
+    expect((await listSends(db, 'acme')).find((r) => r.external_id === 'second')).toMatchObject({ link_id: null });
+  });
+
+  test('P1-b: a manifest only adds link, towns and domains to a CRM send; ground truth and empty fields stay', async () => {
+    await crm([rec('draft', 'Wave1', 'A', 9, false)]);
+    const body = 'token,email,campaign,arm,planned_at,sent_at,replied,hook,sender,towns,domains,name,stage\n'
+      + 'tokendft,pat@example.test,Wave1,A,2026-12-09T09:00:00Z,2026-12-09T09:00:00Z,true,stale hook,old@example.test,Patville,pat-schools.example,Pat Q,Replied';
+    await importSends(db, 'acme', { filename: 'stale.csv', csv: body });
+    expect((await listSends(db, 'acme'))[0]).toMatchObject({
+      external_id: 'draft', link_id: 'tokendft', towns: ['Patville'], domains: ['pat-schools.example'],
+      stage: 'Drafted', sent_at: null, replied: false, hook: '', sender: '', name: '', campaign: 'Wave1', arm: 'A',
+    });
+  });
+
+  test('P2: a send is cold or not by its own arm; a blank arm is cold everywhere', async () => {
+    await crm([rec('cold-unknown', 'Wave1', '', 9), rec('noncold', 'Wave2', 'RFP-SPEC-REQUEST', 15)]);
+    invalidateOutreach(db);
+    const model = await buildOutreachModel({ db, site: await site(), now: Date.UTC(2026, 11, 10) });
+    expect(sendAnalytics(model).find((r) => r.external_id === 'cold-unknown')).toMatchObject({ cold: true });
+    const roll = campaigns(model, { from: -Infinity, to: Infinity }).rollups.campaign.find((r) => r.key === 'Wave1')!;
+    expect(roll).toMatchObject({ sent: 1, non_cold: 0, rate_base: 1 });
+    const pid = model.book.prospects.find((p) => p.email === 'pat@example.test')!.pid;
+    const detail = prospectDetail(model, pid)!;
+    expect(detail.sends.map((s) => [s.campaign, s.cold]).sort()).toEqual([['Wave1', true], ['Wave2', false]]);
   });
 });
