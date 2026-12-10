@@ -753,3 +753,39 @@ export function armRows(people: Person[]): ArmRow[] {
   }
   return [...m.values()].sort((a, b) => Number(b.cold) - Number(a.cold) || b.sent - a.sent || a.arm.localeCompare(b.arm));
 }
+
+export type Step = { key: string; label: string; at: string | null; late: boolean };
+export type Progress = { steps: Step[]; note: string | null; tone: 'out' | 'planned' | 'active'; title?: string };
+
+/**
+ * What happened, in words: only the steps reached, in order ("Sent, Replied, Door 2").
+ * Visited is folded into Engaged; a reply with no tracked visit says so instead of leaving a gap.
+ */
+export function progressOf(people: Person[]): Progress {
+  const any = (i: number) => people.some((p) => p.facts[i]);
+  const sends = people.flatMap((p) => p.sends);
+  const first = (xs: Array<string | null | undefined>) => xs.filter((x): x is string => !!x).sort()[0] ?? null;
+  const last = (xs: Array<string | null | undefined>) => xs.filter((x): x is string => !!x).sort().pop() ?? null;
+  if (people.every((p) => p.status === 'out')) {
+    const why = people.find((p) => p.outReason)?.outReason ?? 'Out';
+    return { steps: any(0) ? [{ key: 'sent', label: 'Sent', at: first(sends.map((s) => s.sent_at)), late: false }] : [], note: why, tone: 'out' };
+  }
+  if (!any(0)) return { steps: [], note: `Planned ${day(first(sends.map((s) => s.planned_at)))}`.trim(), tone: 'planned' };
+  const steps: Step[] = [{ key: 'sent', label: 'Sent', at: first(sends.map((s) => s.sent_at)), late: false }];
+  const lastVisit = last(people.map((p) => p.signal?.last_visit ?? p.prospect?.last ?? null));
+  if (any(2)) steps.push({ key: 'engaged', label: 'Engaged', at: lastVisit, late: false });
+  else if (any(1)) steps.push({ key: 'visited', label: 'Visited', at: lastVisit, late: false });
+  const replied = sends.find((s) => s.replied || s.door1 || s.door2);
+  if (any(3)) steps.push({ key: 'replied', label: 'Replied', at: replied?.replied_at ?? null, late: false });
+  if (any(4)) steps.push({ key: 'door', label: sends.some((s) => s.door2) ? 'Door 2' : sends.some((s) => s.door1) ? 'Door 1' : 'Door', at: replied?.replied_at ?? null, late: true });
+  if (any(5)) steps.push({ key: 'call', label: 'Call booked', at: null, late: true });
+  if (any(6)) steps.push({ key: 'won', label: 'Won', at: null, late: true });
+  const note = any(3) && !any(1) ? 'no tracked visit' : !any(1) && !any(3) ? 'no response yet' : null;
+  // Keep it short: later steps imply earlier ones (a Door implies a reply, anything implies the send).
+  const implied = new Set<string>();
+  if (steps.some((s) => s.key === 'door')) implied.add('replied');
+  if (steps.length > 1) implied.add('sent');
+  const shown = steps.filter((s) => !implied.has(s.key));
+  const title = steps.map((s) => (s.at ? `${s.label} ${day(s.at)}` : s.label)).join(', ');
+  return { steps: shown, note, tone: 'active', title };
+}
