@@ -822,6 +822,33 @@ export const MIGRATIONS: Migration[] = [
     CREATE TRIGGER dossier_${table}_version AFTER INSERT OR UPDATE OR DELETE OR TRUNCATE ON ${table} FOR EACH STATEMENT EXECUTE FUNCTION dossier_touch_global_data();
   `).join('')},
 
+  // Network intelligence (src/server/networks.ts): ASN -> hosting | vpn | relay | gateway, refreshed
+  // from public lists by `dossier networks refresh`. Read at query time by the quality tiers, so a
+  // refresh bumps every site's data version.
+  {id:17,name:'network-types',sql:`
+    CREATE TABLE IF NOT EXISTS network_types (
+      asn BIGINT PRIMARY KEY,
+      kind TEXT NOT NULL CHECK (kind IN ('hosting','vpn','relay','gateway')),
+      sources TEXT[] NOT NULL DEFAULT '{}',
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE TABLE IF NOT EXISTS network_sources (
+      source TEXT PRIMARY KEY,
+      ok BOOLEAN NOT NULL,
+      rows INTEGER NOT NULL DEFAULT 0,
+      error TEXT,
+      fetched_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE TRIGGER dossier_network_types_version AFTER INSERT OR UPDATE OR DELETE OR TRUNCATE ON network_types FOR EACH STATEMENT EXECUTE FUNCTION dossier_touch_global_data();
+  `},
+
+  // Last good payload per network feed: a failed or truncated download keeps using it.
+  {id:18,name:'network-sources-last-good',sql:`
+    ALTER TABLE network_sources ADD COLUMN IF NOT EXISTS data JSONB;
+    ALTER TABLE network_sources ADD COLUMN IF NOT EXISTS good_rows INTEGER;
+    ALTER TABLE network_sources ADD COLUMN IF NOT EXISTS good_at TIMESTAMPTZ;
+  `},
+
 ];
 
 export const LATEST_MIGRATION = MIGRATIONS[MIGRATIONS.length - 1]!.id;

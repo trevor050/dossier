@@ -98,6 +98,8 @@ export type ImportOptions = {
 const str = (v: unknown): string | null => (typeof v === 'string' && v ? v : null);
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 const sha = (s: string) => createHash('sha256').update(s).digest('hex');
+/** An IANA time zone name ("America/New_York", "UTC"), else null. */
+const tzName = (v: unknown): string | null => (typeof v === 'string' && /^[A-Za-z][A-Za-z0-9_+-]*(\/[A-Za-z0-9_+-]+){0,2}$/.test(v) && v.length <= 64 ? v : null);
 /** Fingerprint of a file's first bytes (up to 1 KB, never more than the saved offset): a replaced file is re-read whole. */
 const head = (text: string, offset: number) => sha(Buffer.from(text, 'utf8').subarray(0, Math.min(1024, offset)).toString('latin1'));
 
@@ -330,11 +332,26 @@ export function buildSession(key: string, lines: AenLine[], ctx: { teamNets: Set
   const dv = str(first.d.dv) ?? 'desktop';
   const device: Record<string, unknown> = { type: dv, browser: str(first.d.browser) ?? 'Other', os: str(first.d.os) ?? 'Other' };
   if (w) device.viewport = Math.round(w);
-  const geo = first.d.c || first.d.rg || first.d.city ? { country: str(first.d.c), region: str(first.d.rg), city: str(first.d.city) } : null;
+  // Browser signals for the quality tiers (beacon since 2026-12-10): automation flag, the
+  // browser's own time zone and touch support. Coarse values only.
+  if (views.some((l) => l.d.wd === 1 || l.d.wd === true)) device.webdriver = true;
+  const browserTz = tzName(first.d.tz);
+  if (browserTz) device.tz = browserTz;
+  if (first.d.tp === 0 || first.d.tp === 1) device.touch = first.d.tp === 1;
+  const networkTz = tzName(first.d.ntz);
+  const geo =
+    first.d.c || first.d.rg || first.d.city || networkTz
+      ? { country: str(first.d.c), region: str(first.d.rg), city: str(first.d.city), ...(networkTz ? { tz: networkTz } : {}) }
+      : null;
 
   // Page views and what belongs to each (timing, scroll, sections, vitals).
-  type ViewAcc = { line: AenLine; pvid: string; path: string; active: number | null; scroll: number | null; sections: Map<string, [number, number]>; vitals: Record<string, number>; vitalsAt: number; updated: number };
-  const accs: ViewAcc[] = views.map((v) => ({ line: v, pvid: `aen${v.id}`, path: normPath(v.d.p), active: null, scroll: null, sections: new Map(), vitals: {}, vitalsAt: 0, updated: v.t }));
+  type ViewAcc = {
+    line: AenLine; pvid: string; path: string; active: number | null; scroll: number | null; sections: Map<string, [number, number]>;
+    vitals: Record<string, number>; vitalsAt: number; updated: number;
+    /** Real input events (cumulative per page view on each leave line), first input ms, focused ms. */
+    inputs: number | null; firstInput: number | null; focused: number | null;
+  };
+  const accs: ViewAcc[] = views.map((v) => ({ line: v, pvid: `aen${v.id}`, path: normPath(v.d.p), active: null, scroll: null, sections: new Map(), vitals: {}, vitalsAt: 0, updated: v.t, inputs: null, firstInput: null, focused: null }));
   const viewFor = (l: AenLine): ViewAcc | null => {
     const p = l.d.p ? normPath(l.d.p) : null;
     let same: ViewAcc | null = null;
@@ -386,6 +403,12 @@ export function buildSession(key: string, lines: AenLine[], ctx: { teamNets: Set
           acc.updated = Math.max(acc.updated, l.t);
           const sc = num(d.sc);
           if (sc != null) acc.scroll = Math.max(acc.scroll ?? 0, Math.max(0, Math.min(100, Math.round(sc))));
+          const inputs = num(d.in);
+          if (inputs != null) acc.inputs = Math.max(acc.inputs ?? 0, inputs);
+          const fi = num(d.fi);
+          if (fi != null) acc.firstInput = Math.min(acc.firstInput ?? fi, fi);
+          const fm = num(d.fm);
+          if (fm != null) acc.focused = (acc.focused ?? 0) + fm;
         }
         const sc = num(d.sc);
         if (sc != null) maxScroll = Math.max(maxScroll ?? 0, Math.max(0, Math.min(100, Math.round(sc))));
@@ -421,6 +444,7 @@ export function buildSession(key: string, lines: AenLine[], ctx: { teamNets: Set
       }
       case 'click': {
         const c = clickEvent(l, str(d.h) ?? host, page);
+        if (num(d.in) != null) c.data = { ...(c.data ?? {}), inputs: num(d.in) };
         ev(l, c.type, c.data, page);
         break;
       }
@@ -438,6 +462,8 @@ export function buildSession(key: string, lines: AenLine[], ctx: { teamNets: Set
         const data: Record<string, unknown> = { form: (str(d.d) ?? 'form').slice(0, 60) };
         if (e === 'start' && num(d.ms) != null) data.engaged_ms = Math.round(num(d.ms)!);
         if (e === 'invalid' && str(d.l)) data.field = str(d.l)!.slice(0, 60);
+        // Real input events on the page before this form event (beacon since 2026-12-10).
+        if (num(d.in) != null) data.inputs = num(d.in);
         ev(l, `form_${e}`, data, page);
         break;
       }
@@ -486,6 +512,9 @@ export function buildSession(key: string, lines: AenLine[], ctx: { teamNets: Set
     const summary: Record<string, unknown> = { pages: [a.path] };
     if (a.active != null) summary.active_seconds = Math.round(a.active * 10) / 10;
     if (a.scroll != null) summary.max_scroll_pct = a.scroll;
+    if (a.inputs != null) summary.inputs = a.inputs;
+    if (a.firstInput != null) summary.first_input_ms = Math.round(a.firstInput);
+    if (a.focused != null) summary.focused_seconds = Math.round(a.focused / 100) / 10;
     if (a.sections.size)
       summary.sections = [...a.sections.entries()].sort((x, y) => x[1][1] - y[1][1]).map(([key, [ms]]) => ({ key, seconds: Math.round(ms / 100) / 10 }));
     return { pvid: a.pvid, startedAt: a.line.ts, updatedAt: new Date(a.updated).toISOString(), page: i === 0 ? landing : (str(a.line.d.p) ?? '/').slice(0, 500), summary };
