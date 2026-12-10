@@ -1,5 +1,5 @@
 import { useMemo } from 'react';
-import { useCampaigns, useContent, useInbox, useOverview, useProspects, useQuality, useSendAnalytics, useSends } from './api';
+import { useLinks, useCampaigns, useContent, useInbox, useOverview, useProspects, useQuality, useSendAnalytics, useSends } from './api';
 import { buildGraph, deriveTasks, type Graph, type Task, type Upcoming } from './model';
 import type { Send, SendAnalytics, ProspectRow } from './types';
 
@@ -70,4 +70,21 @@ export function useTasks(): { tasks: Task[]; upcoming: Upcoming[]; loading: bool
       void inbox.refetch();
     },
   };
+}
+
+/** Link codes Dossier knows (named links and outreach sends), lowercased code -> label. */
+export function useLinkCodes(): Map<string, string> {
+  const links = useLinks();
+  const sends = useSends();
+  return useMemo(() => {
+    const m = new Map<string, string>();
+    for (const s of sends.data?.sends ?? []) if (s.link_id) m.set(s.link_id.toLowerCase(), [s.name, s.org].filter(Boolean).join(', ') || s.link_id);
+    for (const l of links.data?.links ?? []) {
+      if (l.label) {
+        m.set(l.id.toLowerCase(), l.label);
+        m.set(l.slug.toLowerCase(), l.label);
+      }
+    }
+    return m;
+  }, [links.data, sends.data]);
 }

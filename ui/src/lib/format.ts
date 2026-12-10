@@ -2,28 +2,30 @@ const DAY = 86_400_000;
 
 export const now = () => Date.now();
 
+/** All day math in the site's timezone, not the viewer's (AenTech: America/New_York). */
+export const TZ: string = import.meta.env.VITE_TZ || 'America/New_York';
+
+const ymd = (t: number) => new Date(t).toLocaleDateString('en-CA', { timeZone: TZ });
+/** Calendar day number in the site timezone. */
+const dayNum = (t: number) => Math.round(Date.parse(ymd(t)) / DAY);
+
 export function ago(iso: string | null | undefined, ref = now()): string {
   if (!iso) return '';
   const t = Date.parse(iso);
   if (!Number.isFinite(t)) return '';
   const s = Math.round((ref - t) / 1000);
   if (s < -60) return until(iso, ref);
-  if (s < 0) return 'just now';
   if (s < 60) return 'just now';
   if (s < 3600) return `${Math.floor(s / 60)}m ago`;
-  if (s < 86_400) return `${Math.floor(s / 3600)}h ago`;
-  const d = Math.floor(s / 86_400);
+  const d = dayNum(ref) - dayNum(t);
+  if (d <= 0) return `${Math.floor(s / 3600)}h ago`;
   if (d === 1) return 'yesterday';
   if (d < 7) return `${d}d ago`;
   return day(iso);
 }
 
 export function until(iso: string, ref = now()): string {
-  const a = new Date(ref);
-  a.setHours(0, 0, 0, 0);
-  const b = new Date(iso);
-  b.setHours(0, 0, 0, 0);
-  const d = Math.round((b.getTime() - a.getTime()) / DAY);
+  const d = dayNum(Date.parse(iso)) - dayNum(ref);
   if (d <= 0) return 'today';
   if (d === 1) return 'tomorrow';
   if (d < 7) return `in ${d} days`;
@@ -32,19 +34,35 @@ export function until(iso: string, ref = now()): string {
 
 export function day(iso: string | null | undefined): string {
   if (!iso) return '';
-  const d = new Date(iso);
-  const sameYear = d.getFullYear() === new Date().getFullYear();
-  return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', ...(sameYear ? {} : { year: 'numeric' }) });
+  const t = Date.parse(iso);
+  const sameYear = ymd(t).slice(0, 4) === ymd(Date.now()).slice(0, 4);
+  return new Date(t).toLocaleDateString('en-US', { timeZone: TZ, month: 'short', day: 'numeric', ...(sameYear ? {} : { year: 'numeric' }) });
 }
 
 export function dayTime(iso: string | null | undefined): string {
   if (!iso) return '';
-  const d = new Date(iso);
-  return `${day(iso)}, ${d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}`;
+  return `${day(iso)}, ${new Date(iso).toLocaleTimeString('en-US', { timeZone: TZ, hour: 'numeric', minute: '2-digit' })}`;
+}
+
+export function clock(iso: string): string {
+  return new Date(iso).toLocaleTimeString('en-US', { timeZone: TZ, hour: 'numeric', minute: '2-digit' });
 }
 
 export function weekday(t: number): string {
-  return new Date(t).toLocaleDateString('en-US', { weekday: 'long' });
+  return new Date(t).toLocaleDateString('en-US', { timeZone: TZ, weekday: 'long' });
+}
+
+/** Repairs click labels recorded before the tracker separated block text ("Our teamThe people" -> "Our team The people"). */
+export function cleanLabel(s: string): string {
+  return s.replace(/(\b[a-z]{2,})([A-Z][a-z])/g, '$1 $2').replace(/\s+/g, ' ').trim();
+}
+
+/** "Email: eevzvab" -> the link's label when Dossier knows the code, else "Email link (unknown code eevzvab)". */
+export function sourceLabel(label: string, codes: Map<string, string>): string {
+  const m = label.match(/^(Email|Link|Campaign): ([A-Za-z0-9_-]{4,24})$/);
+  if (!m) return label;
+  const known = codes.get(m[2]!.toLowerCase());
+  return known ? `${m[1] === 'Email' ? 'Email link' : 'Link'}: ${known}` : `${m[1] === 'Email' ? 'Email link' : 'Link'} (unknown code ${m[2]})`;
 }
 
 export function secs(n: number | null | undefined): string {

@@ -3,8 +3,8 @@ import { useMemo, useState, type ReactNode } from 'react';
 import { DailyBars } from '../components/DailyBars';
 import { Button, Empty, ErrorNote, ListSkeleton, Segmented, Skeleton, cx } from '../components/ui';
 import { useAcquisition, useContent, useOverview, useQuality, useVisits } from '../lib/api';
-import { useGraph } from '../lib/data';
-import { ago, dayTime, int, pageLabel, pct, plural, secs } from '../lib/format';
+import { useGraph, useLinkCodes } from '../lib/data';
+import { TZ, ago, cleanLabel, clock, dayTime, int, pageLabel, pct, plural, secs, sourceLabel } from '../lib/format';
 import { patchQuery, useRoute } from '../lib/route';
 import type { Range, Story } from '../lib/types';
 
@@ -215,7 +215,7 @@ function Visits({ range }: { range: Range }) {
   );
 }
 
-const localDay = (iso: string) => new Date(iso).toLocaleDateString('en-CA', { timeZone: 'America/New_York' });
+const localDay = (iso: string) => new Date(iso).toLocaleDateString('en-CA', { timeZone: TZ });
 
 const Stat = ({ k, v }: { k: string; v: ReactNode }) => (
   <>
@@ -225,12 +225,13 @@ const Stat = ({ k, v }: { k: string; v: ReactNode }) => (
 );
 
 function StoryRow({ s, open: initial }: { s: Story; open: boolean }) {
+  const codes = useLinkCodes();
   const [open, setOpen] = useState(initial);
   const pages = s.steps.filter((x) => x.kind === 'page');
   const trail = dedupeRuns(pages.map((p) => (p.kind === 'page' ? p.label || pageLabel(p.path) : '')));
   const who = s.who.name ?? s.who.org ?? null;
   const device = (s.who.device ?? '').split(' · ').reverse().join(', ');
-  const meta = [who ? null : 'Unknown network', s.who.place, device, s.source.label, s.engaged != null ? `${secs(s.engaged)} engaged` : null, s.who.returning ? 'returning' : null].filter(Boolean).join(', ');
+  const meta = [who ? null : 'Unknown network', s.who.place, device, sourceLabel(s.source.label, codes), s.engaged != null ? `${secs(s.engaged)} engaged` : null, s.who.returning ? 'returning' : null].filter(Boolean).join(', ');
   return (
     <li className="py-3">
       <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open} className="grid w-full grid-cols-[minmax(0,1fr)_auto] gap-x-4 text-left">
@@ -256,9 +257,9 @@ function StoryRow({ s, open: initial }: { s: Story; open: boolean }) {
         <ol className="mt-3 ml-1 flex flex-col gap-1 border-l border-rule pl-4 text-sm">
           {s.steps.map((x, i) => (
             <li key={i} className="grid grid-cols-[4.5rem_minmax(0,1fr)_auto] gap-3">
-              <span className="num text-xs leading-5 text-faint">{new Date(x.ts).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}</span>
+              <span className="num text-xs leading-5 text-faint">{clock(x.ts)}</span>
               <span className={cx('min-w-0 break-words', x.kind === 'event' && 'text-muted', x.kind === 'event' && x.conversion && 'font-medium text-accent-2')}>
-                {x.kind === 'page' ? x.label || x.path : `${x.label}${x.detail ? `: ${x.detail}` : ''}`}
+                {x.kind === 'page' ? x.label || x.path : cleanLabel(`${x.label}${x.detail ? `: ${x.detail}` : ''}`)}
               </span>
               <span className="num text-xs leading-5 text-muted">{x.kind === 'page' ? `${secs(x.seconds)}${x.scroll != null ? `, ${x.scroll}%` : ''}` : ''}</span>
             </li>
