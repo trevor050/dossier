@@ -3,7 +3,7 @@ import { useMemo, useState } from 'react';
 import { ArmSnapshot } from './Outreach';
 import { Button, CopyButton, Empty, ErrorNote, LinkButton, ListSkeleton, Menu, Segmented, cx } from '../components/ui';
 import { useTasks } from '../lib/data';
-import { TZ, ago, day, dayTime, until } from '../lib/format';
+import { TZ, tomorrow, ago, day, dayTime, until } from '../lib/format';
 import { isHidden, setTask, useLocal, type TaskState } from '../lib/local';
 import { ACT_NOW, KIND_LABEL, TEAM, type Task } from '../lib/model';
 import { patchQuery, useRoute } from '../lib/route';
@@ -255,7 +255,7 @@ export function TaskRow({ task: t, rank, state, me }: { task: Task; rank: number
                 </Button>
               }
               items={[
-                { label: 'Snooze until tomorrow', onSelect: () => finish({ state: 'snoozed', until: Date.now() + 20 * 3600_000 }) },
+                { label: 'Snooze until tomorrow', onSelect: () => finish({ state: 'snoozed', until: tomorrow() }) },
                 { label: 'Not relevant', onSelect: () => finish({ state: 'dismissed' }) },
                 ...(t.crm ? [{ label: 'Open in Attio', onSelect: () => window.open(t.crm!, '_blank', 'noopener') }] : []),
                 ...t.links.map((l) => ({ label: l.label, onSelect: () => (location.hash = l.href.slice(1)) })),

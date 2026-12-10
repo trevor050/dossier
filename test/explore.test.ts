@@ -167,7 +167,7 @@ describe('decision-first views', () => {
     expect(k12.steps.find((s) => s.kind === 'event' && s.label === 'Clicked')).toMatchObject({ detail: 'See packages' });
     const town = r.stories.find((s) => s.sid === 'story-town-1')!;
     expect(town.who.returning).toBe(false);
-    expect(town.source.label).toBe('Email: fall');
+    expect(town.source.label).toBe('Email link (unknown code fall)');
     expect(town.steps.filter((s) => s.kind === 'event').map((s) => s.kind === 'event' && [s.label, s.detail, s.conversion])).toEqual([
       ['Form start', 'Contact', false],
       ['Contact forms sent', 'Topic: Security review', true],

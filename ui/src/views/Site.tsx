@@ -2,7 +2,7 @@ import { ChevronRight } from 'lucide-react';
 import { useMemo, useState, type ReactNode } from 'react';
 import { DailyBars } from '../components/DailyBars';
 import { Empty, ErrorNote, ListSkeleton, Segmented, Skeleton, cx } from '../components/ui';
-import { useAllVisits, useAttention, useDeploys, useOverview, usePageDetail, useQuality, type DeploysRaw } from '../lib/api';
+import { fixtureMode, useCompare, useSiteReport, useDeploys, useOverview, usePageDetail, useQuality, type DeploysRaw } from '../lib/api';
 import { TZ, ago, cleanLabel, clock, day, dayTime, int, pageLabel, plural, secs, sourceLabel } from '../lib/format';
 import { patchQuery, useRoute } from '../lib/route';
 import { useLinkCodes } from '../lib/data';
@@ -15,12 +15,9 @@ import {
   compareAround,
   keyLabel,
   pageKey,
-  pageStats,
   pagesFromFiles,
   paths,
-  problems,
   verdict,
-  viewsOf,
   type Deploy,
   type Outcome,
   type PageStat,
@@ -52,13 +49,12 @@ type Lens = 'all' | 'target';
 
 function useSiteData(range: Range, lens: Lens) {
   const seg = lens === 'target' ? 'target' : undefined;
-  const visits = useAllVisits(range, seg);
-  const attention = useAttention(range, seg);
-  const stories = useMemo(() => visits.data?.stories ?? [], [visits.data]);
-  const views = useMemo(() => viewsOf(stories), [stories]);
-  const stats = useMemo(() => pageStats(views), [views]);
-  const strips = useMemo(() => new Map((attention.data?.strips ?? []).map((s) => [pageKey(s.path), s])), [attention.data]);
-  return { visits, stories, views, stats, strips, seg };
+  const visits = useSiteReport(range, seg);
+  const stories = visits.data?.stories ?? [];
+  const stats = visits.data?.pages ?? [];
+  const strips = useMemo(() => new Map((visits.data?.strips ?? []).map((s) => [pageKey(s.path), s])), [visits.data]);
+  return { visits, stories, views: {length:stats.reduce((n,p)=>n+p.views,0)}, stats, strips, seg };
+
 }
 
 export function Site({ section }: { section: string | undefined }) {
@@ -129,7 +125,7 @@ export function Site({ section }: { section: string | undefined }) {
       ) : sec === 'page' ? (
         <PageView data={data} range={range} pageKeyParam={route.query.get('p') ?? '/'} keep={keep} />
       ) : sec === 'paths' ? (
-        <Paths stories={data.stories} />
+        <Paths data={data} />
       ) : sec === 'changes' ? (
         <Changes data={data} range={range} />
       ) : sec === 'problems' ? (
@@ -190,7 +186,7 @@ function Pages({ data, keep }: { data: Data; keep: (x?: Record<string, string>) 
   const key = KEY_PAGES.map((k) => byKey.get(k.key) ?? emptyStat(k.key)).filter(Boolean);
   const others = data.stats.filter((s) => !KEY_PAGES.some((k) => k.key === s.key) && s.views >= 3).sort((a, b) => b.views - a.views);
   const visits = data.visits.data!.total;
-  const top = problems(data.stats, null).slice(0, 3);
+  const top = (data.visits.data?.problems ?? []).slice(0,3);
   if (visits === 0) return <Empty title="No visits in this range.">Try a longer range{keep().includes('lens') ? ' or Everyone' : ''}.</Empty>;
   return (
     <div className="max-w-[980px]">
@@ -269,7 +265,7 @@ function ScoreRow({ p, strip, href }: { p: PageStat; strip: Strip | undefined; h
         </span>
         <span className="col-span-2 min-w-0 md:col-span-1 md:row-start-1 md:col-start-2">
           {p.views >= MIN_VIEWS ? <OutcomeBar p={p} className="mt-1.5" /> : p.views > 0 ? <OutcomePips p={p} /> : <span className="mt-1 block h-2.5 rounded-[3px] bg-paper-2" />}
-          <span className="mt-2 block text-sm text-ink-2">{p.views ? verdict(p, strip) : 'No views in this range.'}</span>
+          <span className="mt-2 block text-sm text-ink-2">{p.views ? (p.verdict ?? verdict(p, strip)) : 'No views in this range.'}</span>
         </span>
         <span className="num col-start-2 row-start-1 text-right text-sm whitespace-nowrap text-muted md:col-start-3">{p.medianSeconds != null && p.views >= MIN_VIEWS ? `${secs(p.medianSeconds)} median` : ''}</span>
       </a>
@@ -283,11 +279,13 @@ function PageView({ data, range, pageKeyParam, keep }: { data: Data; range: Rang
   const p = data.stats.find((s) => s.key === pageKeyParam) ?? emptyStat(pageKeyParam);
   const strip = data.strips.get(pageKeyParam) ?? null;
   const mainPath = pageKeyParam.endsWith('/*') ? (p.paths[0]?.[0] ?? null) : pageKeyParam;
-  const detail = usePageDetail(mainPath, range, data.seg);
+  const detail = usePageDetail(mainPath, range, data.seg, fixtureMode !== 'off');
+  const details = fixtureMode === 'off' ? p : detail.data;
   const deploys = useDeploys();
   const touched = useMemo(() => buildDeploys(deploys.data).filter((d) => d.pages.includes(pageKeyParam) || d.pages.includes('site-wide')), [deploys.data, pageKeyParam]);
   const recent = touched[0];
-  const cmp = recent ? compareAround(data.views, Date.parse(recent.at), 30, [pageKeyParam])[0] : null;
+  const compared = useCompare(recent?.at,30,data.seg,pageKeyParam);
+  const cmp = compared.data?.comparisons[0] ?? null;
   const pageStories = data.stories.filter((s) => s.steps.some((x) => x.kind === 'page' && pageKey(x.path) === pageKeyParam));
 
   return (
@@ -296,7 +294,7 @@ function PageView({ data, range, pageKeyParam, keep }: { data: Data; range: Rang
         Pages
       </a>
       <h1 className="mt-1 text-xl font-semibold tracking-[-0.02em]">{p.label}</h1>
-      <p className="mt-1 max-w-[70ch] text-md text-ink-2">{p.views ? verdict(p, strip) : 'No views in this range.'}</p>
+      <p className="mt-1 max-w-[70ch] text-md text-ink-2">{p.views ? (p.verdict ?? verdict(p, strip)) : 'No views in this range.'}</p>
 
       <div className="mt-6 grid gap-x-12 gap-y-10 lg:grid-cols-[minmax(0,1fr)_320px]">
         <div className="min-w-0">
@@ -351,9 +349,9 @@ function PageView({ data, range, pageKeyParam, keep }: { data: Data; range: Rang
               </dd>
             </dl>
           </div>
-          <CountList title="Came from" rows={(detail.data?.from ?? []).slice(0, 6).map((r) => [prettyFrom(r.key), r.visits])} loading={detail.isPending && !!mainPath} />
+          <CountList title="Came from" rows={(details?.from ?? []).slice(0, 6).map((r) => [prettyFrom(r.key), r.visits])} loading={fixtureMode !== 'off' && detail.isPending && !!mainPath} />
           <CountList title="Went next" rows={p.next.slice(0, 6)} empty="Nobody went on from here." />
-          <CountList title="Clicked" rows={(detail.data?.clicks ?? []).slice(0, 6).map((c) => [cleanLabel(c.label).slice(0, 48), c.visits])} loading={detail.isPending && !!mainPath} empty="No clicks recorded." unit="visits" />
+          <CountList title="Clicked" rows={(details?.clicks ?? []).slice(0, 6).map((c) => [cleanLabel(c.label).slice(0, 48), c.visits])} loading={fixtureMode !== 'off' && detail.isPending && !!mainPath} empty="No clicks recorded." unit="visits" />
           {p.paths.length > 1 && <CountList title="Pages in this group" rows={p.paths.slice(0, 8).map(([k, n]) => [pageLabel(k), n])} unit="views" />}
         </aside>
       </div>
@@ -445,8 +443,9 @@ const prettySection = (s: string) => {
 
 // ---- Paths -------------------------------------------------------------------------------
 
-function Paths({ stories }: { stories: Story[] }) {
-  const p = useMemo(() => paths(stories), [stories]);
+function Paths({ data }: { data:Data }) {
+  const stories=data.stories;
+  const p = data.visits.data?.paths ?? paths([]);
   return (
     <div className="grid max-w-[1100px] gap-x-12 gap-y-10 lg:grid-cols-2">
       <h1 className="sr-only">Paths</h1>
@@ -514,6 +513,7 @@ function PathList({ title, total, rows, noun, accent, stories }: { title: string
 
 export function buildDeploys(raw: DeploysRaw | undefined): Deploy[] {
   if (!raw) return [];
+  if (!raw.commits) return raw.deploys;
   const commits = [...raw.commits].sort((a, b) => a.at.localeCompare(b.at));
   const out: Deploy[] = [];
   const firstExact = raw.deploys.length ? Math.min(...raw.deploys.map((d) => Date.parse(d.at))) : Infinity;
@@ -555,8 +555,10 @@ function Changes({ data, range }: { data: Data; range: Range }) {
   const shared = !!sel?.pages.includes('site-wide');
   const primaryKeys = named.length ? named : shared ? ['/'] : [];
   const otherKeys = shared ? KEY_PAGES.map((k) => k.key).filter((k) => !primaryKeys.includes(k)) : [];
-  const cmp = sel ? compareAround(data.views, Date.parse(sel.at), days, primaryKeys) : [];
-  const others = sel ? compareAround(data.views, Date.parse(sel.at), days, otherKeys) : [];
+  const compared = useCompare(sel?.at,days,data.seg);
+  const comparisons=compared.data?.comparisons ?? (fixtureMode==='off'?[]:compareAround([],sel?Date.parse(sel.at):0,days,[...primaryKeys,...otherKeys]));
+  const cmp=comparisons.filter((c)=>primaryKeys.includes(c.key));
+  const others=comparisons.filter((c)=>otherKeys.includes(c.key));
   const markers = list.map((d) => ({ key: localDay(d.at), label: `Change: ${d.title}`, selected: d.sha === sel?.sha }));
   const trend = overview.data ? trimLeading(overview.data.trend, list.length ? localDay(list[list.length - 1]!.at) : null) : [];
   const anyVisits = trend.some((d) => d.visits > 0);
@@ -695,7 +697,7 @@ const localDay = (iso: string) => new Date(iso).toLocaleDateString('en-CA', { ti
 
 function Problems({ data, range, keep }: { data: Data; range: Range; keep: (x?: Record<string, string>) => string }) {
   const q = useQuality(range, data.seg);
-  const list = useMemo(() => problems(data.stats, q.data ?? null), [data.stats, q.data]);
+  const list = data.visits.data?.problems ?? [];
   const vitals = q.data?.vitals ?? [];
   const loads = Math.max(0, ...vitals.map((v) => v.samples));
   const strips = data.strips.size;

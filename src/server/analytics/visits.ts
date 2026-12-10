@@ -1,3 +1,4 @@
+import { resolveCodes } from '../dashboard/source.js';
 import type { Goal } from '../config.js';
 import type { Db } from '../db.js';
 import type { Dwell } from '../../protocol.js';
@@ -59,6 +60,8 @@ export type Visit = {
   clicks: Click[];
   name: string | null;
   linkLabel: string | null;
+  linkId?: string | null;
+  linkCode?: string | null;
   who: WhoSegment;
   how: HowSegment;
   /** The visitor (or, for cookieless visits, a named organization's network) was seen on an earlier day. */
@@ -213,7 +216,7 @@ export async function loadVisits(db: Db, q: VisitQuery): Promise<{ visits: Visit
 
   const { rows: sessions } = await db.query<Record<string, unknown>>(
     `SELECT s.sid, s.vid, s.started_at, s.updated_at, s.page, s.referrer, s.device, s.geo, s.ipinfo, s.net_org, s.net_asn,
-            s.host, COALESCE(s.is_bot, false) AS is_bot, s.staff, l.label AS link_label,
+            s.host, s.link_id, s.ref_tag, COALESCE(s.is_bot, false) AS is_bot, s.staff, l.label AS link_label,
             CASE WHEN v.cookieless THEN v.label ELSE COALESCE(v.label, v.display_name) END AS name
        FROM sessions s
        LEFT JOIN links l ON l.id = s.link_id
@@ -350,8 +353,16 @@ export async function loadVisits(db: Db, q: VisitQuery): Promise<{ visits: Visit
   // Some detail rows were left out: say so (counts and conversions above stay exact).
   if (detailTotal > kept) truncated = true;
 
+  const codes = sessions.map((s) => {
+    const raw = typeof s.page === 'string' ? s.page : '';
+    try {
+      const u = new URL(raw, 'https://site.invalid');
+      return String(s.link_id ?? s.ref_tag ?? u.searchParams.get('utm_campaign') ?? '');
+    } catch { return String(s.link_id ?? s.ref_tag ?? ''); }
+  });
+  const resolved = await resolveCodes(db,q.siteId,codes.filter(Boolean));
   const visits: Visit[] = [];
-  for (const s of sessions) {
+  for (const [sessionIndex, s] of sessions.entries()) {
     const sid = String(s.sid);
     const start = ms(s.started_at);
     const device = (s.device ?? {}) as Record<string, unknown>;
@@ -454,7 +465,9 @@ export async function loadVisits(db: Db, q: VisitQuery): Promise<{ visits: Visit
       events: visitEvents,
       clicks,
       name: str(s.name),
-      linkLabel: str(s.link_label),
+      linkLabel: str(s.link_label) ?? resolved.get(codes[sessionIndex]!.toLowerCase())?.label ?? null,
+      linkId: resolved.get(codes[sessionIndex]!.toLowerCase())?.id ?? str(s.link_id),
+      linkCode: codes[sessionIndex] || null,
       who: whoSegment(str(s.net_org) ?? str(ipinfo.org)),
       how: 'direct',
       returning: false,

@@ -47,6 +47,7 @@ function App() {
     return <Setup title="Admin token is too short" detail="DOSSIER_ADMIN_TOKEN must be at least 16 characters. Generate one with: openssl rand -base64 24" />;
   }
   if (!status.authed) return <Login onDone={check} />;
+  if (new URLSearchParams(location.search).get('ui') === 'next') { location.reload(); return null; }
   if (!status.db_configured) {
     return <Setup title="No database configured" detail="Set DATABASE_URL to a Postgres connection string, run `npx dossier migrate`, and redeploy." />;
   }

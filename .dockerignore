@@ -8,3 +8,7 @@ docs/screenshots
 src/generated
 dashboard/world.gen.ts
 *.log
+
+ui/node_modules
+ui/dist
+ui/.env*
