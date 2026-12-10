@@ -2,7 +2,7 @@ import { ChevronRight } from 'lucide-react';
 import { useMemo, useState, type ReactNode } from 'react';
 import { DailyBars } from '../components/DailyBars';
 import { Empty, ErrorNote, ListSkeleton, Segmented, Skeleton, cx } from '../components/ui';
-import { fixtureMode, useCompare, useSiteReport, useDeploys, useOverview, usePageDetail, useQuality, type DeploysRaw } from '../lib/api';
+import { fixtureMode, useCompare, useSiteReport, useDeploys, useOverview, usePageDetail, type DeploysRaw } from '../lib/api';
 import { TZ, ago, cleanLabel, clock, day, dayTime, int, pageLabel, plural, secs, sourceLabel } from '../lib/format';
 import { patchQuery, useRoute } from '../lib/route';
 import { useLinkCodes } from '../lib/data';
@@ -129,7 +129,7 @@ export function Site({ section }: { section: string | undefined }) {
       ) : sec === 'changes' ? (
         <Changes data={data} range={range} />
       ) : sec === 'problems' ? (
-        <Problems data={data} range={range} keep={keep} />
+        <Problems data={data} keep={keep} />
       ) : (
         <Visits stories={data.stories} />
       )}
@@ -695,8 +695,8 @@ const localDay = (iso: string) => new Date(iso).toLocaleDateString('en-CA', { ti
 
 // ---- Problems ----------------------------------------------------------------------------
 
-function Problems({ data, range, keep }: { data: Data; range: Range; keep: (x?: Record<string, string>) => string }) {
-  const q = useQuality(range, data.seg);
+function Problems({ data, keep }: { data: Data; keep: (x?: Record<string, string>) => string }) {
+  const q = {data:data.visits.data?.quality,isPending:data.visits.isPending,error:data.visits.error,refetch:data.visits.refetch};
   const list = data.visits.data?.problems ?? [];
   const vitals = q.data?.vitals ?? [];
   const loads = Math.max(0, ...vitals.map((v) => v.samples));

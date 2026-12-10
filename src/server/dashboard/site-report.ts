@@ -1,7 +1,7 @@
 import type { Db } from '../db.js';
 import { story } from '../analytics/explore.js';
 import { firstSessionAt, CONTACT_CONVERSIONS } from '../analytics/visits.js';
-import { loadSegment, quality, sectionData, type ReportOpts } from '../analytics/report.js';
+import { loadSegment, sectionData, vitalSamples, vitalSummary, vitalsByPage, errors, notFound, type ReportOpts } from '../analytics/report.js';
 import { labeler } from '../analytics/segments.js';
 import { resolveWindow, validTimezone } from '../analytics/range.js';
 import { compareAround, pageStats, paths, problems, verdict, viewsOf, type View } from './site.js';
@@ -20,7 +20,9 @@ async function load(db: Db, o: ReportOpts, from: Date, to: Date) {
 
 async function buildSite(db: Db, o: ReportOpts) {
   const w = resolveWindow(o.range, o.site.settings.timezone, o.now ?? new Date(), await firstSessionAt(db, o.siteId));
-  const [data, q] = await Promise.all([load(db, o, w.from, w.to), quality(db, o)]);
+  const data = await load(db, o, w.from, w.to);
+  const samples=vitalSamples(data.visits);
+  const q={vitals:vitalSummary(samples),vitals_by_page:vitalsByPage(samples),errors:errors(data.visits),not_found:notFound(data.visits)};
   const views = viewsOf(data.stories);
   const pages = pageStats(views);
   const rawPaths = [...new Set(data.visits.flatMap((v) => v.views.map((p) => p.path)))];
@@ -64,7 +66,7 @@ async function buildSite(db: Db, o: ReportOpts) {
   }).sort((a,b) => b.affected-a.affected);
   return {
     generated: w.to.toISOString(), timezone: w.tz, window: { from: w.from.toISOString(), to: w.to.toISOString() },
-    total: data.stories.length, truncated: data.truncated || q.window.truncated,
+    total: data.stories.length, truncated: data.truncated,
     pages: scorecards, strips, paths: paths(data.stories), problems: affected,
     // Visits are bounded by loadVisits' session/detail caps and included once for expandable rows.
     stories: data.stories, quality: q,

@@ -87,6 +87,10 @@ for (const engine of ['PGlite',...(process.env.DOSSIER_TEST_PG?['Postgres']:[])]
     expect(data.pages.map(({verdict,strip,from,clicks,...p})=>p)).toEqual(pageStats(viewsOf(legacy.stories)));
     expect(data.pages.find((p)=>p.key==='/')?.outcomes).toEqual({quick:1,read:0,onward:0,converted:1,untimed:0});
     expect(data.strips[0]?.sections).toHaveLength(1);
+    const q=await quality(db,opts);
+    expect(data.quality.vitals).toEqual(q.vitals);
+    expect(data.quality.errors).toEqual(q.errors);
+    expect(data.quality.not_found).toEqual(q.not_found);
     expect(JSON.stringify(data)).not.toContain('private-other');
     expect((await siteReport(db,{...opts,segment:'target'})).total).toBe(0);
   });

@@ -296,7 +296,7 @@ function forms(visits: Visit[]) {
   };
 }
 
-function errors(visits: Visit[]) {
+export function errors(visits: Visit[]) {
   const acc = new Map<string, { message: string; source: string; count: number; sids: Set<string>; pages: Map<string, number>; last: number }>();
   for (const v of visits) {
     for (const e of v.events) {
@@ -328,7 +328,7 @@ function errors(visits: Visit[]) {
     .slice(0, LIMIT);
 }
 
-function notFound(visits: Visit[]) {
+export function notFound(visits: Visit[]) {
   const acc = new Map<string, { path: string; from: string; internal: boolean; hits: number; sids: Set<string>; last: number }>();
   for (const v of visits) {
     for (const e of v.events) {
