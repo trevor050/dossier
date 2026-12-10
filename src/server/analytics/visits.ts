@@ -76,6 +76,10 @@ export type Visit = {
   linkTagged?: boolean;
   who: WhoSegment;
   how: HowSegment;
+  /** The outreach model credits this visit to a prospect we are working (see analytics/prospects.ts); set by loadSegment. */
+  prospect?: { pid: string; label: string } | null;
+  /** `linkLabel` came from the site's `labels` source:<code> (a source such as an email signature), not a link or send. */
+  sourceLabelled?: boolean;
   /** The visitor (or, for cookieless visits, a named organization's network) was seen on an earlier day. */
   returning: boolean;
   /** Pointer or key interactions reported by the tracker, plus clicks and form events. */
@@ -720,6 +724,7 @@ export async function loadVisits(db: Db, q: VisitQuery): Promise<{ visits: Visit
       clicks,
       name: str(s.name),
       linkLabel: str(s.link_label) ?? resolved.get(codes[sessionIndex]!.toLowerCase())?.label ?? (codes[sessionIndex] ? q.sourceLabels?.[codes[sessionIndex]!.toLowerCase()] : undefined) ?? null,
+      sourceLabelled: !str(s.link_label) && !resolved.get(codes[sessionIndex]!.toLowerCase())?.label && !!codes[sessionIndex] && !!q.sourceLabels?.[codes[sessionIndex]!.toLowerCase()],
       linkId: resolved.get(codes[sessionIndex]!.toLowerCase())?.id ?? str(s.link_id),
       linkCode: codes[sessionIndex] || null,
       linkTagged: !!s.link_id || !!s.ref_tag,

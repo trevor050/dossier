@@ -160,12 +160,7 @@ export function Site({ section }: { section: string | undefined }) {
 }
 
 function TargetNote({ n }: { n: number }) {
-  if (n > 0) return <p className="mb-5 text-sm text-muted">Showing {plural(n, 'visit')} from target organizations (schools, towns, government).</p>;
-  return (
-    <p className="mb-5 max-w-[70ch] text-sm text-warn">
-      No visits matched a target organization in this range. Most visitor networks have no organization name yet, so this lens finds almost nothing until network names resolve.
-    </p>
-  );
+  return n > 0 ? null : <p className="mb-5 text-sm text-muted">No target buyers in this range.</p>;
 }
 
 type Data = ReturnType<typeof useSiteData>;
