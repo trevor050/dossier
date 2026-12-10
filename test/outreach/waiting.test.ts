@@ -130,3 +130,22 @@ for(const engine of ['PGlite',...(process.env.DOSSIER_TEST_PG?['Postgres']:[])])
   expect(updated.settings).toMatchObject({attio_next_step_attribute:'follow_up',attio_waiting_on_attribute:'awaiting',outreach_wait_business_days:2});
  });
 });
+describe('prospect visits after the email',()=>{
+ const run=(signal:Record<string,unknown>,ref:string)=>{
+  const send={id:1,email:'adrian@district.test',org:'Morris District',name:'Adrian',campaign:'Wave 1',manifest:'attio:test',arm:'SNIPER',sent_at:'2026-12-09T12:45:00Z',stage:'Sent',replied:false,door1:false,door2:false,call_booked:false} as any;
+  const sig={send_id:1,visits:1,engaged_seconds:5,pages:['/'],last_visit:'2026-12-10T19:57:00Z',lead_score:10,match_confidence:0.7,...signal} as any;
+  return deriveTasks({graph:buildGraph([send],[sig],[]),sends:[send],signals:[sig],prospects:[],inbox:[],campaigns:null,content:null,overview:null,quality:null,siteHosts:[],timezone:'America/New_York',ref:Date.parse(ref)} as TaskInput).tasks.find(t=>t.kind==='came_back');
+ };
+ it('puts an engaged visit in Act now for about three days, even on a 70% town match',()=>{
+  const engaged={engaged_seconds:121,pages:['/about','/about','/procurement']};
+  expect(run(engaged,'2026-12-10T20:30:00Z')!.value).toBeGreaterThanOrEqual(ACT_NOW);
+  expect(run(engaged,'2026-12-12T20:30:00Z')!.value).toBeGreaterThanOrEqual(ACT_NOW);
+  expect(run(engaged,'2026-12-15T20:30:00Z')!.value).toBeLessThan(ACT_NOW);
+ });
+ it('keeps a quick single-page bounce as an observation',()=>{
+  expect(run({},'2026-12-10T20:30:00Z')!.value).toBeLessThan(ACT_NOW);
+ });
+ it('ranks waiting on the prospect below a fresh engaged visit',()=>{
+  expect(tasks('Prospect','2026-12-07T16:00:00Z')()[0]!.value).toBeLessThan(run({engaged_seconds:121,pages:['/procurement']},'2026-12-10T20:30:00Z')!.value);
+ });
+});
