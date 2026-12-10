@@ -5,6 +5,7 @@ import { Shell } from './components/Shell';
 import { useTasks } from './lib/data';
 import { isHidden, useLocal } from './lib/local';
 import { useRoute } from './lib/route';
+import { fixtureMode, loadAccessIdentity } from './lib/api';
 import { ACT_NOW } from './lib/model';
 import { Entity } from './views/Entity';
 import { Site } from './views/Site';
@@ -57,6 +58,8 @@ function App() {
   }
   return <Shell counts={{ today: urgent, inbox: inboxOpen }}>{view}</Shell>;
 }
+
+if (fixtureMode === 'off') loadAccessIdentity();
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
