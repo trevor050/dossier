@@ -15,7 +15,7 @@ async function load(db: Db, o: ReportOpts, from: Date, to: Date) {
     host: o.host, goals: o.config.goals, ownHosts: o.site.hosts, tz: validTimezone(o.site.settings.timezone), clicks: true,
     eventTypes: [...EVENTS, ...o.config.goals.map((g) => g.name)] });
   const L = labeler(o.site.settings, new Map([...o.config.goals.map((g): [string, string] => [g.name, g.label]), ...Object.entries(CONTACT_CONVERSIONS)]));
-  return { ...loaded, L, stories: loaded.visits.map((v) => story(v, L)) };
+  return { ...loaded, L, stories: loaded.visits.map((v) => story(v, L)).sort((a,b)=>b.start.localeCompare(a.start)) };
 }
 
 async function buildSite(db: Db, o: ReportOpts) {

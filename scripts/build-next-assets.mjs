@@ -5,7 +5,8 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 const root=join(dirname(fileURLToPath(import.meta.url)),'..');
 const ui=join(root,'ui');
-if (!existsSync(join(ui,'node_modules/vite'))) execFileSync('npm',['--prefix',ui,'ci','--include=dev','--ignore-scripts','--no-audit','--no-fund'],{cwd:ui,stdio:'inherit'});
+// npm pack --dry-run propagates npm_config_dry_run; dependency preparation must still install.
+if (!existsSync(join(ui,'node_modules/vite'))) execFileSync('npm',['--prefix',ui,'ci','--dry-run=false','--include=dev','--ignore-scripts','--no-audit','--no-fund'],{cwd:ui,stdio:'inherit'});
 execFileSync('npm',['--prefix',ui,'run','build'],{cwd:ui,stdio:'inherit'});
 const dist=join(ui,'dist');
 const assets={};
