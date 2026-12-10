@@ -1,4 +1,4 @@
-import { ChartNoAxesColumn, ChevronDown, Inbox, ListTodo, ScanEye, Search, Send, UserRound } from 'lucide-react';
+import { ChartNoAxesColumn, ChevronDown, Inbox, ListTodo, Moon, ScanEye, Search, Send, Sun, UserRound } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { fixtureMode, useSiteBrand } from '../lib/api';
 import { useGraph } from '../lib/data';
@@ -18,6 +18,7 @@ export function Shell({ children, counts }: { children: ReactNode; counts: Parti
   const route = useRoute();
   const local = useLocal();
   const [searching, setSearching] = useState(false);
+  const theme = useTheme();
   const brand = useSiteBrand();
   const active = route.path[0] === 'org' || route.path[0] === 'person' ? 'outreach' : (route.path[0] ?? 'today');
 
@@ -89,6 +90,15 @@ export function Shell({ children, counts }: { children: ReactNode; counts: Parti
               <span className="hidden md:inline">Find an org or person</span>
               <kbd className="ml-auto hidden rounded border border-rule bg-paper-2 px-1.5 font-sans text-[11px] leading-4 text-muted md:inline">⌘K</kbd>
             </button>
+            <button
+              type="button"
+              onClick={() => theme.set(theme.effective === 'dark' ? 'light' : 'dark')}
+              className="grid size-8 place-items-center rounded-[var(--radius-input)] text-muted transition-[background-color,color] duration-[var(--dur-micro)] hover:bg-paper-2 hover:text-ink"
+              aria-label={theme.effective === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+              title={theme.effective === 'dark' ? 'Light mode' : 'Dark mode'}
+            >
+              {theme.effective === 'dark' ? <Sun size={16} strokeWidth={1.5} aria-hidden /> : <Moon size={16} strokeWidth={1.5} aria-hidden />}
+            </button>
             <Menu
               trigger={
                 <button type="button" className="flex h-8 items-center gap-1.5 rounded-full py-0.5 pr-2 pl-0.5 text-sm text-muted transition-colors hover:bg-paper-2 hover:text-ink" aria-label={`Signed in as ${local.me}. Change`}>
@@ -101,9 +111,9 @@ export function Shell({ children, counts }: { children: ReactNode; counts: Parti
               items={[
                 ...TEAM.map((m) => ({ label: `I'm ${m}`, checked: local.me === m, onSelect: () => setMe(m) })),
                 'sep' as const,
-                { label: 'Light', onSelect: () => setTheme('light') },
-                { label: 'Dark', onSelect: () => setTheme('dark') },
-                { label: 'Match system', onSelect: () => setTheme(null) },
+                { label: 'Light', checked: theme.choice === 'light', onSelect: () => theme.set('light') },
+                { label: 'Dark', checked: theme.choice === 'dark', onSelect: () => theme.set('dark') },
+                { label: 'Match system', checked: theme.choice === null, onSelect: () => theme.set(null) },
               ]}
             />
           </div>
@@ -159,15 +169,35 @@ function UndoBar() {
 
 const initials = (name: string) => (/^[A-Z]/.test(name) && name !== 'Unassigned' ? name.slice(0, 1) : null);
 
-function setTheme(t: 'light' | 'dark' | null) {
-  if (t) document.documentElement.dataset.theme = t;
-  else delete document.documentElement.dataset.theme;
-  try {
-    if (t) localStorage.setItem('dossier.theme', t);
-    else localStorage.removeItem('dossier.theme');
-  } catch {
-    /* ignore */
-  }
+type ThemeChoice = 'light' | 'dark' | null;
+
+function readThemeChoice(): ThemeChoice {
+  const t = document.documentElement.dataset.theme;
+  return t === 'light' || t === 'dark' ? t : null;
+}
+
+/** The chosen theme (null = match system) and the one actually showing, kept in sync with the OS setting. */
+function useTheme() {
+  const [choice, setChoice] = useState<ThemeChoice>(readThemeChoice);
+  const [systemDark, setSystemDark] = useState(() => window.matchMedia('(prefers-color-scheme: dark)').matches);
+  useEffect(() => {
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const onChange = (e: MediaQueryListEvent) => setSystemDark(e.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+  const set = (t: ThemeChoice) => {
+    if (t) document.documentElement.dataset.theme = t;
+    else delete document.documentElement.dataset.theme;
+    try {
+      if (t) localStorage.setItem('dossier.theme', t);
+      else localStorage.removeItem('dossier.theme');
+    } catch {
+      /* storage blocked: the choice lasts for this page only */
+    }
+    setChoice(t);
+  };
+  return { choice, effective: choice ?? (systemDark ? 'dark' : 'light'), set } as const;
 }
 
 function SearchDialog({ onClose }: { onClose: () => void }) {
