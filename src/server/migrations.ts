@@ -842,6 +842,13 @@ export const MIGRATIONS: Migration[] = [
     CREATE TRIGGER dossier_network_types_version AFTER INSERT OR UPDATE OR DELETE OR TRUNCATE ON network_types FOR EACH STATEMENT EXECUTE FUNCTION dossier_touch_global_data();
   `},
 
+  // Last good payload per network feed: a failed or truncated download keeps using it.
+  {id:18,name:'network-sources-last-good',sql:`
+    ALTER TABLE network_sources ADD COLUMN IF NOT EXISTS data JSONB;
+    ALTER TABLE network_sources ADD COLUMN IF NOT EXISTS good_rows INTEGER;
+    ALTER TABLE network_sources ADD COLUMN IF NOT EXISTS good_at TIMESTAMPTZ;
+  `},
+
 ];
 
 export const LATEST_MIGRATION = MIGRATIONS[MIGRATIONS.length - 1]!.id;

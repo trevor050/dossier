@@ -141,7 +141,7 @@ export const SPEC_DEFAULTS: Omit<RuleSpec, 'triggers' | 'actions'> = {
 
 export const RULE_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 export const ENV_NAME_RE = /^DOSSIER_ALERT_[A-Z0-9_]{1,60}$/;
-const TIERS: readonly Tier[] = ['bot', 'automated', 'datacenter', 'email-scanner', 'tz-mismatch', 'foreign', 'no-signal', 'bounced', 'light', 'engaged', 'converted'];
+const TIERS: readonly Tier[] = ['bot', 'automated', 'datacenter', 'email-scanner', 'foreign', 'no-signal', 'bounced', 'light', 'engaged', 'converted'];
 const SEGMENTS: readonly WhoSegment[] = ['k12', 'gov', 'higher-ed', 'business', 'isp', 'mobile', 'hosting', 'unknown'];
 const PAGE_RE = /^\/[^\s,]{0,199}$/;
 

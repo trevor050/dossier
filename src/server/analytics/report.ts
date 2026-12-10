@@ -8,11 +8,12 @@ import { countBy, groupBy, median, quantile, rating, ratio, VITAL_NAMES, VITALS,
 import { CONTACT_CONVERSIONS, qualityPopulation, firstSessionAt, HUMAN_TIERS, loadVisits, trackingSince, unattachedGoals, type Visit, type VisitQuery } from './visits.js';
 
 export const homeCountries = (site: Site) => (site.settings.home_countries ? site.settings.home_countries.split(',') : []);
+export const networkAllow = (site: Site) => (site.settings.network_allow ? site.settings.network_allow.split(',').map(Number) : []);
 import { segmentCatalog, targetSegments, WHO_LABELS, whoSegment } from './segments.js';
 
 /** Load visits and keep the selected segment only. */
 export async function loadSegment(db: Db, o: Pick<ReportOpts, 'segment' | 'site' | 'quality'>, q: VisitQuery) {
-  const loaded = await loadVisits(db, { homeCountries: homeCountries(o.site), ...q });
+  const loaded = await loadVisits(db, { homeCountries: homeCountries(o.site), networkAllow: networkAllow(o.site), ...q });
   const res={...loaded,visits:filterQuality(loaded.visits,o.quality,q.includeBots)};
   if (!o.segment) return res;
   const seg = segmentCatalog(targetSegments(o.site.settings)).find((s) => s.key === o.segment);

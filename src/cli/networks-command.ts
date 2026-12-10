@@ -11,7 +11,7 @@ refresh   Download the public hosting/VPN lists and replace the network_types ta
           With --asn-data (or DOSSIER_ASN_DATA), the clouds' published IP ranges are mapped to ASNs
           with that local ASN table (build it with: dossier enrich build-asn --out <path>).
 status    Rows per kind and the last result of every source.
-sources   Every source with its URL and license.`;
+sources   Every source with its URL and license (notices: docs/network-sources.md).`;
 
 export async function networksCommand(args: string[]): Promise<void> {
   const sub = args[0];
@@ -47,9 +47,9 @@ export async function networksCommand(args: string[]): Promise<void> {
     const started = Date.now();
     console.log(`[dossier-networks] refreshing${asnData ? ' (with published ranges)' : ''}`);
     const result = await refreshNetworks(db, { asnData, log: (m) => console.log(m) });
-    console.log(`[dossier-networks] ${result.rows} networks ${JSON.stringify(result.byKind)}, ${result.vetoed} vetoed (education/government/residential), ${Date.now() - started} ms`);
+    console.log(`[dossier-networks] ${result.rows} networks ${JSON.stringify(result.byKind)}, ${result.vetoed} vetoed (X4BNet residential exclusions), ${Date.now() - started} ms`);
     const failed = result.sources.filter((s) => !s.ok);
-    if (failed.length) console.warn(`[dossier-networks] failed sources: ${failed.map((s) => `${s.id} (${s.error})`).join(', ')}`);
+    if (failed.length) console.warn(`[dossier-networks] failed sources: ${failed.map((s) => `${s.id} (${s.error}; ${s.usedLastGood ? 'kept last good' : 'no last good copy'})`).join(', ')}`);
   } finally {
     await db.close();
   }

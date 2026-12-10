@@ -6,7 +6,7 @@ import { sessionScope } from '../scope.js';
 import { attribute, landingParams, normPath, ownHostMatcher, stripHost, type Attribution } from './channel.js';
 import { dayKey, dayStart } from './range.js';
 import { howSegment, whoSegment, type HowSegment, type WhoSegment } from './segments.js';
-import { CURATED, HUMAN_ELIGIBLE_KINDS, loadNetworkTypes, type NetworkKind, type NetworkType } from '../networks.js';
+import { CURATED, HUMAN_ELIGIBLE_KINDS, isCloudProvider, loadNetworkTypes, type NetworkKind, type NetworkType } from '../networks.js';
 
 /**
  * Visit facts
@@ -34,6 +34,9 @@ export type PageView = {
 /** `view` is the index of the page view the event happened on. */
 export type VisitEvent = { ts: number; type: string; page: string; view: number; data: Record<string, unknown> | null; server: boolean };
 
+/** `confirmed`: reported by the server (a contact form the server accepted), not by the browser. */
+export type Conversion = { ts: number; page: string; confirmed?: boolean };
+
 export type Click = { ts: number; page: string; label: string; target: string; type: 'phone' | 'email' | 'outbound' | 'link' | 'button' };
 
 export type Visit = {
@@ -56,7 +59,7 @@ export type Visit = {
   /** Engaged seconds over the whole visit; null when no page load reported timing. */
   engaged: number | null;
   /** Conversion type -> first time and page. Types: goal names, `tel`, `mailto`. */
-  conversions: Map<string, { ts: number; page: string }>;
+  conversions: Map<string, Conversion>;
   events: VisitEvent[];
   clicks: Click[];
   name: string | null;
@@ -73,6 +76,8 @@ export type Visit = {
   interactions: number;
   /** Network kind for the visit's ASN (network_types, else the curated seed), or null when unknown. */
   network: Pick<NetworkType, 'kind' | 'sources'> | null;
+  /** How the network counts for the quality tiers (computed once, with the org-name segment before it is overridden). */
+  netVerdict?: NetVerdict | null;
   signals: VisitSignals;
   tier: Tier;
   /** Why the visit got its tier, in words. */
@@ -90,32 +95,41 @@ export type VisitSignals = {
   touch: boolean | null;
   /** Real (trusted) pointer, key, touch and wheel events counted by the tracker (null when not reported). */
   inputs: number | null;
-  /** Clicks and form events that do not count as a person: within 1.5 s of the page load, or with no real input before them. */
+  /**
+   * Clicks and form events that do not count as a person: a form start the form itself timed
+   * under 1.5 s after the page opened (autofocus), and, for events from trackers that report
+   * input (signal version 2), ones within 1.5 s of their page load or with no real input before them.
+   */
   implausible: number;
   /** Interaction evidence that does: plausible clicks and form events, deliberate input reported by the tracker, 3+ real input events. */
   evidence: number;
+  /** Diagnostic automation hints (device, browser, time zone, implausible input). One alone never excludes. */
+  flags: string[];
 };
 
-export const NO_SIGNALS: VisitSignals = { webdriver: false, browserTz: null, networkTz: null, touch: null, inputs: null, implausible: 0, evidence: 0 };
+export const NO_SIGNALS: VisitSignals = { webdriver: false, browserTz: null, networkTz: null, touch: null, inputs: null, implausible: 0, evidence: 0, flags: [] };
 
 /** Interaction events this close to their page load are page-load pokes (autofocus, scripted fills), not a person. */
 export const QUICK_INTERACTION_MS = 1500;
 /** Real input events needed before tracker input counts alone are human evidence. */
 export const MIN_INPUT_EVENTS = 3;
+/** Reading that escapes a (non-cloud) hosting network: scroll depth and engaged seconds. */
+export const READ_SCROLL_PCT = 25;
+export const READ_SECONDS = 10;
 
 /**
  * Quality tiers, first match wins. "Likely humans" (the default everywhere) are the last
- * four: a visit only drops out for positive evidence it is automated or empty. Every rule but
- * the first two has the same escape: real interaction evidence (`VisitSignals.evidence`).
+ * four: a visit only drops out for positive evidence it is automated or empty. Known bots and
+ * webdriver are final; a server-confirmed conversion is never excluded by anything after them.
+ * The other rules share one escape: real interaction evidence (`VisitSignals.evidence`).
  */
-export type Tier = 'bot' | 'automated' | 'datacenter' | 'email-scanner' | 'tz-mismatch' | 'foreign' | 'no-signal' | 'bounced' | 'light' | 'engaged' | 'converted';
+export type Tier = 'bot' | 'automated' | 'datacenter' | 'email-scanner' | 'foreign' | 'no-signal' | 'bounced' | 'light' | 'engaged' | 'converted';
 export const HUMAN_TIERS: ReadonlySet<Tier> = new Set(['bounced', 'light', 'engaged', 'converted']);
 export const TIER_LABELS: Record<Tier, string> = {
   bot: 'Known bot',
   automated: 'Automated browser',
   datacenter: 'Cloud or datacenter network, no real interaction',
   'email-scanner': 'Email scanner (likely)',
-  'tz-mismatch': 'Time zone mismatch, no interaction',
   foreign: 'Outside home countries, no interaction',
   'no-signal': 'No signal',
   bounced: 'Bounced in under 3 s',
@@ -125,7 +139,7 @@ export const TIER_LABELS: Record<Tier, string> = {
 };
 
 type TierFacts = Pick<Visit, 'isBot' | 'conversions' | 'who' | 'interactions' | 'geo' | 'engaged' | 'views'> &
-  Partial<Pick<Visit, 'landingRaw' | 'attribution' | 'device' | 'clicks' | 'events' | 'linkId' | 'linkTagged' | 'network' | 'signals' | 'asn' | 'start'>>;
+  Partial<Pick<Visit, 'landingRaw' | 'attribution' | 'device' | 'clicks' | 'events' | 'linkId' | 'linkTagged' | 'network' | 'netVerdict' | 'signals' | 'asn' | 'start'>>;
 
 /** Human evidence: the plausibility-checked count when the loader computed one, else the raw interaction count. */
 export const evidenceOf = (v: Pick<TierFacts, 'interactions' | 'signals'>) => (v.signals ? v.signals.evidence : v.interactions);
@@ -152,28 +166,43 @@ export function curatedNetwork(asn: number | null | undefined): Pick<NetworkType
 }
 
 /**
- * How the visit's network counts. `exclude`: a cloud, hosting or VPN network (a visit there
- * needs real interaction to count). `eligible`: a relay or gateway people browse through.
- * Null when nothing is known (the name-based `who` heuristic still applies).
+ * How the visit's network counts. `exclude` with `strict`: a big cloud (real interaction
+ * required). `exclude` without `strict`: other hosting, which may be an office or district
+ * egress (real reading also escapes). Not `exclude`: a network people browse through. Null
+ * when nothing is known.
  */
-export function networkVerdict(v: Pick<TierFacts, 'network' | 'who' | 'device'>): { exclude: boolean; label: string } | null {
+export type NetVerdict = { exclude: boolean; strict: boolean; label: string };
+
+const PUBLIC_SECTOR: ReadonlySet<WhoSegment> = new Set(['k12', 'gov', 'higher-ed']);
+
+export function networkVerdict(v: Pick<TierFacts, 'network' | 'who' | 'device' | 'asn'>, allow: ReadonlySet<number> = new Set()): NetVerdict | null {
+  if (v.asn != null && allow.has(v.asn)) return { exclude: false, strict: false, label: 'network the site lists as its own people' };
   const kind = v.network?.kind;
-  if (kind === 'relay' && v.device?.browser === 'Safari') return { exclude: false, label: 'privacy relay (iCloud Private Relay)' };
-  if (kind && HUMAN_ELIGIBLE_KINDS.has(kind) && kind !== 'relay') return { exclude: false, label: 'secure web gateway' };
-  if (kind === 'hosting') return { exclude: true, label: 'cloud or hosting network' };
-  if (kind === 'vpn' || kind === 'relay') return { exclude: true, label: 'VPN or privacy network' };
-  if (v.who === 'hosting') return { exclude: true, label: 'hosting network (by name)' };
+  if (kind === 'relay' && v.device?.browser === 'Safari') return { exclude: false, strict: false, label: 'privacy relay (iCloud Private Relay)' };
+  if (kind === 'gateway') return { exclude: false, strict: false, label: 'secure web gateway' };
+  if (kind && HUMAN_ELIGIBLE_KINDS.has(kind)) return { exclude: false, strict: false, label: 'VPN or privacy network' };
+  if (kind === 'hosting') {
+    if (isCloudProvider(v.asn, v.network?.sources)) return { exclude: true, strict: true, label: 'cloud provider network' };
+    // Community lists sometimes carry a district's or town's own egress: trust its registered name.
+    if (PUBLIC_SECTOR.has(v.who)) return { exclude: false, strict: false, label: 'school or government network (by name)' };
+    return { exclude: true, strict: false, label: 'hosting network' };
+  }
+  if (v.who === 'hosting') return { exclude: true, strict: false, label: 'hosting network (by name)' };
   return null;
 }
 
-/** A browser that claims to be a device it cannot be, or one nothing recognizes. */
+/** Scrolled at least a quarter of a page and stayed 10 s or more: a reader, even without input. */
+export const readTheSite = (v: Pick<TierFacts, 'views' | 'engaged'>) =>
+  (v.engaged ?? 0) >= READ_SECONDS && v.views.some((p) => (p.scroll ?? 0) >= READ_SCROLL_PCT);
+
+/** A browser that claims to be a device it cannot be. */
 export function deviceMismatch(v: Pick<TierFacts, 'device' | 'signals'>): string | null {
   const d = v.device;
   if (!d) return null;
   const mobileOs = d.os === 'iOS' || d.os === 'Android';
   if (mobileOs && v.signals?.touch === false) return 'phone or tablet browser without touch support';
-  if ((d.os === 'iOS' && (d.width ?? 0) > 1400) || (d.os === 'Android' && (d.width ?? 0) > 1600)) return 'phone or tablet browser with a desktop-size window';
-  if (d.os === 'Other' && d.browser === 'Other') return 'unrecognized browser and operating system';
+  // A browser that reports touch is not a desktop pretending to be a phone (Android TVs, big tablets).
+  if (v.signals?.touch !== true && ((d.os === 'iOS' && (d.width ?? 0) > 1400) || (d.os === 'Android' && (d.width ?? 0) > 1600))) return 'phone or tablet browser with a desktop-size window';
   return null;
 }
 
@@ -210,19 +239,38 @@ export function tzMismatch(v: Pick<TierFacts, 'signals' | 'start'>): string | nu
 
 const NO_INPUT = 'no click, typing or real input';
 
-export function tierOf(v: TierFacts, homeCountries: string[]): [Tier, string] {
+/**
+ * Diagnostic automation hints. Each one alone has innocent explanations (travel, an unusual
+ * browser, a tablet, an autofocused field), so a visit is only excluded when two agree.
+ */
+export function automationFlags(v: TierFacts, net: NetVerdict | null): string[] {
+  const flags: string[] = [];
+  const device = deviceMismatch(v);
+  if (device) flags.push(device);
+  if (v.device?.os === 'Other' && v.device.browser === 'Other') flags.push('unrecognized browser and operating system');
+  // Relays and gateways move the network's location away from the person.
+  if (!(net && !net.exclude)) {
+    const tz = tzMismatch(v);
+    if (tz) flags.push(tz);
+  }
+  if (evidenceOf(v) === 0 && (v.signals?.implausible ?? 0) > 0) flags.push('only input came within 1.5 s of the page load or without real input before it');
+  return flags;
+}
+
+export function tierOf(v: TierFacts, homeCountries: string[], allow?: ReadonlySet<number>): [Tier, string] {
   const human = evidenceOf(v) > 0;
   const pokes = !human && (v.signals?.implausible ?? 0) > 0 ? ' (its only input came within 1.5 s of the page load or without any real input before it)' : '';
   if (v.isBot) return ['bot', 'known bot user agent, or flagged as automated by the tracker'];
   if (v.signals?.webdriver) return ['automated', 'browser reported navigator.webdriver (driven by automation)'];
-  const net = networkVerdict(v);
-  if (net?.exclude && !human) return ['datacenter', `${net.label}; ${NO_INPUT}${pokes}`];
+  if ([...v.conversions.values()].some((c) => c.confirmed)) return ['converted', 'the server confirmed a conversion (a contact form it accepted)'];
+  const net = v.netVerdict !== undefined && !allow ? v.netVerdict : networkVerdict(v, allow);
+  if (net?.exclude && !human && (net.strict || !readTheSite(v))) {
+    return ['datacenter', `${net.label}; ${NO_INPUT}${net.strict ? '' : ' or reading'}${pokes}`];
+  }
   if (v.conversions.size) return ['converted', 'reached a goal or clicked a phone or email link'];
   if (likelyEmailScanner(v)) return ['email-scanner', 'email or tracked link; one page, 1920px Windows Chrome, 14–50s, zero scroll and no interaction or section progress beyond the first'];
-  const device = deviceMismatch(v);
-  if (device && !human) return ['automated', `${device}; ${NO_INPUT}${pokes}`];
-  const tz = net && !net.exclude ? null : tzMismatch(v);
-  if (tz && !human) return ['tz-mismatch', `${tz}; ${NO_INPUT}${pokes}`];
+  const flags = v.signals?.flags ?? automationFlags(v, net);
+  if (flags.length >= 2 && !human) return ['automated', `${flags.join(' + ')}; ${NO_INPUT}`];
   if (homeCountries.length && v.geo.country && !homeCountries.includes(v.geo.country.toUpperCase()) && !human) {
     return ['foreign', `came from ${v.geo.country}, outside the site's home countries, and never clicked or typed${pokes}`];
   }
@@ -248,6 +296,8 @@ export type VisitQuery = {
   tz?: string;
   /** ISO country codes for the "outside home countries" tier (empty = no such tier). */
   homeCountries?: string[];
+  /** ASNs the site lists as its own people's networks (`network_allow`): never excluded for their network. */
+  networkAllow?: number[];
   /** Session cap (tests); default MAX_SESSIONS. */
   maxSessions?: number;
   /** Cap on detail rows kept (tests); default MAX_KEPT_EVENTS. */
@@ -432,9 +482,11 @@ export async function loadVisits(db: Db, q: VisitQuery): Promise<{ visits: Visit
     for (const r of firsts.rows) accs.get(String(r.sid))?.firsts.set(String(r.k), r);
     // Interaction evidence for the quality tier: every click and every form event, whatever the
     // view asked for (so a visit gets the same tier on every tab). INTERACTION_EVENT_SQL and
-    // isInteractionEvent are the same rule. `quick` ones came within QUICK_INTERACTION_MS of their
-    // page load (the form's own engaged time when it reports one, else the latest page load
-    // before it); `blind` ones report zero real input events before them. Neither is a person.
+    // isInteractionEvent are the same rule. Neither of these is a person:
+    // `quick`: a form start the form itself timed under QUICK_INTERACTION_MS (autofocus fires one
+    //   on every load), or an event from a signal-version-2 tracker (it carries `inputs`) within
+    //   QUICK_INTERACTION_MS of the latest page load before it. Older events keep their meaning.
+    // `blind`: an event reporting zero real input events before it (version 2 only).
     const counts = await db.query<{ sid: string; n: number; quick: number; blind: number }>(
       `SELECT e.sid, COUNT(*)::int AS n,
               COUNT(*) FILTER (WHERE x.quick)::int AS quick,
@@ -446,7 +498,8 @@ export async function loadVisits(db: Db, q: VisitQuery): Promise<{ visits: Visit
             ORDER BY sp.started_at DESC LIMIT 1) p ON true
          CROSS JOIN LATERAL (SELECT
            COALESCE(CASE WHEN jsonb_typeof(e.data->'engaged_ms') = 'number' THEN (e.data->>'engaged_ms')::float8 < $4
-                         ELSE e.ts - p.started_at < make_interval(secs => $4 / 1000.0) END, false) AS quick,
+                         WHEN jsonb_typeof(e.data->'inputs') = 'number' THEN e.ts - p.started_at < make_interval(secs => $4 / 1000.0)
+                         ELSE false END, false) AS quick,
            COALESCE(jsonb_typeof(e.data->'inputs') = 'number' AND (e.data->>'inputs')::float8 <= 0, false) AS blind) x
         WHERE e.sid = ANY($1::text[]) AND e.ts <= $2::timestamptz AND ($3::boolean OR e.staff = false)
           AND ${INTERACTION_EVENT_SQL}
@@ -568,6 +621,7 @@ export async function loadVisits(db: Db, q: VisitQuery): Promise<{ visits: Visit
       inputs,
       implausible,
       evidence: acc.interactions - implausible + deliberate + (inputs != null && inputs >= MIN_INPUT_EVENTS ? inputs : 0),
+      flags: [],
     };
     views.forEach((v, i) => {
       const l = owners[i];
@@ -582,8 +636,8 @@ export async function loadVisits(db: Db, q: VisitQuery): Promise<{ visits: Visit
       if (e.source === 'server' && str(e.page)) return normPath(str(e.page));
       return views[viewOf(e)]?.path ?? normPath(str(s.page));
     };
-    const conversions = new Map<string, { ts: number; page: string }>();
-    for (const [type, e] of acc.firsts) conversions.set(type, { ts: ms(e.ts), page: pageOf(e) });
+    const conversions = new Map<string, Conversion>();
+    for (const [type, e] of acc.firsts) conversions.set(type, { ts: ms(e.ts), page: pageOf(e), ...(e.source === 'server' ? { confirmed: true } : {}) });
     const visitEvents: VisitEvent[] = [];
     const clicks: Click[] = [];
     for (const e of acc.rows) {
@@ -640,11 +694,13 @@ export async function loadVisits(db: Db, q: VisitQuery): Promise<{ visits: Visit
   }
   const home = (q.homeCountries ?? []).map((c) => c.toUpperCase());
   const networks = await loadNetworkTypes(db, visits.map((v) => v.asn ?? 0));
+  const allow = new Set(q.networkAllow ?? []);
   for (const v of visits) {
     v.network = (v.asn != null ? networks.get(v.asn) : undefined) ?? curatedNetwork(v.asn);
-    const verdict = networkVerdict(v);
-    if (verdict?.exclude) v.who = 'hosting';
-    else if (verdict && v.who === 'hosting') v.who = 'unknown';
+    v.netVerdict = networkVerdict(v, allow);
+    v.signals.flags = automationFlags(v, v.netVerdict);
+    if (v.netVerdict?.exclude) v.who = 'hosting';
+    else if (v.netVerdict && v.who === 'hosting') v.who = 'unknown';
     v.how = howSegment(v.attribution.channel);
     [v.tier, v.tierReason] = tierOf(v, home);
   }

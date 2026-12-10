@@ -2,7 +2,7 @@ import type { Prospect } from '../../outreach/index.js';
 import { allowedDomain } from '../../outreach/manifest.js';
 import { classifyNetwork } from '../asn.js';
 import type { Db } from '../db.js';
-import { homeCountries } from '../analytics/report.js';
+import { homeCountries, networkAllow } from '../analytics/report.js';
 import { targetSegments, type WhoSegment } from '../analytics/segments.js';
 import { loadVisits, type Tier, type Visit, type VisitEvent } from '../analytics/visits.js';
 import { MESSAGE_COLUMNS, toInboxMessage, type InboxMessage } from '../messages.js';
@@ -238,7 +238,7 @@ export async function detectMoments(db: Db, site: Site, opts: DetectOptions = {}
   if (visitTriggers) {
     const { visits } = await loadVisits(db, {
       siteId: site.id, from: new Date(windowStart - 6 * 3_600_000), to: new Date(now + 60_000), includeBots: false, includeStaff: true, host: null,
-      goals: [], ownHosts: site.hosts, eventTypes: eventTypes(site, triggers), clicks: true, tz, homeCountries: homeCountries(site),
+      goals: [], ownHosts: site.hosts, eventTypes: eventTypes(site, triggers), clicks: true, tz, homeCountries: homeCountries(site), networkAllow: networkAllow(site),
     });
     const sids = visits.map((v) => v.sid);
     const links = new Map<string, { link: string | null; net: string | null }>();
@@ -318,7 +318,7 @@ export async function detectMoments(db: Db, site: Site, opts: DetectOptions = {}
       const { visits } = await loadVisits(db, {
         siteId: site.id, from: new Date(0), to: new Date(now + 60_000), includeBots: false, includeStaff: false, host: null, goals: [],
         ownHosts: site.hosts, eventTypes: ['form_start', 'form_submit', 'chat_click', 'chat_open', 'chat_start', 'scan'], clicks: true, tz,
-        onlySids: older,
+        networkAllow: networkAllow(site), onlySids: older,
       });
       for (const v of visits) olderFacts.set(v.sid, sessionFacts(v, null, new Set()));
       markScanners(olderFacts.values());

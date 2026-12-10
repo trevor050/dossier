@@ -76,6 +76,8 @@ export type SiteSettings = {
   target_segments?: string;
   /** ISO country codes the site serves (`US,CA`). Visits from elsewhere with no interaction are not counted as likely humans. */
   home_countries?: string;
+  /** ASNs of the site's own audience networks (`64500,AS64501`), e.g. a district's or town's egress that public lists call hosting. Never excluded for their network. */
+  network_allow?: string;
   /** Store chat text and pre-chat form fields sent by the tracker's `chatCapture` (`?kind=chat`) in the inbox. Default off. */
   chat_capture?: boolean;
 };
@@ -212,6 +214,11 @@ const SETTING_PARSERS: { [K in keyof SiteSettings]-?: (v: unknown) => SiteSettin
     if (typeof v !== 'string') return undefined;
     const codes = v.split(',').map((x) => x.trim().toUpperCase()).filter(Boolean);
     return codes.length && codes.length <= 50 && codes.every((c) => /^[A-Z]{2}$/.test(c)) ? codes.join(',') : undefined;
+  },
+  network_allow: (v) => {
+    if (typeof v !== 'string') return undefined;
+    const asns = v.split(',').map((x) => x.trim().replace(/^AS/i, '')).filter(Boolean);
+    return asns.length && asns.length <= 200 && asns.every((a) => /^\d{1,10}$/.test(a) && Number(a) > 0 && Number(a) <= 0xffffffff) ? asns.join(',') : undefined;
   },
   target_segments: (v) => {
     if (typeof v !== 'string') return undefined;
