@@ -277,8 +277,9 @@ export function mapEntry(entry: AttioEntry, person: AttioRecord | undefined, com
   const waiting:Partial<CrmSendRecord>={};
   if(Object.hasOwn(ev,nextSlug))waiting.nextStep=text(plainValue(ev,nextSlug))||null;
   if(Object.hasOwn(ev,waitingSlug))waiting.waitingOn=normalizeWaitingOn(plainValue(ev,waitingSlug));
-  const dates=[current(ev,nextSlug)?.active_from,current(ev,waitingSlug)?.active_from].map(time).filter((d):d is Date=>d!==null);
-  if(dates.length&&(waiting.nextStep!==undefined||waiting.waitingOn!==undefined))waiting.nextStepUpdatedAt=new Date(Math.max(...dates.map(d=>d.getTime())));
+  const nextAt=time(current(ev,nextSlug)?.active_from),waitingAt=time(current(ev,waitingSlug)?.active_from);
+  if(nextAt&&waiting.nextStep!==undefined)waiting.nextStepUpdatedAt=nextAt;
+  if(waitingAt&&waiting.waitingOn!==undefined)waiting.waitingOnUpdatedAt=waitingAt;
   const cv = company?.values ?? {};
   const domains = currentAll(cv, 'domains').map((d) => text(d.domain)).filter(Boolean);
   return {

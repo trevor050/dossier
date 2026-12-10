@@ -309,26 +309,29 @@ export function deriveTasks(x: TaskInput): { tasks: Task[]; upcoming: Upcoming[]
   // 1. Replies that still need us (Door 1 / Door 2 / plain reply, no call booked).
   for (const p of graph.people.values()) {
     const s = p.sends.find((s) => s.replied || s.door1 || s.door2);
-    if (!s || p.stage >= 5 || p.status === 'out' || s.waiting_on==='Nobody') continue;
-    const waiting=s.waiting_on==='Prospect';
-    const waitingAt=t(s.waiting_period_at??s.next_step_updated_at)||ref;
+    const latest=(send:Send)=>t(send.sent_at??send.planned_at??send.created_at)||0;
+    const current=p.sends.filter(send=>!!send.external_id).sort((a,b)=>latest(b)-latest(a)||b.id-a.id)[0]??s;
+    if (!s || !current || p.stage >= 5 || p.status === 'out' || current.waiting_on==='Nobody') continue;
+    const waiting=current.waiting_on==='Prospect';
+    const waitingAt=t(current.waiting_period_at??current.waiting_since??current.next_step_updated_at)||ref;
     const followUp=waiting&&ref>=waitingDeadline(new Date(waitingAt).toISOString(),x.waitBusinessDays??5,tz);
     const at = t(s.replied_at) || t(s.sent_at) || 0;
     const door2 = s.door2;
     const door1 = s.door1;
     const first = firstName(p.name);
     out.push({
-      id: `reply:${p.key}`, identity:[p.key, s.door2?2:s.door1?1:0,s.replied_at??null,...(s.waiting_task_epoch?[s.waiting_task_epoch]:[])], sourcePeople:[p.key],
+      id: `reply:${p.key}`, identity:followUp?[p.key,'followup',current.external_id??current.id,new Date(waitingAt).toISOString()]:[p.key,s.door2?2:s.door1?1:0,s.replied_at??null,...(current.waiting_task_epoch?[current.waiting_task_epoch]:[])], sourcePeople:[p.key],
       kind: 'reply',
       group: 'outreach',
       value: waiting&&!followUp?55:door2 ? 100 : door1 ? 97 : 94,
-      at:waiting?waitingAt:at,
+      at:waiting?waitingAt:t(current.waiting_task_epoch)||at,
       due: null,
       who: waiting&&!followUp?'':p.org ?? p.name ?? p.email ?? 'Unknown',
       whoHref: orgHref(p.orgKey) ?? personHref(p.key),
       context: [p.name, p.title].filter(Boolean).join(', ') || null,
       headline: waiting?(followUp?`Follow up: no response since ${day(new Date(waitingAt).toISOString(),tz)}`:`Waiting on ${p.org??p.name??'the prospect'}`):door2 ? 'wants the free check' : door1 ? 'chose Door 1' : 'replied',
-      evidence: waiting?[{at:waitingAt,text:s.next_step||'Awaiting a response from the prospect'},{at:waitingAt,text:`Since ${day(new Date(waitingAt).toISOString(),tz)}`}]:[
+      evidence: waiting?[{at:waitingAt,text:current.next_step||'Awaiting a response from the prospect'},{at:waitingAt,text:`Since ${day(new Date(waitingAt).toISOString(),tz)}`}]:[
+        ...(current.waiting_task_epoch?[{at:t(current.waiting_task_epoch),text:current.next_step||'The prospect answered; a response is due from us'}]:[]),
         { at: t(s.sent_at) || null, text: `Sent ${s.arm ?? s.campaign ?? ''}`.trim() },
         { at: null, text: s.stage ?? (door2 ? 'Door 2' : 'Replied') },
         ...(p.signal?.visits ? [{ at: t(p.signal.last_visit), text: `${plural(p.signal.visits, 'site visit')}, ${secs(p.signal.engaged_seconds)} engaged` }] : []),

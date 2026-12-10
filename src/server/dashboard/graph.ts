@@ -17,14 +17,14 @@ export async function wavesReport(db:Db,site:Site) {
   const m=await outreachModel(db,site);
   const signals=sendAnalytics(m);
   const keys=[...new Set(m.sends.map(waveKey))];
-  return {waves:keys.map((key)=>{
+  return {sends:m.sends,waves:keys.map((key)=>{
     const graph=buildGraph(m.sends.filter((s)=>waveKey(s)===key),signals,[]);
     const people=[...graph.people.values()];
     const cold=people.filter((p)=>isColdSend(m,p.sends[0]!));
     const other=people.filter((p)=>!isColdSend(m,p.sends[0]!));
     const counts=(ps:typeof people)=>({people:ps.length,pending:ps.filter((p)=>p.stage<0).length,
       facts:['sent','visited','engaged','replied','door','call','won'].map((stage,i)=>({stage,count:ps.filter((p)=>p.facts[i]).length}))});
-    return {key,cold:counts(cold),non_cold:counts(other)};
+    return {key,sends:m.sends.filter(s=>waveKey(s)===key),cold:counts(cold),non_cold:counts(other)};
   })};
 }
 export async function orgReport(db:Db,site:Site,key:string) {
