@@ -1,4 +1,4 @@
-import { ChartNoAxesColumn, ChevronRight, Eye, FileText, GitCommitHorizontal, Route, ShieldCheck, TriangleAlert } from 'lucide-react';
+import { ChartNoAxesColumn, ChevronRight, Eye, FileText, GitCommitHorizontal, LayoutDashboard, Route, ShieldCheck, TriangleAlert } from 'lucide-react';
 import { useMemo, useState, type ReactNode } from 'react';
 import { DailyBars } from '../components/DailyBars';
 import { Empty, ErrorNote, ListSkeleton, Segmented, Skeleton, cx } from '../components/ui';
@@ -26,8 +26,10 @@ import {
 } from '../lib/site';
 import type { Range, Story } from '../lib/types';
 import { Explore } from './Explore';
+import { SiteOverview } from './SiteOverview';
 
 const SECTIONS = [
+  { id: 'overview', label: 'Overview', icon: LayoutDashboard },
   { id: 'pages', label: 'Pages', icon: FileText },
   { id: 'paths', label: 'Paths', icon: Route },
   { id: 'changes', label: 'Changes', icon: GitCommitHorizontal },
@@ -58,13 +60,16 @@ function useSiteData(range: Range, lens: Lens) {
 
 export function Site({ section }: { section: string | undefined }) {
   const route = useRoute();
-  const range = (route.query.get('r') as Range) || '90d';
   const lens = (route.query.get('lens') as Lens) || 'all';
-  const sec = section === 'page' ? 'page' : section === 'raw' ? 'raw' : (SECTIONS.find((s) => s.id === section)?.id ?? 'pages');
+  const sec = section === 'page' ? 'page' : section === 'raw' ? 'raw' : (SECTIONS.find((s) => s.id === section)?.id ?? 'overview');
+  // Overview answers "how was this week"; page scorecards need more visits, so they default to 90 days.
+  const chosen = route.query.get('r') as Range | null;
+  const fallback: Range = sec === 'overview' ? '7d' : '90d';
+  const range = chosen || fallback;
   const data = useSiteData(range, lens);
   const keep = (extra: Record<string, string> = {}) => {
     const q = new URLSearchParams(extra);
-    if (range !== '90d') q.set('r', range);
+    if (chosen) q.set('r', chosen);
     if (lens !== 'all') q.set('lens', lens);
     const s = q.toString();
     return s ? `?${s}` : '';
@@ -106,8 +111,10 @@ export function Site({ section }: { section: string | undefined }) {
           <Segmented<Range>
             label="Date range"
             value={range}
-            onChange={(v) => patchQuery({ r: v === '90d' ? null : v })}
+            onChange={(v) => patchQuery({ r: v === fallback ? null : v })}
             options={[
+              { value: 'today', label: 'Today' },
+              { value: '7d', label: '7 days' },
               { value: '30d', label: '30 days' },
               { value: '90d', label: '90 days' },
               { value: 'all', label: 'All' },
@@ -120,6 +127,8 @@ export function Site({ section }: { section: string | undefined }) {
 
       {sec === 'raw' ? (
         <Explore section={route.query.get('t') ?? 'sources'} embedded />
+      ) : sec === 'overview' ? (
+        <SiteOverview range={range} seg={data.seg} keep={keep} />
       ) : data.visits.error ? (
         <ErrorNote error={data.visits.error} retry={() => void data.visits.refetch()} />
       ) : data.visits.isPending ? (

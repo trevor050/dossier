@@ -235,9 +235,13 @@ for (const engine of ['PGlite',...(process.env.DOSSIER_TEST_PG?['Postgres']:[])]
     expect([...first.stories,...second.stories].map(s=>s.sid)).toEqual([...ids].sort());
   });
   it('serves both dashboards with query assets and preserves the token login cookie',async()=>{
-    const classic=await admin(new Request('https://next.example/api/admin'));
-    const next=await admin(new Request('https://next.example/api/admin?ui=next',{headers:{authorization:`Bearer ${TOKEN}`}}));
+    const signedOut=await admin(new Request('https://next.example/api/admin'));
+    const classic=await admin(new Request('https://next.example/api/admin?ui=classic',{headers:{authorization:`Bearer ${TOKEN}`}}));
+    const next=await admin(new Request('https://next.example/api/admin',{headers:{authorization:`Bearer ${TOKEN}`}}));
+    const legacyFlag=await admin(new Request('https://next.example/api/admin?ui=next',{headers:{authorization:`Bearer ${TOKEN}`}}));
+    expect(await signedOut.text()).toContain('id="app"');
     expect(await classic.text()).toContain('id="app"');
+    expect(await legacyFlag.text()).toContain('id="root"');
     const html=await next.text();expect(html).toContain('id="root"');expect(html).toContain('?next_asset=assets/');
     const script=html.match(/src="([^"]+\.js)"/)![1]!;
     const asset=await admin(new Request('https://next.example/api/admin'+script));

@@ -221,7 +221,9 @@ export function createAdminHandler(options: AdminOptions = {}): Handler {
     const route = url.searchParams.get('api');
     if (!route) {
       if (req.method !== 'GET') return text('Method not allowed',405);
-      if (url.searchParams.get('ui') !== 'next') return page(demo);
+      // The React dashboard is the default; `?ui=classic` keeps the previous one reachable.
+      // Signed-out requests get the classic page, which carries the sign-in form.
+      if (url.searchParams.get('ui') === 'classic') return page(demo);
       const auth = await authenticate(req,getConfig(),demo,jwks);
       return auth.ok ? new Response(NEXT_HTML.replace('<head>','<head><meta name="dossier-default-site" content="'+(process.env.DOSSIER_DEFAULT_SITE??'default').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';')+'">'),{headers:{...PAGE_HEADERS,'content-type':'text/html; charset=utf-8'}}) : page(demo);
     }
