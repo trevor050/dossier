@@ -151,5 +151,22 @@
   "is_unique": false,
   "is_multiselect": false,
   "is_archived": false
+ },
+ {
+  "id": {
+   "workspace_id": "w",
+   "object_id": "l",
+   "attribute_id": "a-wave"
+  },
+  "title": "Wave",
+  "description": null,
+  "api_slug": "wave",
+  "type": "select",
+  "is_system_attribute": false,
+  "is_writable": true,
+  "is_required": false,
+  "is_unique": false,
+  "is_multiselect": false,
+  "is_archived": false
  }
 ]

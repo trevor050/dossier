@@ -13,10 +13,11 @@ import {
   type Fetch,
 } from '../../src/server/outreach/attio.js';
 import { crmAnalytics, syncFromCrm } from '../../src/server/outreach/crm.js';
-import { invalidateOutreach } from '../../src/server/outreach/model.js';
+import { buildOutreachModel, invalidateOutreach } from '../../src/server/outreach/model.js';
 import { importSends, listSends, type SendRow } from '../../src/server/outreach/sends.js';
-import type { SendAnalytics } from '../../src/server/outreach/views.js';
-import { createSite, getSite, invalidateSites, type Site } from '../../src/server/sites.js';
+import { campaigns, prospectDetail, rollupSends, sendAnalytics, type SendAnalytics } from '../../src/server/outreach/views.js';
+import type { ProspectAttribution } from '../../src/outreach/index.js';
+import { createSite, getSite, invalidateSites, updateSite, type Site } from '../../src/server/sites.js';
 import { at, ev, fixture } from './helpers.js';
 import { storeEvents } from './store-helpers.js';
 
@@ -127,7 +128,7 @@ describe('Attio pull', () => {
 
     const pat = await byEmail('pat@brindle.example');
     expect(pat).toMatchObject({
-      manifest: SOURCE, external_id: 'e0000001-0000-4000-8000-000000000001', campaign: 'ARM-A', arm: 'ARM-A', send_order: '1',
+      manifest: SOURCE, external_id: 'e0000001-0000-4000-8000-000000000001', campaign: 'Wave 1 (Dec 9)', arm: 'ARM-A', send_order: '1',
       name: 'Pat Doe', title: 'Business Administrator', org: 'Brindle Schools', sender: 'pat.sender@sender.example',
       stage: 'Door 2 (wants free check)', door2: true, replied: true, door1: false, call_booked: false, link_id: null,
       hook: 'Spoofing gap on the district domain', sent_at: '2026-12-09T13:00:00.000Z', planned_at: '2026-12-09T13:00:00.000Z',
@@ -136,7 +137,7 @@ describe('Attio pull', () => {
     expect(await byEmail('lee@tarrow.example')).toMatchObject({ excluded: true, sent_at: null, stage: 'Excluded (do not contact)' });
     // Lead 0: no scheduled send, only a send date: planned at the default send window of that day.
     expect(await byEmail('sam@readfield.example')).toMatchObject({ send_order: '0', sent_at: null, planned_at: parseWhen('', '2026-12-08')!.toISOString(), sender: '' });
-    expect(await byEmail('ana@wavetwo.example')).toMatchObject({ stage: 'Drafted', sent_at: null, planned_at: '2026-12-10T13:00:00.000Z' });
+    expect(await byEmail('ana@wavetwo.example')).toMatchObject({ campaign: 'Wave 2 (Dec 10)', stage: 'Drafted', sent_at: null, planned_at: '2026-12-10T13:00:00.000Z' });
     expect(await byEmail('joe@six.example')).toMatchObject({ replied: true, stage: 'Not interested' });
     expect(await byEmail('ola@seven.example')).toMatchObject({ opted_out: true, replied: false });
     expect(await byEmail('bo@eight.example')).toMatchObject({ bounced: true });
@@ -168,7 +169,7 @@ describe('Attio pull', () => {
     const sends = await listSends(db, 'acme');
     expect(sends).toHaveLength(9); // 8 Attio people + the manifest-only contact
     const pat = sends.find((s) => s.email === 'pat@brindle.example')!;
-    expect(pat).toMatchObject({ id: before.get('pat@brindle.example')!.id, link_id: 'patlink1', manifest: SOURCE, door2: true, towns: ['Brindle'] });
+    expect(pat).toMatchObject({ id: before.get('pat@brindle.example')!.id, link_id: 'patlink1', manifest: SOURCE, door2: true, towns: ['Brindle'], campaign: 'Wave 1 (Dec 9)', arm: 'ARM-A' });
     expect(pat.domains.sort()).toEqual(['brindle-k12.example', 'brindle-schools.example', 'brindle.example']);
     expect(sends.find((s) => s.email === 'lee@tarrow.example')).toMatchObject({ link_id: 'leelink3', excluded: true, manifest: SOURCE });
     expect(sends.find((s) => s.email === 'zed@other.example')).toMatchObject({ manifest: '2026-12-09-wave1', external_id: null });
@@ -195,11 +196,125 @@ describe('Attio pull', () => {
     const res = await importSends(db, 'acme', { filename: '2026-12-10-wave2.csv', csv });
     expect(res).toMatchObject({ adopted: 1 });
     const anas = (await listSends(db, 'acme')).filter((s) => s.email === 'ana@wavetwo.example');
-    expect(anas.find((s) => s.id === ana.id)).toMatchObject({ link_id: 'analink9', manifest: SOURCE, towns: ['Wavetown'], stage: 'Drafted' });
-    // The second row has the same email|campaign|arm key: within one manifest it updates that row (existing behaviour).
-    expect(anas.length).toBeLessThanOrEqual(2);
+    expect(anas.find((s) => s.id === ana.id)).toMatchObject({ link_id: 'analink9', manifest: SOURCE, towns: ['Wavetown'], stage: 'Drafted', campaign: 'Wave 2 (Dec 10)' });
+    // A week later is another wave: its own send, not this one.
+    expect(anas).toHaveLength(2);
+    expect(anas.find((s) => s.id !== ana.id)).toMatchObject({ link_id: 'anaweek2', manifest: '2026-12-10-wave2', external_id: null });
     expect(await syncFromCrm(db, 'acme', attio.sync())).toMatchObject({ created: 0 });
     expect((await byEmail('ana@wavetwo.example')).link_id).toBeTruthy();
+  });
+
+  test('joins on email + wave (or the send slot), never on lead number or arm; a manifest never rewrites the CRM wave or arm', async () => {
+    // Manifest: send_order is only the time slot (differs from Attio's lead numbers); Kim's arm was changed in Attio later.
+    const csv = [
+      'token,email,arm,send_order,planned_at,towns',
+      'kimlink2,kim@ostry.example,ARM-B,17,2026-12-09T13:05:00Z,Ostry',
+      // Same contact, a later wave: outside the 12 h slot and another campaign, so not this send.
+      'kimlater,kim@ostry.example,ARM-C,4,2026-12-12T13:05:00Z,',
+    ].join('\n');
+    await importSends(db, 'acme', { filename: 'slots.csv', csv });
+    const attio = fakeAttio();
+    const res = await syncFromCrm(db, 'acme', attio.sync());
+    expect(res.adopted).toBe(1);
+    const kims = (await listSends(db, 'acme')).filter((s) => s.email === 'kim@ostry.example');
+    expect(kims).toHaveLength(2);
+    expect(kims.find((s) => s.link_id === 'kimlink2')).toMatchObject({ manifest: SOURCE, campaign: 'Wave 1 (Dec 9)', arm: 'ARM-A', send_order: '2', towns: ['Ostry'] });
+    expect(kims.find((s) => s.link_id === 'kimlater')).toMatchObject({ manifest: 'slots', external_id: null });
+
+    // A manifest naming the wave as its campaign joins without send times, and keeps the CRM's arm and slot.
+    const wave2 = 'token,email,campaign,arm,send_order\nanalink9,ana@wavetwo.example,Wave 2 (Dec 10),ARM-Z,9';
+    expect(await importSends(db, 'acme', { filename: 'wave2.csv', csv: wave2 })).toMatchObject({ created: 0, adopted: 1 });
+    expect(await byEmail('ana@wavetwo.example')).toMatchObject({ link_id: 'analink9', campaign: 'Wave 2 (Dec 10)', arm: 'ARM-B', send_order: '101', manifest: SOURCE });
+
+    // Linked rows stay linked by entry id: a changed email in Attio updates the same send.
+    const before = await byEmail('joe@six.example');
+    const entry = attio.entries.find((e) => e.parent_record_id === 'p6')!;
+    const sync = attio.sync();
+    const records = await sync.pull();
+    const joe = records.find((r) => r.externalId === entry.id.entry_id)!;
+    joe.email = 'joe.new@six.example';
+    await syncFromCrm(db, 'acme', { source: SOURCE, links: 'existing', pull: async () => records });
+    const after = (await listSends(db, 'acme')).find((s) => s.external_id === entry.id.entry_id)!;
+    expect(after).toMatchObject({ id: before.id, email: 'joe.new@six.example' });
+  });
+
+  test('two equally good candidates join nothing', async () => {
+    const csv = ['email,arm,planned_at', 'pat@brindle.example,X1,2026-12-09T12:00:00Z', 'pat@brindle.example,X2,2026-12-09T14:00:00Z'].join('\n');
+    await importSends(db, 'acme', { filename: 'tie.csv', csv });
+    const res = await syncFromCrm(db, 'acme', fakeAttio().sync());
+    expect(res.warnings).toContainEqual({ row: 1, reason: expect.stringMatching(/matches several sends/) });
+    expect((await listSends(db, 'acme')).filter((s) => s.email === 'pat@brindle.example')).toHaveLength(3);
+  });
+});
+
+describe('Campaign rollups', () => {
+  const ALL = { from: -Infinity, to: Infinity };
+
+  test('per wave and per arm within wave; non-cold arms are shown and matched but out of the rates', async () => {
+    const attio = fakeAttio();
+    // Readington-style spec request: sent, replied, arm RFP-SPEC-REQUEST.
+    const sam = attio.entries[3]!;
+    (sam.entry_values.arm![0] as any).option.title = 'RFP-SPEC-REQUEST';
+    sam.entry_values.sent_at = [{ active_until: null, value: '2026-12-08T21:41:16.000000000Z', attribute_type: 'timestamp' }];
+    (sam.entry_values.stage![0] as any).status.title = 'Replied';
+    await syncFromCrm(db, 'acme', attio.sync());
+    invalidateOutreach(db);
+    const model = await buildOutreachModel({ db, site: await site(), now: Date.UTC(2026, 11, 10, 12) });
+    const c = campaigns(model, ALL);
+    const wave1 = c.rollups.campaign.find((r) => r.key === 'Wave 1 (Dec 9)')!;
+    // Sent: pat, kim, joe, ola, bo (confirmed) + sam (non-cold). Bounced: bo. Replied: pat (door 2), joe (not interested), sam.
+    expect(wave1).toMatchObject({ sent: 6, non_cold: 1, bounced: 1, replied: 3, rate_base: 4, reply_rate: 0.5 });
+    expect(c.rollups.campaign.find((r) => r.key === 'Wave 2 (Dec 10)')).toMatchObject({ sent: 0, planned_unconfirmed: 1 });
+    expect(c.rollups.campaign_arm.map((r) => r.key)).toEqual(
+      expect.arrayContaining(['Wave 1 (Dec 9) · ARM-A', 'Wave 1 (Dec 9) · ARM-B', 'Wave 1 (Dec 9) · RFP-SPEC-REQUEST', 'Wave 2 (Dec 10) · ARM-B']),
+    );
+    expect(c.rollups.campaign_arm.find((r) => r.key === 'Wave 1 (Dec 9) · RFP-SPEC-REQUEST')).toMatchObject({ sent: 1, non_cold: 1, rate_base: 0, reply_rate: 0 });
+    expect(c.totals.non_cold).toBe(1);
+    expect(prospectDetail(model, model.book.prospects.find((p) => p.email === 'sam@readfield.example')!.pid)!.sends[0]).toMatchObject({ cold: false });
+    expect(sendAnalytics(model).find((r) => r.email === 'sam@readfield.example')).toMatchObject({ cold: false, send_status: 'sent' });
+
+    // The site can say otherwise: '-' = every arm is cold.
+    await updateSite(db, 'acme', { settings: { non_cold_arms: '-' } });
+    const all = campaigns(await buildOutreachModel({ db, site: await site(), now: Date.UTC(2026, 11, 10, 12) }), ALL);
+    expect(all.rollups.campaign.find((r) => r.key === 'Wave 1 (Dec 9)')).toMatchObject({ non_cold: 0, rate_base: 5, reply_rate: 0.6 });
+    await updateSite(db, 'acme', { settings: { non_cold_arms: null } as any });
+  });
+
+  test('without non-cold arms the rollup equals the reference Book.rollup', async () => {
+    await importSends(db, 'acme', { filename: '2026-12-09-wave1.csv', csv: WAVE1 });
+    await syncFromCrm(db, 'acme', fakeAttio().sync());
+    await storeEvents(db, 'acme', [ev(at(9, 15), { s: 'sess-pat-9', n: 'nh_a', p: '/', q: 'o=patlink1' })], { links: new Set(['patlink1']) });
+    await updateSite(db, 'acme', { settings: { non_cold_arms: '-' } });
+    invalidateOutreach(db);
+    const model = await buildOutreachModel({ db, site: await site(), now: Date.UTC(2026, 11, 10, 12) });
+    const attribution: Record<string, ProspectAttribution> = {};
+    for (const r of model.records) {
+      if (r.status !== 'matched' || !r.pid || !r.sendKey) continue;
+      const a = (attribution[r.pid] ??= { inferred_visits: 0, inferred_converted: false, link_opened: false, best: 0, last: null, reasons: [], forwarded_suspect: false, forwarded_reasons: [], sends: {} });
+      a.sends[r.sendKey] = { inferred_visits: 1, inferred_converted: r.converted, link_opened: r.linkOpened };
+    }
+    for (const by of ['arm', 'sender', 'sender_domain', 'campaign', 'segment'] as const) {
+      const ref = model.book.rollup(attribution, by).map(({ [by]: key, ...rest }) => ({ key, ...rest }));
+      const mine = rollupSends(model, attribution, by).map(({ non_cold: _n, cold_sent: _c, rate_base: _b, ...rest }) => rest);
+      expect(mine).toEqual(ref);
+    }
+    expect(rollupSends(model, attribution, 'campaign').find((r) => r.key === 'Wave 1 (Dec 9)')!.inferred_link_opens).toBe(1);
+    await updateSite(db, 'acme', { settings: { non_cold_arms: null } as any });
+  });
+
+  test('a visit through a ?o= code takes wave, arm, sender and recipient from its send (no UTMs needed)', async () => {
+    await importSends(db, 'acme', { filename: '2026-12-09-wave1.csv', csv: WAVE1 });
+    await syncFromCrm(db, 'acme', fakeAttio().sync());
+    await storeEvents(db, 'acme', [ev(at(9, 15), { s: 'sess-kim-1', n: 'nh_k', p: '/', q: 'o=kimlink2' })], { links: new Set(['kimlink2']) });
+    invalidateOutreach(db);
+    const model = await buildOutreachModel({ db, site: await site(), now: Date.UTC(2026, 11, 10, 12) });
+    const rec = model.records.find((r) => r.sid === 'sess-kim-1')!;
+    expect(rec).toMatchObject({ status: 'matched', tier: 'token', linkOpened: true });
+    const send = model.sendIndex.get(rec.sendKey!)!;
+    expect(send).toMatchObject({ send: { campaign: 'Wave 1 (Dec 9)', arm: 'ARM-A', sender: 'kim.sender@sender.example' } });
+    expect(send.prospect.email).toBe('kim@ostry.example');
+    const row = campaigns(model, ALL).rollups.campaign_arm.find((r) => r.key === 'Wave 1 (Dec 9) · ARM-A')!;
+    expect(row).toMatchObject({ inferred_visited_prospects: 1, inferred_link_opens: 1 });
   });
 });
 
@@ -295,5 +410,74 @@ describe('Attio push', () => {
     expect(plan.conflicting_attributes).toEqual(['dossier_visits']);
     expect(plan.changes[0]!.changes.dossier_visits).toBeUndefined();
     expect(plan.changes[0]!.changes).toMatchObject({ dossier_signal: { to: 'their network, 70%' }, dossier_sender_check: { from: null, to: true } });
+  });
+});
+
+describe('review fixes (#13)', () => {
+  test('P1: distinct entries for the same person, wave and arm stay distinct sends', async () => {
+    const attio = fakeAttio();
+    const later = structuredClone(attio.entries[1]!); // Kim, Wave 1, ARM-A, sent
+    later.id.entry_id = 'e00000aa-0000-4000-8000-0000000000aa';
+    (later.entry_values.stage![0] as any).status.title = 'Drafted';
+    later.entry_values.sent_at = [];
+    later.entry_values.scheduled_send = [{ active_until: null, value: '2026-12-17T13:00:00.000000000Z', attribute_type: 'timestamp' }];
+    attio.entries.push(later);
+    const res = await syncFromCrm(db, 'acme', attio.sync());
+    expect(res.created).toBe(9);
+    const kims = (await listSends(db, 'acme')).filter((s) => s.email === 'kim@ostry.example');
+    expect(kims).toHaveLength(2);
+    expect(kims.find((k) => k.external_id === 'e0000002-0000-4000-8000-000000000002')).toMatchObject({ stage: 'Sent', sent_at: '2026-12-09T13:05:00.000Z' });
+    expect(kims.find((k) => k.external_id === later.id.entry_id)).toMatchObject({ stage: 'Drafted', sent_at: null, planned_at: '2026-12-17T13:00:00.000Z' });
+    expect(await syncFromCrm(db, 'acme', attio.sync())).toMatchObject({ created: 0, updated: 0, unchanged: 9 });
+  });
+
+  test('P2: a thread with more comments than the list endpoint embeds is read in full', async () => {
+    const attio = fakeAttio();
+    const comment = (i: number) => ({ id: { comment_id: `c${i}` }, created_at: new Date(Date.UTC(2026, 11, 9, 10, 0, i)).toISOString(), content_plaintext: `note ${i}`, author: { type: 'system' } });
+    const all = Array.from({ length: 300 }, (_, i) => comment(i));
+    const listed = { id: { thread_id: 'big' }, comments: all.slice(0, 80), has_more_comments: true };
+    const base = (attio.client as any).fetchFn as Fetch;
+    (attio.client as any).fetchFn = (async (url, init) => {
+      const u = new URL(url);
+      const reply = (body: unknown) => ({ status: 200, headers: { get: () => null }, text: async () => JSON.stringify(body) });
+      if (u.pathname === '/v2/threads' && u.searchParams.get('entry_id') === 'e0000001-0000-4000-8000-000000000001') return reply({ data: [listed] });
+      if (u.pathname === '/v2/threads/big') {
+        const start = Number(u.searchParams.get('cursor') ?? 0);
+        const next = start + 250 < all.length ? String(start + 250) : null;
+        return reply({ data: { id: { thread_id: 'big' }, comments: all.slice(start, start + 250) }, pagination: { next_cursor: next } });
+      }
+      return base(url, init);
+    }) as Fetch;
+    const sync = attio.sync();
+    await syncFromCrm(db, 'acme', sync);
+    expect(sync.report.comments).toBe(302);
+    const notes = (await byEmail('pat@brindle.example')).crm_notes;
+    expect(notes).toHaveLength(50); // the latest 50 are kept
+    expect(notes.at(-1)!.id).toBe('c299');
+  });
+
+  test('P2: excluded and unlinked entries get their old Dossier values cleared', async () => {
+    const attio = fakeAttio();
+    await syncFromCrm(db, 'acme', attio.sync());
+    const stale = [{ active_until: null, value: 3, attribute_type: 'number' }];
+    attio.entries[2]!.entry_values.dossier_visits = stale; // Lee: excluded
+    attio.entries[8]!.entry_values.dossier_visits = stale; // no email: never a send
+    invalidateOutreach(db);
+    const rows = await crmAnalytics(db, await site(), SOURCE);
+    expect(rows.find((r) => r.email === 'lee@tarrow.example')).toMatchObject({ send_status: 'excluded', visits: 0 });
+    const plan = await attio.sync().plan(rows);
+    expect(plan.cleared_unlinked).toBe(1);
+    expect(plan.changes.map((c) => [c.lead_number, c.changes.dossier_visits]).sort()).toEqual([
+      ['3', { from: 3, to: null }],
+      ['9', { from: 3, to: null }],
+    ]);
+  });
+
+  test('P2: an unreadable success response never echoes its body', async () => {
+    const bad: Fetch = async () => ({ status: 200, headers: { get: () => null }, text: async () => `<html>${TOKEN} secret page` });
+    const err = await new AttioClient({ token: TOKEN, fetch: bad, minGapMs: 0, sleep: async () => {} }).request('GET', '/v2/self').catch((e: Error) => e);
+    expect(String(err)).toMatch(/unreadable response/);
+    expect(String(err)).not.toMatch(/secret|html/);
+    expect(String(err)).not.toContain(TOKEN);
   });
 });
