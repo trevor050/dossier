@@ -326,8 +326,9 @@ function Board({ rows: all }: { rows: OrgRow[] }) {
 
 /** Pitch comparison as raw counts with a dot per prospect, so small samples look small. */
 function Arms({ rows, wave, active }: { rows: ReturnType<typeof armRows>; wave: string; active: string }) {
-  const cold = rows.filter((r) => r.cold);
-  const other = rows.filter((r) => !r.cold);
+  const cold = rows.filter((r) => r.kind === 'cold');
+  const partners = rows.filter((r) => r.kind === 'partner');
+  const buyers = rows.filter((r) => r.kind === 'buyer');
   const total = cold.reduce((a, r) => a + r.sent, 0);
   return (
     <div>
@@ -342,13 +343,24 @@ function Arms({ rows, wave, active }: { rows: ReturnType<typeof armRows>; wave: 
         <span className="flex items-center gap-1.5"><span className="size-2 rounded-full bg-accent" />Door or later</span>
       </div>
       <ArmList rows={cold} wave={wave} active={active} />
-      {other.length > 0 && (
-        <>
-          <h3 className="mt-6 mb-2 text-sm font-medium text-muted">Not cold outreach</h3>
-          <ArmList rows={other} wave={wave} active={active} />
-        </>
-      )}
+      <ArmGroup title="Partners" rows={partners} wave={wave} active={active} />
+      <ArmGroup title="Buyer requests" rows={buyers} wave={wave} active={active} />
     </div>
+  );
+}
+
+/** A non-cold bucket with its own totals, kept out of cold rates. */
+function ArmGroup({ title, rows, wave, active }: { title: string; rows: ReturnType<typeof armRows>; wave: string; active: string }) {
+  if (!rows.length) return null;
+  const sum = (k: 'sent' | 'visited' | 'replied' | 'call') => rows.reduce((a, r) => a + r[k], 0);
+  return (
+    <>
+      <h3 className="mt-6 text-sm font-medium">{title}</h3>
+      <p className="mb-2 text-xs text-muted">
+        {sum('sent')} sent, {sum('visited')} visited, {sum('replied')} replied{sum('call') ? `, ${sum('call')} call` : ''}. Not in cold counts.
+      </p>
+      <ArmList rows={rows} wave={wave} active={active} />
+    </>
   );
 }
 

@@ -173,8 +173,11 @@ export function waveKey(s: Send): string {
 }
 
 /** Arms that are not cold outreach (buyer requests, partners): shown, never in cold rates. */
-export const NON_COLD_ARMS = new Set(['RFP-SPEC-REQUEST', 'PARTNER-CHANNEL']);
-export const isCold = (arm: string | null | undefined) => !NON_COLD_ARMS.has(arm ?? '');
+export type ArmKind = 'cold' | 'partner' | 'buyer';
+/** Pitch kinds (proposed site setting `outreach.arm_kinds`): partners and buyer requests never count in cold rates. */
+export const ARM_KINDS: Record<string, ArmKind> = { 'PARTNER-CHANNEL': 'partner', 'RFP-SPEC-REQUEST': 'buyer' };
+export const armKind = (arm: string | null | undefined): ArmKind => ARM_KINDS[arm ?? ''] ?? 'cold';
+export const isCold = (arm: string | null | undefined) => armKind(arm) === 'cold';
 
 export function waves(sends: Send[]): Array<{ id: string; label: string; count: number; latest: number }> {
   const m = new Map<string, { id: string; label: string; count: number; latest: number }>();
@@ -430,7 +433,7 @@ export function deriveTasks(x: TaskInput): { tasks: Task[]; upcoming: Upcoming[]
         ...(sig?.checked_our_email || pr?.sender_check ? [{ at: null, text: 'Checked that our email is real' }] : []),
         ...(pr && pr.confidence < 1 ? [{ at: null, text: `Match ${pct(pr.confidence)}: ${pr.reasons.slice(0, 2).join(', ')}` }] : []),
       ],
-      next: cold ? 'Follow up while it is fresh' : 'Check in on their request',
+      next: cold ? 'Follow up while it is fresh' : armKind(s?.arm) === 'partner' ? 'Check in with the partner' : 'Check in on their request',
       owner: 'Trevor',
       draft: {
         to: p.email,
@@ -563,7 +566,7 @@ export function deriveTasks(x: TaskInput): { tasks: Task[]; upcoming: Upcoming[]
         { at: null, text: `${plural(pg.conversions_here, 'conversion')} start here` },
       ],
       next: 'Fix the top of the page before the next wave lands',
-      owner: 'Gavin',
+      owner: 'Trevor',
       draft: null,
       crm: null,
       links: [{ label: 'Page scorecard', href: `#/site/page?p=${encodeURIComponent(sitePageKey(pg.path))}` }],
@@ -587,7 +590,7 @@ export function deriveTasks(x: TaskInput): { tasks: Task[]; upcoming: Upcoming[]
         .slice(0, 3)
         .map((p) => ({ at: null, text: `${pageLabel(p.path)}: ${((p.lcp ?? 0) / 1000).toFixed(1)}s` })),
       next: 'Under 2.5s is the bar; fix the slowest landing page first',
-      owner: 'Gavin',
+      owner: 'Trevor',
       draft: null,
       crm: null,
       links: [],
@@ -611,7 +614,7 @@ export function deriveTasks(x: TaskInput): { tasks: Task[]; upcoming: Upcoming[]
       headline: text,
       evidence: sample ? [{ at: null, text: `Sample: ${sample[1]!.replace(/\s*\/\s*/g, ' vs ')} visits` }] : [],
       next: i.category === 'Mobile' ? 'Check the home page on a phone before the next wave' : 'Look into it',
-      owner: 'Gavin',
+      owner: 'Trevor',
       draft: null,
       crm: null,
       links: [{ label: i.page ? 'Page scorecard' : 'Site problems', href: i.page ? `#/site/page?p=${encodeURIComponent(sitePageKey(i.page))}` : '#/site/problems' }],
@@ -655,13 +658,13 @@ export function countBy<T>(xs: T[], f: (x: T) => string): Array<[string, number]
 
 // ---- wave ------------------------------------------------------------------------------
 
-export type ArmRow = { arm: string; cold: boolean; sent: number; visited: number; engaged: number; replied: number; door: number; call: number; pending: number };
+export type ArmRow = { arm: string; kind: ArmKind; cold: boolean; sent: number; visited: number; engaged: number; replied: number; door: number; call: number; pending: number };
 
 export function armRows(people: Person[]): ArmRow[] {
   const m = new Map<string, ArmRow>();
   for (const p of people) {
     const arm = p.sends[0]?.arm ?? p.sends[0]?.campaign ?? 'No arm';
-    const r = m.get(arm) ?? { arm, cold: isCold(arm), sent: 0, visited: 0, engaged: 0, replied: 0, door: 0, call: 0, pending: 0 };
+    const r = m.get(arm) ?? { arm, kind: armKind(arm), cold: isCold(arm), sent: 0, visited: 0, engaged: 0, replied: 0, door: 0, call: 0, pending: 0 };
     if (p.stage < 0) r.pending++;
     else {
       r.sent++;
