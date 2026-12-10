@@ -7,7 +7,7 @@ import { isHidden, useLocal } from './lib/local';
 import { useRoute } from './lib/route';
 import { ACT_NOW } from './lib/model';
 import { Entity } from './views/Entity';
-import { Explore } from './views/Explore';
+import { Site } from './views/Site';
 import { Inbox } from './views/Inbox';
 import { Outreach } from './views/Outreach';
 import { Today } from './views/Today';
@@ -48,8 +48,9 @@ function App() {
     case 'inbox':
       view = <Inbox />;
       break;
+    case 'site':
     case 'explore':
-      view = <Explore section={rest[0]} />;
+      view = <Site section={rest[0]} key={rest[0] === 'page' ? 'page' : 'site'} />;
       break;
     default:
       view = <p className="text-muted">Nothing here. <a className="link" href="#/">Back to today</a></p>;

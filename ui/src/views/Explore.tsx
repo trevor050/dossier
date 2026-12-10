@@ -16,26 +16,29 @@ const SECTIONS = [
 ] as const;
 type Section = (typeof SECTIONS)[number]['id'];
 
-export function Explore({ section }: { section: string | undefined }) {
+/** Raw tables. Embedded under Site > Raw (`#/site/raw?t=sources|pages|quality`). */
+export function Explore({ section, embedded }: { section: string | undefined; embedded?: boolean }) {
   const route = useRoute();
-  const range = (route.query.get('r') as Range) || '30d';
-  const sec: Section = (SECTIONS.find((s) => s.id === section)?.id ?? 'visits') as Section;
+  const range = (route.query.get('r') as Range) || (embedded ? '90d' : '30d');
+  const sections = embedded ? SECTIONS.filter((s) => s.id !== 'visits') : SECTIONS;
+  const sec: Section = (sections.find((s) => s.id === section)?.id ?? sections[0]!.id) as Section;
+  const hrefOf = (id: string) => (embedded ? `#/site/raw?t=${id}${range !== '90d' ? `&r=${range}` : ''}` : `#/explore/${id}${range !== '30d' ? `?r=${range}` : ''}`);
   return (
     <div>
       <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
-        <nav aria-label="Explore" className="flex gap-1 overflow-x-auto [scrollbar-width:none]">
-          {SECTIONS.map((s) => (
+        <nav aria-label="Raw tables" className="flex gap-1 overflow-x-auto [scrollbar-width:none]">
+          {sections.map((s) => (
             <a
               key={s.id}
-              href={`#/explore/${s.id}${range !== '30d' ? `?r=${range}` : ''}`}
+              href={hrefOf(s.id)}
               aria-current={sec === s.id ? 'page' : undefined}
-              className={cx('rounded-[var(--radius-input)] px-3 py-1.5 text-md whitespace-nowrap', sec === s.id ? 'bg-paper-2 font-semibold' : 'text-muted hover:text-ink')}
+              className={cx('rounded-[var(--radius-input)] px-3 py-1.5 whitespace-nowrap', embedded ? 'text-sm' : 'text-md', sec === s.id ? (embedded ? 'font-semibold text-ink underline decoration-ink underline-offset-6' : 'bg-paper-2 font-semibold') : 'text-muted hover:text-ink')}
             >
               {s.label}
             </a>
           ))}
         </nav>
-        <Segmented<Range>
+        {!embedded && <Segmented<Range>
           label="Date range"
           value={range}
           onChange={(v) => patchQuery({ r: v === '30d' ? null : v })}
@@ -45,7 +48,7 @@ export function Explore({ section }: { section: string | undefined }) {
             { value: '30d', label: '30 days' },
             { value: '90d', label: '90 days' },
           ]}
-        />
+        />}
       </div>
       {sec === 'visits' && <Visits range={range} />}
       {sec === 'pages' && <Pages range={range} />}
@@ -121,7 +124,7 @@ function Visits({ range }: { range: Range }) {
         <div className="mt-10 mb-3 flex flex-wrap items-center justify-between gap-3">
           <h2 className="font-medium">{sid ? 'One visit' : 'Latest visits'}</h2>
           {sid ? (
-            <a href="#/explore/visits" className="link text-sm text-muted">
+            <a href="#/site/visits" className="link text-sm text-muted">
               Show all visits
             </a>
           ) : (

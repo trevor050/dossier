@@ -176,7 +176,7 @@ function Timeline({ people, inbox }: { people: Person[]; inbox: InboxItem[] }) {
         kind: 'visit',
         title: `Visited, ${plural(v.views, 'page')}, ${secs(v.engaged)}`,
         detail: v.timeline.map((x) => x.text).slice(0, 6).join(', '),
-        href: `#/explore/visits?sid=${encodeURIComponent(v.sid)}`,
+        href: `#/site/visits?sid=${encodeURIComponent(v.sid)}`,
       });
     }
     for (const m of inbox) {

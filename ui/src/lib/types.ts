@@ -209,8 +209,10 @@ export type AcquisitionData = {
 };
 
 export type QualityData = {
-  vitals: Array<{ metric: string; p75: number | null; good: number; poor: number; samples: number }>;
-  vitals_by_page: Array<{ path: string; lcp: number | null; loads: number }>;
+  vitals: Array<{ metric: string; p75: number | null; good: number; poor: number; samples: number; mobile?: number | null; mobile_samples?: number; desktop?: number | null; desktop_samples?: number }>;
+  vitals_by_page: Array<{ path: string; lcp: number | null; inp?: number | null; loads: number }>;
+  errors?: Array<{ message?: string; key?: string; count?: number; visits?: number; page?: string; path?: string }>;
+  not_found?: Array<{ path?: string; key?: string; visits?: number; count?: number; internal?: number; referrers?: Array<{ key: string; visits: number }> }>;
 };
 
 export type Range = 'today' | '7d' | '30d' | '90d' | 'all';

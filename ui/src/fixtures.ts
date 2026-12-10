@@ -168,29 +168,54 @@ function trend(mode: Mode) {
 
 function stories(mode: Mode, sends: Send[]): Story[] {
   if (mode === 'empty') return [];
-  const paths = [
-    ['/', 'Home'], ['/packages', 'Packages'], ['/scan', 'Scan'], ['/about', 'About'], ['/contact', 'Contact'], ['/services/managed-security', 'Managed security'],
-  ] as const;
-  return Array.from({ length: mode === 'worst' ? 40 : 18 }, (_, i) => {
-    const start = NOW - i * 3.3 * 3600_000;
+  // A believable small site: most visits land on Home and leave; a few read on, some convert.
+  const R = (n: number) => {
+    seed = (seed * 16807) % 2147483647;
+    return Math.floor((seed / 2147483647) * n);
+  };
+  seed = 99;
+  const next: Record<string, Array<[string, string]>> = {
+    '/': [['/about', 'About'], ['/packages', 'Packages'], ['/services/managed-security', 'Managed security'], ['/scan', 'Scan'], ['/contact', 'Contact']],
+    '/about': [['/contact', 'Contact'], ['/packages', 'Packages'], ['/', 'Home']],
+    '/packages': [['/contact', 'Contact'], ['/assessment', 'Assessment'], ['/', 'Home']],
+    '/services/managed-security': [['/packages', 'Packages'], ['/contact', 'Contact'], ['/services/phishing-training', 'Phishing training']],
+    '/services/phishing-training': [['/contact', 'Contact'], ['/packages', 'Packages']],
+    '/scan': [['/contact', 'Contact'], ['/packages', 'Packages']],
+    '/assessment': [['/contact', 'Contact']],
+    '/contact': [['/', 'Home']],
+  };
+  const n = mode === 'worst' ? 420 : 160;
+  return Array.from({ length: n }, (_, i) => {
+    const start = NOW - (i / n) * 85 * DAY - R(3600_000);
+    const mobile = R(10) < 3;
     const steps: Story['steps'] = [];
-    const k = 1 + (i % 4);
-    for (let j = 0; j < (mode === 'worst' && i === 0 ? 24 : k); j++) {
-      const [path, label] = paths[(i + j) % paths.length]!;
-      steps.push({ kind: 'page', ts: iso(start + j * 40_000), path, label, seconds: 10 + ((i * 7 + j * 11) % 80), scroll: (i * 17 + j * 23) % 100 });
+    let path: string = R(10) < 8 ? '/' : pick(['/about', '/packages', '/scan', '/contact', '/services/managed-security']);
+    let label = path === '/' ? 'Home' : (Object.values(next).flat().find(([p]) => p === path)?.[1] ?? 'Page');
+    let t = start;
+    const depth = R(10) < 6 ? 1 : 1 + R(4) + (mode === 'worst' && i === 0 ? 20 : 0);
+    for (let j = 0; j < depth; j++) {
+      const quick = j === depth - 1 && depth === 1 && R(10) < (mobile ? 7 : 4);
+      const seconds = R(30) === 0 ? null : quick ? R(9) : 8 + R(120);
+      steps.push({ kind: 'page', ts: iso(t), path, label, seconds, scroll: null });
+      t += ((seconds ?? 20) + 2) * 1000;
+      const opts = next[path] ?? next['/']!;
+      [path, label] = opts[R(opts.length)]!;
     }
-    if (i % 5 === 2) steps.push({ kind: 'event', ts: iso(start + k * 40_000), type: 'contact', label: 'Contact form sent', detail: null, conversion: true });
-    const s = sends[i * 3];
+    const lastPath = (steps[steps.length - 1] as { path: string }).path;
+    const converts = (lastPath === '/contact' && R(3) === 0) || (lastPath === '/scan' && R(2) === 0);
+    if (converts) steps.push({ kind: 'event', ts: iso(t), type: lastPath === '/scan' ? 'scan' : 'contact', label: lastPath === '/scan' ? 'Scanner search' : 'Contact form sent', detail: null, conversion: true });
+    const sx = sends[i % Math.max(1, sends.length)];
+    const target = R(10) < 2;
     return {
       sid: `fx-${i}`,
       vid: `fxv-${i}`,
       start: iso(start),
-      last: iso(start + k * 40_000),
-      engaged: 15 + ((i * 29) % 200),
-      who: { name: i % 6 === 1 && s ? s.name : null, org: i % 3 === 0 ? (s?.org ?? 'Example Fiber') : null, segment: i % 3 === 0 ? 'target' : 'unknown', segment_label: null, place: pick(['Morristown, NJ', 'Newton, NJ', 'NJ', 'US']), device: pick(['desktop, Chrome on Windows', 'mobile, Safari on iOS']), returning: i % 4 === 0 },
-      source: { channel: pick(['Direct', 'Search', 'Email']), source: null, label: pick(['Direct', 'Google search', 'Email']) },
+      last: iso(t),
+      engaged: steps.reduce((a, x) => a + (x.kind === 'page' ? (x.seconds ?? 0) : 0), 0),
+      who: { name: target && R(4) === 0 && sx ? sx.name : null, org: target ? (sx?.org ?? 'Example Regional Network') : null, segment: target ? 'target' : 'unknown', segment_label: null, place: pick(['Morristown, NJ', 'Newton, NJ', 'NJ', 'US']), device: mobile ? 'mobile · Safari on iOS' : 'desktop · Chrome on Windows', returning: R(5) === 0 },
+      source: { channel: 'Direct', source: null, label: pick(['Direct', 'Google search', 'Email', 'LinkedIn']) },
       steps,
-      conversions: i % 5 === 2 ? ['Contact form sent'] : [],
+      conversions: converts ? [lastPath === '/scan' ? 'Scanner search' : 'Contact form sent'] : [],
     };
   });
 }
@@ -260,9 +285,43 @@ export function fixture(route: string, params: Record<string, string | number | 
     case 'analytics.visits': {
       let st = stories(mode, d.sends);
       if (params.sid) st = st.filter((s) => s.sid === params.sid);
+      if (params.seg === 'target') st = st.filter((s) => s.who.segment === 'target');
       const off = Number(params.offset ?? 0);
       return { total: st.length, summary: { visits: st.length, people: st.length, median_engaged: 40, pages_per_visit: 2.1, converted: 3 }, stories: st.slice(off, off + 20), offset: off } satisfies VisitsData;
     }
+    case 'analytics.attention':
+      return {
+        total: 160,
+        sections_since: null,
+        strips:
+          mode === 'empty'
+            ? []
+            : [
+                { path: '/', n: 48, sections: ['Hero', 'Who we protect', 'How it works', 'Packages preview', 'Team', 'Start with a free check'].map((label, i) => ({ order: i + 1, key: label.toLowerCase(), label, seen_share: [1, 0.62, 0.41, 0.27, 0.19, 0.12][i]!, median_seconds: [11, 7, 9, 6, 4, 3][i]! })) },
+                { path: '/packages', n: 20, sections: ['Four packages', 'Basic', 'Standard', 'Complete', 'Pricing', 'How districts buy'].map((label, i) => ({ order: i + 1, key: label.toLowerCase(), label, seen_share: [1, 0.85, 0.6, 0.45, 0.2, 0.1][i]!, median_seconds: [6, 12, 9, 8, 14, 5][i]! })) },
+                { path: '/about', n: 3, sections: ['The people who watch you', 'Team', 'Partners'].map((label, i) => ({ order: i + 1, key: label.toLowerCase(), label, seen_share: [1, 0.67, 0.33][i]!, median_seconds: [4, 30, 3][i]! })) },
+              ],
+      };
+    case 'analytics.page':
+      return {
+        path: params.path,
+        from: [{ key: 'Direct (entry)', visits: 60 }, { key: 'Search · google (entry)', visits: 14 }, { key: '/about', visits: 6 }],
+        next: [],
+        clicks: [{ label: 'Book a free check', target: '/contact', type: 'link', clicks: 9, visits: 8 }, { label: 'Open menu', target: '(button)', type: 'button', clicks: 6, visits: 5 }],
+        vitals: [],
+      };
+    case 'deploys':
+      return mode === 'empty'
+        ? { deploys: [], commits: [] }
+        : {
+            deploys: [{ at: iso(NOW - 6 * DAY), sha: 'f00dfeed' }, { at: iso(NOW - 20 * DAY), sha: 'c0ffee12' }],
+            commits: [
+              { at: iso(NOW - 6.2 * DAY), sha: 'f00dfeed', title: 'Home: lead with the free check above the fold', files: ['src/app/page.tsx', 'src/components/Hero.tsx'] },
+              { at: iso(NOW - 20.3 * DAY), sha: 'c0ffee12', title: 'Packages: show prices on the first screen', files: ['src/app/packages/page.tsx'] },
+              { at: iso(NOW - 40 * DAY), sha: 'beadfeed', title: 'Shared header and footer refresh', files: ['src/components/Nav.tsx'] },
+              { at: iso(NOW - 41 * DAY), sha: 'deadbeef', title: 'CI: split e2e runners', files: ['.github/workflows/ci.yml'] },
+            ],
+          };
     default:
       return {};
   }

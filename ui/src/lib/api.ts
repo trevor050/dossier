@@ -13,6 +13,7 @@ import type {
   SendAnalytics,
   VisitsData,
 } from './types';
+import type { Strip } from './site';
 
 /** `?fixtures=1` (or VITE_FIXTURES=1) serves synthetic data; `?fixtures=worst` the stress set. */
 export const fixtureMode: 'off' | 'demo' | 'worst' | 'empty' = (() => {
@@ -66,17 +67,65 @@ export const useCampaigns = () =>
   useQuery({ queryKey: ['campaigns'], queryFn: () => get<CampaignsData>('campaigns', { range: 'all' }), staleTime: STALE });
 export const useInbox = (q?: string) =>
   useQuery({ queryKey: ['inbox', q ?? ''], queryFn: () => get<InboxData>('inbox', { q, limit: 100 }), staleTime: STALE });
-export const useOverview = (range: Range) =>
-  useQuery({ queryKey: ['overview', range], queryFn: () => get<OverviewData>('analytics.overview', { range }), staleTime: STALE });
-export const useContent = (range: Range) =>
-  useQuery({ queryKey: ['content', range], queryFn: () => get<ContentData>('analytics.content', { range }), staleTime: STALE });
-export const useAcquisition = (range: Range) =>
-  useQuery({ queryKey: ['acquisition', range], queryFn: () => get<AcquisitionData>('analytics.acquisition', { range }), staleTime: STALE });
-export const useQuality = (range: Range) =>
-  useQuery({ queryKey: ['quality', range], queryFn: () => get<QualityData>('analytics.quality', { range }), staleTime: STALE });
+export const useOverview = (range: Range, seg?: string) =>
+  useQuery({ queryKey: ['overview', range, seg ?? ''], queryFn: () => get<OverviewData>('analytics.overview', { range, seg }), staleTime: STALE });
+export const useContent = (range: Range, seg?: string) =>
+  useQuery({ queryKey: ['content', range, seg ?? ''], queryFn: () => get<ContentData>('analytics.content', { range, seg }), staleTime: STALE });
+export const useAcquisition = (range: Range, seg?: string) =>
+  useQuery({ queryKey: ['acquisition', range, seg ?? ''], queryFn: () => get<AcquisitionData>('analytics.acquisition', { range, seg }), staleTime: STALE });
+export const useQuality = (range: Range, seg?: string) =>
+  useQuery({ queryKey: ['quality', range, seg ?? ''], queryFn: () => get<QualityData>('analytics.quality', { range, seg }), staleTime: STALE });
 export const useVisits = (range: Range, filters: { q?: string; org?: string; pg?: string; src?: string; seg?: string; sid?: string; qt?: string; offset?: number } = {}) =>
   useQuery({
     queryKey: ['visits', range, filters],
     queryFn: () => get<VisitsData>('analytics.visits', { range, ...filters }),
     staleTime: STALE,
+  });
+
+/** Every visit in range (the visits route pages by 40). The prototype's raw material for the Site model. */
+export const useAllVisits = (range: Range, seg?: string) =>
+  useQuery({
+    queryKey: ['all-visits', range, seg ?? ''],
+    queryFn: async () => {
+      const first = await get<VisitsData>('analytics.visits', { range, seg });
+      const stories = [...first.stories];
+      while (stories.length < first.total && stories.length < 2000) {
+        const next = await get<VisitsData>('analytics.visits', { range, seg, offset: stories.length });
+        if (!next.stories.length) break;
+        stories.push(...next.stories);
+      }
+      return { total: first.total, summary: first.summary, stories };
+    },
+    staleTime: 5 * STALE,
+  });
+
+export type AttentionData = { total: number; strips: Strip[]; sections_since: string | null };
+export const useAttention = (range: Range, seg?: string, pg?: string) =>
+  useQuery({ queryKey: ['attention', range, seg ?? '', pg ?? ''], queryFn: () => get<AttentionData>('analytics.attention', { range, seg, pg }), staleTime: STALE });
+
+export type PageDetail = {
+  path: string;
+  from: Array<{ key: string; visits: number }>;
+  next: Array<{ key: string; visits: number }>;
+  clicks: Array<{ label: string; target: string; type: string; clicks: number; visits: number }>;
+  vitals: Array<{ metric: string; p75: number | null; samples: number }>;
+};
+export const usePageDetail = (path: string | null, range: Range, seg?: string) =>
+  useQuery({ queryKey: ['page', path, range, seg ?? ''], queryFn: () => get<PageDetail>('analytics.page', { path: path!, range, seg }), enabled: !!path, staleTime: STALE });
+
+export type DeploysRaw = { deploys: Array<{ at: string; sha: string }>; commits: Array<{ at: string; sha: string; title: string; files: string[] }> };
+export const useDeploys = () =>
+  useQuery({
+    queryKey: ['deploys'],
+    queryFn: async (): Promise<DeploysRaw> => {
+      if (fixtureMode !== 'off') {
+        const { fixture } = await import('../fixtures');
+        return fixture('deploys', {}, fixtureMode) as DeploysRaw;
+      }
+      const res = await fetch(import.meta.env.DEV ? '/__dev/deploys' : `${BASE}?api=deploys&site=${SITE}`);
+      if (!res.ok) throw new ApiError(res.status, 'Deploy history unavailable');
+      return res.json() as Promise<DeploysRaw>;
+    },
+    staleTime: 10 * STALE,
+    retry: 0,
   });

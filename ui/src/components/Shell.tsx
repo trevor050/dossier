@@ -10,8 +10,8 @@ import { Menu, cx } from './ui';
 const NAV = [
   { id: 'today', label: 'Today', href: '#/', icon: CheckSquare },
   { id: 'outreach', label: 'Outreach', href: '#/outreach', icon: Send },
+  { id: 'site', label: 'Site', href: '#/site', icon: BarChart3 },
   { id: 'inbox', label: 'Inbox', href: '#/inbox', icon: Inbox },
-  { id: 'explore', label: 'Explore', href: '#/explore', icon: BarChart3 },
 ] as const;
 
 export function Shell({ children, counts }: { children: ReactNode; counts: Partial<Record<string, number>> }) {

@@ -2,10 +2,73 @@ import { useMemo, useState } from 'react';
 import { Button, Empty, ErrorNote, ListSkeleton, PageHead, Segmented, StageTrack, cx } from '../components/ui';
 import { useGraph } from '../lib/data';
 import { ago, day, plural, secs } from '../lib/format';
-import { armRows, isCold, STAGES, waveKey, waves, type Graph, type Person } from '../lib/model';
+import { armRows, isCold, STAGES, waveKey, waves, type Graph, type Person, type Status } from '../lib/model';
 import { href, patchQuery, useRoute } from '../lib/route';
 
 type StageFilter = 'all' | 'moving' | 'replied' | 'quiet' | 'planned' | 'out';
+
+/** One board row: an organization (or a lone person with no org) with everyone from it in this wave. */
+type OrgRow = {
+  key: string;
+  name: string;
+  href: string;
+  people: Person[];
+  /** Hottest person. */
+  lead: Person;
+  /** Person furthest along, for the stage label. */
+  furthest: Person;
+  facts: boolean[];
+  stage: number;
+  status: Status;
+  heat: number;
+  arms: string[];
+  visits: number;
+  engaged: number;
+  scanned: boolean;
+  lastVisit: string | null;
+};
+
+const armOf = (p: Person) => p.sends[0]?.arm ?? p.sends[0]?.campaign ?? 'No arm';
+
+function groupOrgs(people: Person[]): OrgRow[] {
+  const by = new Map<string, Person[]>();
+  for (const p of people) {
+    const k = p.orgKey ?? `~${p.key}`;
+    const xs = by.get(k);
+    if (xs) xs.push(p);
+    else by.set(k, [p]);
+  }
+  const rows: OrgRow[] = [];
+  for (const [key, xs] of by) {
+    const ps = [...xs].sort((a, b) => b.heat - a.heat);
+    const lead = ps[0];
+    if (!lead) continue;
+    const furthest = ps.reduce((a, p) => (p.stage > a.stage ? p : a), lead);
+    const orgKey = lead.orgKey;
+    const last = ps
+      .map((p) => p.signal?.last_visit ?? p.prospect?.last ?? null)
+      .filter((x): x is string => !!x)
+      .sort((a, b) => Date.parse(b) - Date.parse(a))[0];
+    rows.push({
+      key,
+      name: ps.find((p) => p.org)?.org ?? lead.name ?? lead.email ?? 'Unknown',
+      href: orgKey ? `#/org/${encodeURIComponent(orgKey)}` : `#/person/${encodeURIComponent(lead.key)}`,
+      people: ps,
+      lead,
+      furthest,
+      facts: ps.reduce<boolean[]>((a, p) => a.map((v, i) => v || !!p.facts[i]), STAGES.map(() => false)),
+      stage: furthest.stage,
+      status: ps.every((p) => p.status === 'out') ? 'out' : ps.every((p) => p.status === 'planned') ? 'planned' : 'active',
+      heat: Math.max(...ps.map((p) => p.heat)),
+      arms: [...new Set(ps.map(armOf))],
+      visits: ps.reduce((n, p) => n + Math.max(p.signal?.visits ?? 0, p.prospect?.visits ?? 0), 0),
+      engaged: ps.reduce((n, p) => n + Math.max(p.signal?.engaged_seconds ?? 0, p.prospect?.engaged ?? 0), 0),
+      scanned: ps.some((p) => p.signal?.scanned_own_domain),
+      lastVisit: last ?? null,
+    });
+  }
+  return rows.sort((a, b) => b.heat - a.heat);
+}
 
 function peopleInWave(graph: Graph, wave: string): Person[] {
   return [...graph.people.values()].filter((p) => p.sends.some((s) => waveKey(s) === wave));
@@ -20,9 +83,9 @@ export function Outreach() {
   const sf = (route.query.get('s') as StageFilter) || 'all';
   const people = useMemo(() => (graph ? peopleInWave(graph, wave).sort((a, b) => b.heat - a.heat) : []), [graph, wave]);
   const arms = useMemo(() => armRows(people), [people]);
-  const inArm = arm ? people.filter((p) => (p.sends[0]?.arm ?? p.sends[0]?.campaign ?? 'No arm') === arm) : people;
-  const filtered = inArm.filter((p) => {
-    switch (sf) {
+  const inArm = arm ? people.filter((p) => armOf(p) === arm) : people;
+  const match = (f: StageFilter) => (p: Person) => {
+    switch (f) {
       case 'moving':
         return p.status === 'active' && p.stage >= 1 && p.stage < 3;
       case 'replied':
@@ -36,8 +99,11 @@ export function Outreach() {
       default:
         return true;
     }
-  });
-  const c = (f: (p: Person) => boolean) => inArm.filter(f).length;
+  };
+  const rows = useMemo(() => groupOrgs(inArm.filter(match(sf))), [inArm, sf]);
+  const allRows = useMemo(() => groupOrgs(inArm), [inArm]);
+  /** Rows (organizations) per filter, so the counts match what the board lists. */
+  const c = (f: StageFilter) => (f === 'all' ? allRows.length : groupOrgs(inArm.filter(match(f))).length);
 
   if (error) return <ErrorNote error={error} retry={refetch} />;
   const label = all.find((w) => w.id === wave)?.label ?? 'Outreach';
@@ -46,7 +112,7 @@ export function Outreach() {
     <div>
       <PageHead
         title={label}
-        sub={loading ? ' ' : `${plural(people.length, 'prospect')}${arm ? `, ${arm}` : ''}`}
+        sub={loading ? ' ' : `${plural(people.length, 'prospect')} at ${plural(groupOrgs(people).length, 'organization')}${arm ? `, ${arm}` : ''}`}
         right={
           all.length > 1 ? (
             <label className="flex items-center gap-2 text-sm">
@@ -84,12 +150,12 @@ export function Outreach() {
                 value={sf}
                 onChange={(v) => patchQuery({ s: v === 'all' ? null : v })}
                 options={[
-                  { value: 'all', label: 'All', count: inArm.length },
-                  { value: 'moving', label: 'Visited, no reply', count: c((p) => p.status === 'active' && p.stage >= 1 && p.stage < 3) },
-                  { value: 'replied', label: 'Replied', count: c((p) => p.stage >= 3) },
-                  { value: 'quiet', label: 'No response', count: c((p) => p.status === 'active' && p.stage === 0) },
-                  { value: 'planned', label: 'Not sent', count: c((p) => p.status === 'planned') },
-                  { value: 'out', label: 'Out', count: c((p) => p.status === 'out') },
+                  { value: 'all', label: 'All', count: c('all') },
+                  { value: 'moving', label: 'Visited, no reply', count: c('moving') },
+                  { value: 'replied', label: 'Replied', count: c('replied') },
+                  { value: 'quiet', label: 'No response', count: c('quiet') },
+                  { value: 'planned', label: 'Not sent', count: c('planned') },
+                  { value: 'out', label: 'Out', count: c('out') },
                 ]}
               />
               {arm && (
@@ -98,7 +164,15 @@ export function Outreach() {
                 </a>
               )}
             </div>
-            {filtered.length === 0 ? <Empty title="Nobody at this stage." /> : <Board people={filtered} />}
+            {rows.length === 0 ? (
+              <Empty title="Nobody at this stage." />
+            ) : sf === 'all' ? (
+              <Folded key={`${wave}|${arm}`} rows={rows} />
+            ) : sf === 'quiet' || sf === 'planned' || sf === 'out' ? (
+              <Compact rows={rows} kind={sf} />
+            ) : (
+              <Board key={`${wave}|${arm}|${sf}`} rows={rows} />
+            )}
           </section>
           <aside aria-labelledby="arms-h" className="min-w-0">
             <Arms rows={arms} wave={wave} active={arm} />
@@ -132,9 +206,69 @@ function Funnel({ people }: { people: Person[] }) {
   );
 }
 
-function Board({ people: all }: { people: Person[] }) {
+/** Default layout: orgs with activity as full rows, then one disclosure each for quiet, not sent and out. */
+function Folded({ rows }: { rows: OrgRow[] }) {
+  const active = rows.filter((r) => r.status === 'active' && r.stage >= 1);
+  const quiet = rows.filter((r) => r.status === 'active' && r.stage < 1);
+  const planned = rows.filter((r) => r.status === 'planned');
+  const out = rows.filter((r) => r.status === 'out');
+  const total = rows.length;
+  return (
+    <div>
+      {active.length > 0 ? (
+        <Board rows={active} />
+      ) : (
+        <p className="border-b border-rule py-4 text-sm text-muted">No visits or replies yet from this wave.</p>
+      )}
+      <Fold rows={quiet} kind="quiet" summary={`${quiet.length} of ${plural(total, 'organization')} sent, no response yet`} />
+      <Fold rows={planned} kind="planned" summary={`${planned.length} of ${plural(total, 'organization')} drafted, not sent`} />
+      <Fold rows={out} kind="out" summary={`${out.length} of ${plural(total, 'organization')} out, bounced, opted out or do not contact`} />
+    </div>
+  );
+}
+
+function Fold({ rows, kind, summary }: { rows: OrgRow[]; kind: 'quiet' | 'planned' | 'out'; summary: string }) {
+  if (rows.length === 0) return null;
+  return (
+    <details className="group border-b border-rule">
+      <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 py-3 text-sm text-muted hover:text-ink [&::-webkit-details-marker]:hidden">
+        <svg viewBox="0 0 16 16" aria-hidden className="size-3.5 shrink-0 transition-transform group-open:rotate-90">
+          <path d="M6 3.5 10.5 8 6 12.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+        <span className="min-w-0">{summary}</span>
+      </summary>
+      <Compact rows={rows} kind={kind} />
+    </details>
+  );
+}
+
+/** Quiet, planned and out orgs: one hairline row each, no stage track. */
+function Compact({ rows, kind }: { rows: OrgRow[]; kind: 'quiet' | 'planned' | 'out' }) {
+  return (
+    <ul className="divide-y divide-rule border-t border-rule pb-1">
+      {rows.map((r) => {
+        const detail = kind === 'out' ? r.furthest.outReason : kind === 'planned' ? `Planned ${day(r.lead.sends[0]?.planned_at)}` : r.arms.join(', ');
+        return (
+          <li key={r.key} className="flex items-baseline justify-between gap-4 py-2 pl-5 text-sm">
+            <span className="min-w-0 truncate">
+              <a href={r.href} className="font-medium hover:underline hover:decoration-rule-2 hover:underline-offset-3">
+                {r.name}
+              </a>
+              <span className="ml-2 text-muted">{person(r)}</span>
+            </span>
+            <span className="max-w-[45%] shrink-0 truncate text-muted max-sm:max-w-[35%]">{detail}</span>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+const person = (r: OrgRow) => [r.lead.name, r.lead.title].filter(Boolean).join(', ') || r.lead.email || '';
+
+function Board({ rows: all }: { rows: OrgRow[] }) {
   const [n, setN] = useState(30);
-  const people = all.slice(0, n);
+  const rows = all.slice(0, n);
   return (
     <div>
       <div className="hidden grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)_9.5rem_minmax(0,1fr)] gap-4 border-b border-rule pb-2 text-sm text-muted md:grid">
@@ -144,32 +278,34 @@ function Board({ people: all }: { people: Person[] }) {
         <span>On the site</span>
       </div>
       <ul className="divide-y divide-rule border-b border-rule md:border-t-0">
-        {people.map((p) => {
-          const s = p.sends[0];
-          const sig = p.signal;
-          const visits = Math.max(sig?.visits ?? 0, p.prospect?.visits ?? 0);
-          const stageLabel = p.status === 'out' ? p.outReason : p.stage < 0 ? `Planned ${day(s?.planned_at)}` : (s?.stage && p.stage >= 3 ? s.stage : STAGES[p.stage]);
+        {rows.map((r) => {
+          const p = r.furthest;
+          const stageLabel = r.status === 'out' ? p.outReason : r.stage < 0 ? `Planned ${day(p.sends[0]?.planned_at)}` : p.sends[0]?.stage && r.stage >= 3 ? p.sends[0].stage : STAGES[r.stage];
+          const more = r.people.length - 1;
           return (
-            <li key={p.key} className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-4 gap-y-0.5 py-3 md:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)_9.5rem_minmax(0,1fr)] md:items-center">
+            <li key={r.key} className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-4 gap-y-0.5 py-3 md:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)_9.5rem_minmax(0,1fr)] md:items-center">
               <div className="min-w-0">
-                <a href={p.orgKey ? `#/org/${encodeURIComponent(p.orgKey)}` : `#/person/${encodeURIComponent(p.key)}`} className="block truncate font-medium hover:underline hover:decoration-rule-2 hover:underline-offset-3">
-                  {p.org ?? p.name ?? p.email}
+                <a href={r.href} className="block truncate font-medium hover:underline hover:decoration-rule-2 hover:underline-offset-3">
+                  {r.name}
                 </a>
-                <span className="block truncate text-sm text-muted">{[p.name, p.title].filter(Boolean).join(', ') || p.email}</span>
+                <span className="flex min-w-0 text-sm text-muted">
+                  <span className="truncate">{person(r)}</span>
+                  {more > 0 && <span className="ml-1.5 shrink-0 text-faint">+{more} more</span>}
+                </span>
               </div>
-              <span className="col-start-1 truncate text-sm text-muted md:col-start-auto md:text-ink-2">{s?.arm ?? s?.campaign ?? 'No arm'}</span>
+              <span className="col-start-1 truncate text-sm text-muted md:col-start-auto md:text-ink-2">{r.arms.join(', ')}</span>
               <div className="col-start-2 row-span-2 row-start-1 flex flex-col items-end gap-1.5 md:col-start-auto md:row-span-1 md:row-start-auto md:items-start">
-                <StageTrack stage={p.stage} facts={p.facts} out={p.status === 'out'} compact />
-                <span className={cx('text-sm', p.stage >= 4 ? 'font-medium text-accent-2' : p.status === 'out' ? 'text-faint' : 'text-ink-2')}>{stageLabel}</span>
+                <StageTrack stage={r.stage} facts={r.facts} out={r.status === 'out'} compact />
+                <span className={cx('text-sm', r.stage >= 4 ? 'font-medium text-accent-2' : r.status === 'out' ? 'text-faint' : 'text-ink-2')}>{stageLabel}</span>
               </div>
-              <span className={cx('col-span-2 text-sm text-muted md:col-span-1', !visits && p.stage < 3 && 'max-md:hidden')}>
-                {visits ? (
+              <span className={cx('col-span-2 text-sm text-muted md:col-span-1', !r.visits && r.stage < 3 && 'max-md:hidden')}>
+                {r.visits ? (
                   <>
-                    {plural(visits, 'visit')}, {secs(Math.max(sig?.engaged_seconds ?? 0, p.prospect?.engaged ?? 0))}
-                    {sig?.scanned_own_domain ? ', scanned domain' : ''}
-                    <span className="text-faint">, {ago(sig?.last_visit ?? p.prospect?.last)}</span>
+                    {plural(r.visits, 'visit')}, {secs(r.engaged)}
+                    {r.scanned ? ', scanned domain' : ''}
+                    <span className="text-faint">, {ago(r.lastVisit)}</span>
                   </>
-                ) : p.stage >= 3 ? (
+                ) : r.stage >= 3 ? (
                   <span>Replied, no tracked visit</span>
                 ) : (
                   <span className="text-faint">None</span>
