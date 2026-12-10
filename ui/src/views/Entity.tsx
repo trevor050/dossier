@@ -6,7 +6,7 @@ import { useGraph, useTasks } from '../lib/data';
 import { isHidden, useLocal } from '../lib/local';
 import { TaskRow } from './Today';
 import { day, dayTime, plural, secs } from '../lib/format';
-import { crmUrl, STAGES, waveKey, type Person } from '../lib/model';
+import { crmUrl, STAGES, waitingOf, waitingText, waveKey, type Person } from '../lib/model';
 import { waveLabel } from '../lib/format';
 import type { InboxItem } from '../lib/types';
 
@@ -59,6 +59,12 @@ export function Entity({ kind, id }: { kind: 'org' | 'person'; id: string }) {
             </span>
           </span>
         </div>
+        {people.map(waitingOf).filter(Boolean).slice(0, 1).map((w) => (
+          <p key="w" className={cx('mt-3 text-md', w!.on === 'us' ? 'font-medium' : 'text-ink-2')}>
+            {w!.on === 'us' && <span className="mr-1.5 text-accent-2">Next:</span>}
+            {waitingText(w!)}
+          </p>
+        ))}
         <div className="mt-4 flex flex-wrap gap-1">
           {crm && (
             <LinkButton href={crm} external className="border border-rule-2 bg-cotton text-ink">
@@ -140,6 +146,12 @@ function PersonCard({ p, link }: { p: Person; link: boolean }) {
         <dd className="truncate">{s ? waveLabel(waveKey(s)) : ''}</dd>
         <dt className="text-muted">Sender</dt>
         <dd className="truncate">{s?.sender || 'Unknown'}</dd>
+        {waitingOf(p) && (
+          <>
+            <dt className="text-muted">Next step</dt>
+            <dd className="break-words">{waitingText(waitingOf(p)!)}</dd>
+          </>
+        )}
         <dt className="text-muted">Attio stage</dt>
         <dd className="truncate">{s?.stage ?? 'None'}</dd>
         {p.signal && (
