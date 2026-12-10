@@ -1,9 +1,10 @@
 import { ChartNoAxesColumn, ChevronRight, Eye, FileText, GitCommitHorizontal, LayoutDashboard, Route, ShieldCheck, TriangleAlert } from 'lucide-react';
-import { useMemo, useState, type ReactNode } from 'react';
+import { useMemo, useState } from 'react';
 import { DailyBars } from '../components/DailyBars';
+import { VisitDetail, visitMeta } from '../components/VisitDetail';
 import { Empty, ErrorNote, ListSkeleton, Segmented, Skeleton, cx } from '../components/ui';
 import { fixtureMode, useSiteVisits, useCompare, useSiteReport, useDeploys, useOverview, usePageDetail, type DeploysRaw } from '../lib/api';
-import { TZ, ago, cleanLabel, clock, day, dayTime, int, pageLabel, plural, secs, sourceLabel } from '../lib/format';
+import { TZ, ago, cleanLabel, day, dayTime, int, pageLabel, plural, secs } from '../lib/format';
 import { patchQuery, useRoute } from '../lib/route';
 import { useLinkCodes } from '../lib/data';
 import {
@@ -789,15 +790,15 @@ function Visits({data}:{data:Data}) {
       {value:'deep',label:'Read more than one page or 30 s',count:summary?.deep??0},
       {value:'converted',label:'Converted',count:summary?.converted??0},
     ]}/>}
-    <LazyStories key={`${sid??''}:${filter}`} range={data.range} seg={data.seg} filters={{sid,mode:filter}}/>
+    <LazyStories key={`${sid??''}:${filter}`} range={sid?'all':data.range} seg={sid?undefined:data.seg} filters={{sid,mode:filter}} open={!!sid}/>
   </div>;
 }
-function LazyStories({range,seg,filters,highlight}:{range:Range;seg?:string;filters:{page_group?:string;path_id?:string;sid?:string;mode?:string};highlight?:string}) {
+function LazyStories({range,seg,filters,highlight,open}:{range:Range;seg?:string;filters:{page_group?:string;path_id?:string;sid?:string;mode?:string};highlight?:string;open?:boolean}) {
   const [offset,setOffset]=useState(0);
   const query=useSiteVisits(range,seg,filters,offset);
   if(query.isPending)return <ListSkeleton/>;
   if(query.error)return <ErrorNote error={query.error} retry={()=>{void query.refetch();}}/>;
-  return <div><StoryList stories={query.data.stories} highlight={highlight}/>
+  return <div><StoryList stories={query.data.stories} highlight={highlight} open={open}/>
     <div className="mt-3 flex gap-4 text-sm">
       {offset>0&&<button className="link" onClick={()=>setOffset(Math.max(0,offset-40))}>Previous visits</button>}
       {offset+40<query.data.total&&<button className="link" onClick={()=>setOffset(offset+40)}>Next visits ({int(query.data.total)} total)</button>}
@@ -806,24 +807,22 @@ function LazyStories({range,seg,filters,highlight}:{range:Range;seg?:string;filt
 }
 
 /** One line per visit: when, the page trail, then who and how long. Expands to the steps. */
-export function StoryList({ stories, highlight }: { stories: Story[]; highlight?: string }) {
+export function StoryList({ stories, highlight, open }: { stories: Story[]; highlight?: string; open?: boolean }) {
   const codes = useLinkCodes();
   if (!stories.length) return <p className="text-sm text-muted">No visits.</p>;
   return (
     <ul className="divide-y divide-rule border-y border-rule">
       {stories.map((s) => (
-        <StoryLine key={s.sid} s={s} highlight={highlight} codes={codes} />
+        <StoryLine key={s.sid} s={s} highlight={highlight} codes={codes} initial={!!open && stories.length === 1} />
       ))}
     </ul>
   );
 }
 
-function StoryLine({ s, highlight, codes }: { s: Story; highlight?: string; codes: Map<string, string> }) {
-  const [open, setOpen] = useState(false);
+function StoryLine({ s, highlight, codes, initial }: { s: Story; highlight?: string; codes: Map<string, string>; initial?: boolean }) {
+  const [open, setOpen] = useState(!!initial);
   const pages = s.steps.filter((x) => x.kind === 'page') as Array<Extract<Story['steps'][number], { kind: 'page' }>>;
   const trail = pages.filter((p, i) => p.path !== pages[i - 1]?.path);
-  const device = /mobile|ios|android/i.test(s.who.device ?? '') ? 'Phone' : /tablet|ipad/i.test(s.who.device ?? '') ? 'Tablet' : 'Desktop';
-  const meta: ReactNode[] = [s.who.name ?? s.who.org ?? null, s.who.place, device, sourceLabel(s.source.label, codes), s.engaged != null ? secs(s.engaged) : null, s.who.returning ? 'returning' : null].filter(Boolean);
   return (
     <li>
       <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open} className="grid w-full grid-cols-[4.5rem_minmax(0,1fr)] gap-x-3 py-2.5 text-left hover:bg-paper-2/60">
@@ -842,23 +841,10 @@ function StoryLine({ s, highlight, codes }: { s: Story; highlight?: string; code
             {trail.length > 7 && <span className="text-xs text-muted">+{trail.length - 7}</span>}
             {s.conversions.length > 0 && <span className="ml-1 font-medium text-accent-2">{s.conversions.join(', ')}</span>}
           </span>
-          <span className="mt-0.5 block truncate text-xs text-muted">{meta.join(', ')}</span>
+          <span className={cx('mt-0.5 block text-xs text-muted', !open && 'truncate')}>{visitMeta(s, codes)}</span>
         </span>
       </button>
-      {open && (
-        <ol className="mb-3 ml-[5.25rem] flex flex-col gap-1 border-l border-rule pl-4 text-sm">
-          {s.steps.map((x, i) => (
-            <li key={i} className="grid grid-cols-[4.5rem_minmax(0,1fr)_auto] gap-3">
-              <span className="num text-xs leading-5 text-muted">{clock(x.ts)}</span>
-              <span className={cx('min-w-0 break-words', x.kind === 'event' && 'text-muted', x.kind === 'event' && x.conversion && 'font-medium text-accent-2')}>
-                {x.kind === 'page' ? x.label || x.path : cleanLabel(`${x.label}${x.detail ? `: ${x.detail}` : ''}`)}
-              </span>
-              <span className="num text-xs leading-5 text-muted">{x.kind === 'page' && x.seconds != null ? secs(x.seconds) : ''}</span>
-            </li>
-          ))}
-          <li className="text-xs text-muted">{s.who.device}</li>
-        </ol>
-      )}
+      {open && <VisitDetail story={s} meta={false} className="mb-3" />}
     </li>
   );
 }

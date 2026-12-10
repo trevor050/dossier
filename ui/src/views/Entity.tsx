@@ -1,7 +1,8 @@
 import { CalendarClock, ExternalLink, Eye, MessageSquare, Reply, SearchX, Send } from 'lucide-react';
 import { useMemo } from 'react';
 import { CopyButton, Empty, ErrorNote, LinkButton, ListSkeleton, StagePath, cx } from '../components/ui';
-import { useInbox, useProspect } from '../lib/api';
+import { useInbox, useProspect, useVisitStories } from '../lib/api';
+import { VisitDetail } from '../components/VisitDetail';
 import { useGraph, useTasks } from '../lib/data';
 import { isHidden, useLocal } from '../lib/local';
 import { TaskRow } from './Today';
@@ -9,9 +10,9 @@ import { day, dayTime, plural, secs } from '../lib/format';
 import { crmUrl, progressOf, orgWaiting, waitingOf, waitingText, waveKey, type Person } from '../lib/model';
 import { WaitingLine } from './Outreach';
 import { waveLabel } from '../lib/format';
-import type { InboxItem } from '../lib/types';
+import type { InboxItem, Story } from '../lib/types';
 
-type Ev = { at: number; kind: 'send' | 'reply' | 'visit' | 'message' | 'planned'; title: string; detail?: string; who?: string; href?: string };
+type Ev = { at: number; kind: 'send' | 'reply' | 'visit' | 'message' | 'planned'; title: string; detail?: string; who?: string; href?: string; story?: Story };
 
 /** Organization (kind=org) or single person (kind=person): everything we know, one timeline. */
 export function Entity({ kind, id }: { kind: 'org' | 'person'; id: string }) {
@@ -157,6 +158,7 @@ function PersonCard({ p, link }: { p: Person; link: boolean }) {
 function Timeline({ people, inbox }: { people: Person[]; inbox: InboxItem[] }) {
   const pids = people.map((p) => p.prospect?.pid).filter(Boolean) as string[];
   const detail = useProspect(pids[0] ?? null);
+  const stories = useVisitStories((detail.data?.visits ?? []).slice(0, 8).map((v) => v.sid));
   const events = useMemo(() => {
     const ev: Ev[] = [];
     const emails = new Set(people.map((p) => p.email?.toLowerCase()).filter(Boolean));
@@ -172,11 +174,14 @@ function Timeline({ people, inbox }: { people: Person[]; inbox: InboxItem[] }) {
       }
     }
     for (const v of detail.data?.visits ?? []) {
+      const story = stories.get(v.sid);
+      const views = story ? story.steps.filter((x) => x.kind === 'page').length : v.views;
+      const engaged = story?.engaged ?? v.engaged;
       ev.push({
-        at: Date.parse(v.at),
+        at: Date.parse(story?.start ?? v.at),
         kind: 'visit',
-        title: `Visited, ${plural(v.views, 'page')}, ${secs(v.engaged)}`,
-        detail: v.timeline.map((x) => x.text).slice(0, 6).join(', '),
+        title: `Visited, ${plural(views, 'page')}, ${secs(engaged)}`,
+        story,
         href: `#/site/visits?sid=${encodeURIComponent(v.sid)}`,
       });
     }
@@ -186,7 +191,7 @@ function Timeline({ people, inbox }: { people: Person[]; inbox: InboxItem[] }) {
       ev.push({ at: Date.parse(m.at), kind: 'message', title: m.kind === 'chat' ? 'Chat' : `Form: ${m.topic_label ?? 'contact'}`, detail: m.preview, who: m.name ?? m.email ?? undefined, href: `#/inbox?id=${encodeURIComponent(m.key)}` });
     }
     return ev.filter((e) => Number.isFinite(e.at)).sort((a, b) => b.at - a.at);
-  }, [people, inbox, detail.data]);
+  }, [people, inbox, detail.data, stories]);
 
   if (events.length === 0) return <p className="text-sm text-muted">Nothing yet.</p>;
   return (
@@ -217,6 +222,7 @@ function Timeline({ people, inbox }: { people: Person[]; inbox: InboxItem[] }) {
               {e.who && e.kind !== 'send' && <span className="font-normal text-muted">, {e.who}</span>}
             </div>
             {e.detail && <div className="mt-0.5 break-words text-muted">{e.detail}</div>}
+            {e.story && <VisitDetail story={e.story} className="mt-2" />}
           </div>
         </li>
       ))}
