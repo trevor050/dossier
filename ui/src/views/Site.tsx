@@ -847,7 +847,7 @@ function StoryLine({ s, highlight, codes }: { s: Story; highlight?: string; code
       </button>
       {open && (
         <ol className="mb-3 ml-[5.25rem] flex flex-col gap-1 border-l border-rule pl-4 text-sm">
-          {s.steps.map((x, i) => (
+          {s.steps.filter((x) => !(x.kind === 'event' && (x.type === 'visit' || x.label === 'Visit'))).map((x, i) => (
             <li key={i} className="grid grid-cols-[4.5rem_minmax(0,1fr)_auto] gap-3">
               <span className="num text-xs leading-5 text-muted">{clock(x.ts)}</span>
               <span className={cx('min-w-0 break-words', x.kind === 'event' && 'text-muted', x.kind === 'event' && x.conversion && 'font-medium text-accent-2')}>

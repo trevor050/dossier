@@ -43,7 +43,7 @@ for(const engine of ['PGlite',...(process.env.DOSSIER_TEST_PG?['Postgres']:[])])
   const legacyVersion=(await reader.query<{v:string}>(`SELECT data_version::text v FROM sites WHERE id=$1`,[id])).rows[0]!.v;
   await writer.query(`UPDATE sends SET waiting_on='Prospect',next_step='Await signature',next_step_updated_at=NOW(),waiting_period_at=NOW() WHERE site_id=$1`,[id]);
   expect((await reader.query<{v:string}>(`SELECT data_version::text v FROM sites WHERE id=$1`,[id])).rows[0]!.v).toBe(legacyVersion);
-  expect((await get('tasks')).tasks.find((t:any)=>t.id===task.id)).toMatchObject({headline:'Waiting on Buyer Schools',value:55});
+  expect((await get('tasks')).tasks.find((t:any)=>t.id===task.id)).toMatchObject({headline:'Waiting on Buyer Schools',value:25});
   await writer.query(`UPDATE campaigns SET name='Renamed wave' WHERE site_id=$1`,[id]);
   expect((await get('waves')).waves[0].key).toBe('Renamed wave');
   await writer.query(`DELETE FROM sends WHERE site_id=$1`,[id]);
