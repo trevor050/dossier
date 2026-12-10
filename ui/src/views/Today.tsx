@@ -3,7 +3,7 @@ import { useMemo, useState } from 'react';
 import { ArmSnapshot } from './Outreach';
 import { Button, CopyButton, Empty, ErrorNote, LinkButton, ListSkeleton, Menu, Segmented, cx } from '../components/ui';
 import { useTasks } from '../lib/data';
-import { ago, day, dayTime, until } from '../lib/format';
+import { TZ, ago, day, dayTime, until } from '../lib/format';
 import { isHidden, setTask, useLocal, type TaskState } from '../lib/local';
 import { ACT_NOW, KIND_LABEL, TEAM, type Task } from '../lib/model';
 import { patchQuery, useRoute } from '../lib/route';
@@ -42,7 +42,7 @@ export function Today() {
             <h1 id="today-h" className="text-xl font-semibold tracking-[-0.02em]">
               Today
             </h1>
-            <p className="text-sm text-muted">{new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' })}</p>
+            <p className="text-sm text-muted">{new Date().toLocaleDateString('en-US', { timeZone: TZ, weekday: 'long', month: 'long', day: 'numeric' })}</p>
           </div>
           <Segmented<Filter>
             label="Filter tasks"

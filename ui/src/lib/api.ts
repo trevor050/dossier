@@ -132,3 +132,11 @@ export const useDeploys = () =>
     staleTime: 10 * STALE,
     retry: 0,
   });
+
+export type LinkRow = { id: string; slug: string; label: string | null };
+export const useLinks = () =>
+  useQuery({
+    queryKey: ['links'],
+    queryFn: async () => (fixtureMode !== 'off' ? { links: [] as LinkRow[] } : get<{ links: LinkRow[] }>('links')),
+    staleTime: 10 * STALE,
+  });

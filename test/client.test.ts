@@ -406,6 +406,10 @@ describe('click labels', () => {
       <button id="j"><input id="j2" value="typed"></button>`;
     const label = (id: string) => clickLabel(document.getElementById(id)!);
     expect(label('a')).toBe('See packages');
+    document.body.insertAdjacentHTML('beforeend', '<a id="blk" href="/about"><div>Our team</div><div>The people who answer</div></a><a id="inl" href="/"><span>Aen</span><span>Tech</span></a><button id="aria" aria-label="  Close menu ">x</button>');
+    expect(label('blk')).toBe('Our team The people who answer');
+    expect(label('inl')).toBe('AenTech');
+    expect(label('aria')).toBe('Close menu');
     expect(label('b')).toBe('Open chat');
     expect(label('c2')!.length).toBeLessThanOrEqual(60);
     expect(label('c2')!.endsWith('…')).toBe(true);

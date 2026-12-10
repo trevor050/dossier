@@ -3,8 +3,9 @@ import { useMemo, useState, type ReactNode } from 'react';
 import { DailyBars } from '../components/DailyBars';
 import { Empty, ErrorNote, ListSkeleton, Segmented, Skeleton, cx } from '../components/ui';
 import { useAllVisits, useAttention, useDeploys, useOverview, usePageDetail, useQuality, type DeploysRaw } from '../lib/api';
-import { ago, day, dayTime, int, pageLabel, plural, secs } from '../lib/format';
+import { TZ, ago, cleanLabel, clock, day, dayTime, int, pageLabel, plural, secs, sourceLabel } from '../lib/format';
 import { patchQuery, useRoute } from '../lib/route';
+import { useLinkCodes } from '../lib/data';
 import {
   KEY_PAGES,
   MIN_COMPARE,
@@ -352,7 +353,7 @@ function PageView({ data, range, pageKeyParam, keep }: { data: Data; range: Rang
           </div>
           <CountList title="Came from" rows={(detail.data?.from ?? []).slice(0, 6).map((r) => [prettyFrom(r.key), r.visits])} loading={detail.isPending && !!mainPath} />
           <CountList title="Went next" rows={p.next.slice(0, 6)} empty="Nobody went on from here." />
-          <CountList title="Clicked" rows={(detail.data?.clicks ?? []).slice(0, 6).map((c) => [c.label.slice(0, 48), c.visits])} loading={detail.isPending && !!mainPath} empty="No clicks recorded." unit="visits" />
+          <CountList title="Clicked" rows={(detail.data?.clicks ?? []).slice(0, 6).map((c) => [cleanLabel(c.label).slice(0, 48), c.visits])} loading={detail.isPending && !!mainPath} empty="No clicks recorded." unit="visits" />
           {p.paths.length > 1 && <CountList title="Pages in this group" rows={p.paths.slice(0, 8).map(([k, n]) => [pageLabel(k), n])} unit="views" />}
         </aside>
       </div>
@@ -688,7 +689,7 @@ const pagesText = (pages: string[], max = 4) => {
   return names.length > max ? `${names.slice(0, max).join(', ')} and ${names.length - max} more` : names.join(', ');
 };
 
-const localDay = (iso: string) => new Date(iso).toLocaleDateString('en-CA', { timeZone: 'America/New_York' });
+const localDay = (iso: string) => new Date(iso).toLocaleDateString('en-CA', { timeZone: TZ });
 
 // ---- Problems ----------------------------------------------------------------------------
 
@@ -789,22 +790,23 @@ function Visits({ stories }: { stories: Story[] }) {
 
 /** One line per visit: when, the page trail, then who and how long. Expands to the steps. */
 export function StoryList({ stories, highlight }: { stories: Story[]; highlight?: string }) {
+  const codes = useLinkCodes();
   if (!stories.length) return <p className="text-sm text-muted">No visits.</p>;
   return (
     <ul className="divide-y divide-rule border-y border-rule">
       {stories.map((s) => (
-        <StoryLine key={s.sid} s={s} highlight={highlight} />
+        <StoryLine key={s.sid} s={s} highlight={highlight} codes={codes} />
       ))}
     </ul>
   );
 }
 
-function StoryLine({ s, highlight }: { s: Story; highlight?: string }) {
+function StoryLine({ s, highlight, codes }: { s: Story; highlight?: string; codes: Map<string, string> }) {
   const [open, setOpen] = useState(false);
   const pages = s.steps.filter((x) => x.kind === 'page') as Array<Extract<Story['steps'][number], { kind: 'page' }>>;
   const trail = pages.filter((p, i) => p.path !== pages[i - 1]?.path);
   const device = /mobile|ios|android/i.test(s.who.device ?? '') ? 'Phone' : /tablet|ipad/i.test(s.who.device ?? '') ? 'Tablet' : 'Desktop';
-  const meta: ReactNode[] = [s.who.name ?? s.who.org ?? null, s.who.place, device, s.source.label, s.engaged != null ? secs(s.engaged) : null, s.who.returning ? 'returning' : null].filter(Boolean);
+  const meta: ReactNode[] = [s.who.name ?? s.who.org ?? null, s.who.place, device, sourceLabel(s.source.label, codes), s.engaged != null ? secs(s.engaged) : null, s.who.returning ? 'returning' : null].filter(Boolean);
   return (
     <li>
       <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open} className="grid w-full grid-cols-[4.5rem_minmax(0,1fr)] gap-x-3 py-2.5 text-left hover:bg-paper-2/60">
@@ -830,9 +832,9 @@ function StoryLine({ s, highlight }: { s: Story; highlight?: string }) {
         <ol className="mb-3 ml-[5.25rem] flex flex-col gap-1 border-l border-rule pl-4 text-sm">
           {s.steps.map((x, i) => (
             <li key={i} className="grid grid-cols-[4.5rem_minmax(0,1fr)_auto] gap-3">
-              <span className="num text-xs leading-5 text-muted">{new Date(x.ts).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}</span>
+              <span className="num text-xs leading-5 text-muted">{clock(x.ts)}</span>
               <span className={cx('min-w-0 break-words', x.kind === 'event' && 'text-muted', x.kind === 'event' && x.conversion && 'font-medium text-accent-2')}>
-                {x.kind === 'page' ? x.label || x.path : `${x.label}${x.detail ? `: ${x.detail}` : ''}`}
+                {x.kind === 'page' ? x.label || x.path : cleanLabel(`${x.label}${x.detail ? `: ${x.detail}` : ''}`)}
               </span>
               <span className="num text-xs leading-5 text-muted">{x.kind === 'page' && x.seconds != null ? secs(x.seconds) : ''}</span>
             </li>
