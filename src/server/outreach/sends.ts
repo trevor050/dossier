@@ -1,3 +1,5 @@
+import { waitingFields,type WaitingOn } from './waiting.js';
+import { getSite } from '../sites.js';
 import { Book, Prospect } from '../../outreach/index.js';
 import type { BookOptions } from '../../outreach/index.js';
 import { normalizeSegment } from '../../outreach/links.js';
@@ -113,6 +115,10 @@ export type SendInput = {
   externalId?: string | null;
   crmUrl?: string | null;
   repliedAt?: Date | null;
+  nextStep?: string|null;
+  waitingOn?: WaitingOn|null;
+  nextStepUpdatedAt?: Date|null;
+  waitingOnUpdatedAt?: Date|null;
   /** Landing path for a new link. */
   page?: string;
   /** The CRM record's comments; replaces what is stored when given. */
@@ -147,6 +153,13 @@ export type SendRow = SendOutcomes & {
   crm_url: string | null;
   replied_at: string | null;
   crm_notes: CrmNote[];
+  next_step?:string|null;
+  waiting_on?:WaitingOn|null;
+  next_step_updated_at?:string|null;
+  waiting_period_at?:string|null;
+  waiting_since?:string|null;
+  created_at?:string|null;
+  waiting_task_epoch?:string|null;
 };
 
 export type ImportResult = {
@@ -313,6 +326,7 @@ export async function upsertSends(db: Db, siteId: string, source: string, inputs
   const campaignIds = new Map<string, number>();
   const tokenOwners = new Map<string, { email: string; line: number }>();
   const manifest = clean(source, 200);
+  const settings=inputs.some(i=>i.nextStep!==undefined||i.waitingOn!==undefined)?(await getSite(db,siteId))?.settings:{};
 
   for (const [i, input] of inputs.entries()) {
     result.rows++;
@@ -531,7 +545,9 @@ export async function upsertSends(db: Db, siteId: string, source: string, inputs
     const prev = existing ? Object.fromEntries(OUTCOME_KEYS.map((k) => [k, existing[k] === true])) as SendOutcomes : noOutcomes();
     const finalOutcomes: SendOutcomes = sticky || viaAlias ? Object.fromEntries(OUTCOME_KEYS.map((k) => [k, outcomes[k] || prev[k]])) as SendOutcomes : outcomes;
     // Empty values keep what is stored.
+    const waiting=waitingFields(input,existing,settings?.outreach_wait_business_days??5,settings?.timezone??'UTC');
     const merged = {
+      ...waiting,
       name: fields.name || existing?.name || '', title: fields.title || existing?.title || '', org: fields.org || existing?.org || '',
       county: fields.county || existing?.county || '', segment: fields.segment ?? existing?.segment ?? null,
       towns: fields.towns.length ? fields.towns : (existing?.towns ?? []),
@@ -552,15 +568,15 @@ export async function upsertSends(db: Db, siteId: string, source: string, inputs
       siteId, campaignId, linkId, manifest, sendKey, merged.send_order, email, merged.name, merged.title, merged.org, merged.county,
       merged.segment, merged.towns, merged.domains, merged.cc, arm, merged.sender, merged.planned_at, merged.sent_at,
       finalOutcomes.bounced, finalOutcomes.replied, merged.reply_type, finalOutcomes.call_booked, merged.notes, finalOutcomes.door1,
-      finalOutcomes.door2, finalOutcomes.opted_out, finalOutcomes.excluded, merged.stage, merged.hook, merged.external_id, merged.crm_notes, merged.crm_url, merged.replied_at,
+      finalOutcomes.door2, finalOutcomes.opted_out, finalOutcomes.excluded, merged.stage, merged.hook, merged.external_id, merged.crm_notes, merged.crm_url, merged.replied_at,merged.next_step,merged.waiting_on,merged.next_step_updated_at,merged.waiting_period_at,merged.waiting_task_epoch,
     ];
     if (!existing) {
       await db.query(
         `INSERT INTO sends (site_id, campaign_id, link_id, manifest, send_key, send_order, email, name, title, org, county, segment,
                             towns, domains, cc, arm, sender, planned_at, sent_at, bounced, replied, reply_type, call_booked, notes,
-                            door1, door2, opted_out, excluded, stage, hook, external_id, crm_notes, crm_url, replied_at)
+                            door1, door2, opted_out, excluded, stage, hook, external_id, crm_notes, crm_url, replied_at,next_step,waiting_on,next_step_updated_at,waiting_period_at,waiting_task_epoch)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::text[], $14::text[], $15::text[], $16, $17,
-                 $18::timestamptz, $19::timestamptz, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32::jsonb, $33, $34::timestamptz)`,
+                 $18::timestamptz, $19::timestamptz, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32::jsonb, $33, $34::timestamptz,$35,$36,$37::timestamptz,$38::timestamptz,$39::timestamptz)`,
         params,
       );
       result.created++;
@@ -579,11 +595,12 @@ export async function upsertSends(db: Db, siteId: string, source: string, inputs
       }
       const changed =
         existing.manifest !== targetManifest || existing.email !== email || existing.arm !== arm || Number(existing.campaign_id) !== campaignId || existing.link_id !== linkId || existing.send_key !== sendKey ||
-        (['name', 'title', 'org', 'county', 'segment', 'sender', 'send_order', 'notes', 'reply_type', 'hook', 'stage', 'external_id','crm_url'] as const).some(
+        (['name', 'title', 'org', 'county', 'segment', 'sender', 'send_order', 'notes', 'reply_type', 'hook', 'stage', 'external_id','crm_url','next_step','waiting_on'] as const).some(
           (k) => (merged[k] ?? null) !== (existing[k] ?? null),
         ) ||
         (['towns', 'domains', 'cc'] as const).some((k) => merged[k].join('\n') !== (existing[k] ?? []).join('\n')) ||
         !sameTime(merged.replied_at,existing.replied_at) ||
+        !sameTime(merged.next_step_updated_at,existing.next_step_updated_at??null) || !sameTime(merged.waiting_period_at,existing.waiting_period_at??null) || !sameTime(merged.waiting_task_epoch,existing.waiting_task_epoch??null) ||
         !sameTime(merged.planned_at, existing.planned_at) || !sameTime(merged.sent_at, existing.sent_at) ||
         merged.crm_notes !== notesJson(existing.crm_notes ?? []) ||
         OUTCOME_KEYS.some((k) => finalOutcomes[k] !== prev[k]);
@@ -592,14 +609,14 @@ export async function upsertSends(db: Db, siteId: string, source: string, inputs
           existing.id, campaignId, linkId, sendKey, email, arm, merged.send_order, merged.name, merged.title, merged.org, merged.county, merged.segment,
           merged.towns, merged.domains, merged.cc, merged.sender, merged.planned_at, merged.sent_at, finalOutcomes.bounced,
           finalOutcomes.replied, merged.reply_type, finalOutcomes.call_booked, merged.notes, finalOutcomes.door1, finalOutcomes.door2,
-          finalOutcomes.opted_out, finalOutcomes.excluded, merged.stage, merged.hook, merged.external_id, targetManifest, merged.crm_notes, merged.crm_url, merged.replied_at,
+          finalOutcomes.opted_out, finalOutcomes.excluded, merged.stage, merged.hook, merged.external_id, targetManifest, merged.crm_notes, merged.crm_url, merged.replied_at,merged.next_step,merged.waiting_on,merged.next_step_updated_at,merged.waiting_period_at,merged.waiting_task_epoch,
         ];
         await db.query(
           `UPDATE sends SET campaign_id = $2, link_id = $3, send_key = $4, email = $5, arm = $6, send_order = $7, name = $8, title = $9,
              org = $10, county = $11, segment = $12, towns = $13::text[], domains = $14::text[], cc = $15::text[], sender = $16,
              planned_at = $17::timestamptz, sent_at = $18::timestamptz, bounced = $19, replied = $20, reply_type = $21, call_booked = $22,
              notes = $23, door1 = $24, door2 = $25, opted_out = $26, excluded = $27, stage = $28, hook = $29, external_id = $30,
-             manifest = $31, crm_notes = $32::jsonb, crm_url = $33, replied_at = $34::timestamptz, updated_at = NOW()
+             manifest = $31, crm_notes = $32::jsonb, crm_url = $33, replied_at = $34::timestamptz,next_step=$35,waiting_on=$36,next_step_updated_at=$37::timestamptz,waiting_period_at=$38::timestamptz,waiting_task_epoch=$39::timestamptz, updated_at = NOW()
            WHERE id = $1`,
           update,
         );
@@ -710,7 +727,7 @@ export async function listSends(db: Db, siteId: string, opts: { campaign?: strin
   const { rows } = await db.query<SendRow & { id: string | number }>(
     `SELECT s.id, s.site_id, c.name AS campaign, s.link_id, s.manifest, s.send_order, s.email, s.name, s.title, s.org, s.county,
             s.segment, s.towns, s.domains, s.cc, s.arm, s.sender, s.planned_at, s.sent_at, s.bounced, s.replied, s.reply_type,
-            s.call_booked, s.notes, s.door1, s.door2, s.opted_out, s.excluded, s.stage, s.hook, s.external_id, s.crm_notes, s.crm_url, s.replied_at
+            s.call_booked, s.notes, s.door1, s.door2, s.opted_out, s.excluded, s.stage, s.hook, s.external_id, s.crm_notes, s.crm_url, s.replied_at,s.next_step,s.waiting_on,s.next_step_updated_at,s.waiting_period_at,s.waiting_task_epoch,s.created_at
        FROM sends s LEFT JOIN campaigns c ON c.id = s.campaign_id
       WHERE s.site_id = $1 AND ($2::text IS NULL OR c.name = $2) AND s.superseded_by IS NULL
       ORDER BY s.manifest, s.send_order, s.id LIMIT 100001`,
@@ -726,6 +743,11 @@ export async function listSends(db: Db, siteId: string, opts: { campaign?: strin
     domains: r.domains ?? [],
     cc: r.cc ?? [],
     crm_notes: r.crm_notes ?? [],
+    next_step_updated_at:r.next_step_updated_at?new Date(r.next_step_updated_at).toISOString():null,
+    waiting_since:r.waiting_period_at?new Date(r.waiting_period_at).toISOString():null,
+    created_at:r.created_at?new Date(r.created_at).toISOString():null,
+    waiting_period_at:r.waiting_period_at?new Date(r.waiting_period_at).toISOString():null,
+    waiting_task_epoch:r.waiting_task_epoch?new Date(r.waiting_task_epoch).toISOString():null,
     replied_at: r.replied_at ? new Date(r.replied_at).toISOString() : null,
   }));
 }

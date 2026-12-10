@@ -351,11 +351,12 @@ function Compact({ rows: all, kind }: { rows: OrgRow[]; kind: 'quiet' | 'planned
         const detail = kind === 'out' ? r.furthest.outReason : kind === 'planned' ? `Planned ${day(r.lead.sends[0]?.planned_at)}` : r.arms.join(', ');
         return (
           <li key={r.key} className="flex items-baseline justify-between gap-4 py-2 pl-5 text-sm">
-            <span className="min-w-0 truncate">
+            <span className="min-w-0">
               <a href={r.href} className="font-medium hover:underline hover:decoration-rule-2 hover:underline-offset-3">
                 {r.name}
               </a>
               <span className="ml-2 text-muted">{person(r)}</span>
+              {r.waiting && <WaitingLine w={r.waiting} className="mt-0.5 block" />}
             </span>
             <span className="max-w-[45%] shrink-0 truncate text-muted max-sm:max-w-[35%]">{detail}</span>
           </li>

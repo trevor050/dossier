@@ -1,3 +1,4 @@
+import { dataVersion } from '../data-version.js';
 import { NEXT_ASSETS, NEXT_HTML } from '../../generated/next-assets.js';
 import { graphReport, wavesReport, orgReport } from '../dashboard/graph.js';
 import { listTasks, updateTask } from '../dashboard/tasks.js';
@@ -289,6 +290,7 @@ export function createAdminHandler(options: AdminOptions = {}): Handler {
 
       // Every data route is scoped to one site (`?site=`, default `default`).
       const siteId = q(url, 'site') ?? DEFAULT_SITE;
+      await dataVersion(db,siteId);
       const site = (await loadSites(db)).find((s) => s.id === siteId);
       if (!site) return json({ error: 'unknown_site' }, { status: 404 });
       const config = siteConfig(base, site);

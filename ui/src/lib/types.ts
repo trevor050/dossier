@@ -35,14 +35,15 @@ export type Send = {
   crm_url?: string | null;
   crm_notes?: unknown;
   replied_at?: string | null;
-  /** Proposed (backend lane): the agreed next step and who it waits on. */
   next_step?: string | null;
-  /** Free text from the CRM ("Us", "Prospect", ...); normalize with waitingParty(). */
-  waiting_on?: string | null;
+  /** CRM value; normalize with waitingParty(). */
+  waiting_on?: 'Us' | 'Prospect' | 'Nobody' | null;
+  /** When the current waiting period started. */
   waiting_since?: string | null;
-  /** When the current waiting period started (backend). */
-  waiting_period_at?: string | null;
   next_step_updated_at?: string | null;
+  waiting_period_at?: string | null;
+  created_at?: string | null;
+  waiting_task_epoch?: string | null;
 };
 
 export type SendAnalytics = {

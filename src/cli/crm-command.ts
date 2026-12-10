@@ -77,7 +77,7 @@ async function sync(db: Db, site: Site, lists: string[], client: AttioClient, ma
   const out = [];
   let failed = false;
   for (const list of lists) {
-    const crm = new AttioListSync({ client, listSlug: list, ...map });
+    const crm = new AttioListSync({ client, listSlug: list, ...map,nextStepAttribute:site.settings.attio_next_step_attribute,waitingOnAttribute:site.settings.attio_waiting_on_attribute });
     try {
       const result = await syncFromCrm(db, site.id, crm);
       const summary = {

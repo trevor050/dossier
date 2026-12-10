@@ -1,6 +1,6 @@
 import type { Db } from '../db.js';
 
-/** Bounded per-database SWR cache; state writes are always joined after this cache. */
+/** Bounded per-database cache (hard 60-second freshness limit); state writes are always joined after this cache. */
 export class DashboardCache<T> {
   private dbs = new WeakMap<Db, Map<string, { at: number; value?: T; pending?: Promise<T> }>>();
   async get(db: Db, key: string, build: () => Promise<T>, now = Date.now()): Promise<T> {
@@ -16,7 +16,7 @@ export class DashboardCache<T> {
       const target = entry;
       target.pending = build().then((v) => { target.value = v; target.at = now; return v; }).finally(() => { target.pending = undefined; });
     }
-    if (entry.value && now - entry.at < 600_000) {
+    if (entry.value && now - entry.at < 60_000) {
       void entry.pending!.catch(() => {});
       return entry.value;
     }
