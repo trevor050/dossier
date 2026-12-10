@@ -235,7 +235,7 @@ export type DeliveryRow = {
 };
 
 async function logDeliveries(
-  db: Db, site: Site, rule: RuleRow, group: string, subject: string, msg: Message, keys: string[], mode: 'live' | 'shadow' | 'test', env: Env,
+  db: Db, site: Site, rule: RuleRow, group: string, subject: string, msg: Message, keys: string[], mode: 'live' | 'shadow' | 'test', env: Env, now: number,
 ): Promise<number[]> {
   const actions = rule.spec.actions.length ? rule.spec.actions : [null];
   const ids: number[] = [];
@@ -248,7 +248,7 @@ async function logDeliveries(
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8::text[], $9, $10, $11::jsonb, $12, $13, $14, $15) RETURNING id`,
       [
         site.id, rule.id, group, subject, msg.kind, msg.title, body, keys, a?.id ?? 'log', a?.type ?? 'log', payload ? JSON.stringify(payload) : null, mode, status,
-        msg.urgent, status === 'pending' ? new Date().toISOString() : null,
+        msg.urgent, status === 'pending' ? new Date(now).toISOString() : null,
       ],
     );
     ids.push(Number(rows[0]!.id));
@@ -312,7 +312,7 @@ async function runRule(db: Db, site: Site, rule: RuleRow, moments: Moment[], ctx
         await tx.query(`UPDATE alert_moments SET how = 'skipped', delivery_group = NULL WHERE site_id = $1 AND rule_id = $2 AND delivery_group = $3`, [site.id, rule.id, gid]);
         return null;
       }
-      const ids = await logDeliveries(tx, site, rule, gid, subject, msg, mine.map((m) => m.key), mode, o.env);
+      const ids = await logDeliveries(tx, site, rule, gid, subject, msg, mine.map((m) => m.key), mode, o.env, o.now);
       await tx.query(
         `INSERT INTO alert_subjects (site_id, rule_id, subject, last_at) VALUES ($1, $2, $3, $4::timestamptz)
          ON CONFLICT (site_id, rule_id, subject) DO UPDATE SET last_at = EXCLUDED.last_at`,
@@ -491,7 +491,7 @@ export async function testRule(db: Db, site: Site, ruleId: string, opts: EngineO
     };
     msg.discord = `**Test alert: ${rule.name}**\n${msg.full}`;
   }
-  const ids = await logDeliveries(db, site, rule, newGroupId(), subject, { ...msg, title: `[test] ${msg.title}` }, keys, 'test', env);
+  const ids = await logDeliveries(db, site, rule, newGroupId(), subject, { ...msg, title: `[test] ${msg.title}` }, keys, 'test', env, Date.now());
   const { rows } = await db.query<DeliveryRow>(`SELECT * FROM alert_deliveries WHERE id = ANY($1::bigint[]) ORDER BY id`, [ids]);
   return { deliveries: rows.map(toDelivery), sample };
 }

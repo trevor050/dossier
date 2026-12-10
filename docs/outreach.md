@@ -20,6 +20,7 @@ Outreach works per site. These settings tune it (`dossier site set <site> key=va
 | `own_domains` | `example.com,example-mail.com` | Your own domains. A scan of one never points at a prospect, and they never become a prospect's domain. |
 | `home_region` | `US:NJ\|New Jersey` | Country and region codes or names where your prospects are. Adds the region bonus to the town signal and flags a tracked link used from elsewhere as possibly forwarded. Unset: neither applies. |
 | `target_words` | `school,district,township,county` | Words that mark a network organization as a target account. Default: public-sector words (schools, districts, towns, counties, libraries, police, government). `-` turns it off. |
+| `non_cold_arms` | `RFP-SPEC-REQUEST` | Arms that are not cold outreach (a spec request to a buyer, a warm intro). Their sends are shown, matched and counted, but left out of the reply-rate and visit-rate denominators (and numerators). Each send is classified by its own arm; a blank arm is cold. Default `RFP-SPEC-REQUEST`; `-` = every arm is cold. |
 | `conversion_events` | `contact,form_delivered` | Event names (from the tracker or your backend) that count as a contact conversion. Default `contact,form_delivered,contact_submitted`. |
 
 Network organizations (for Accounts and the organization signal) come from IP enrichment: IPinfo when configured, or the local ASN table (`dossier enrich build-asn`). Without either, prospects can still match through links and domain scans.
@@ -122,6 +123,7 @@ A CRM of record is a source of sends like a manifest. A connector implements `Cr
 ```ts
 interface CrmSync {
   readonly source: string;                 // e.g. 'attio:wave_1_outreach_dec_2026'
+  readonly links?: 'mint' | 'existing';    // 'existing': never invent link codes the emails did not carry
   pull(): Promise<CrmSendRecord[]>;        // one record per contact email + campaign + arm
   push?(rows: SendAnalytics[]): Promise<{ updated: number; failed: Array<{ externalId: string | null; error: string }> }>;
 }
@@ -142,7 +144,24 @@ interface CrmSync {
 
 Outcomes from a CRM are **sticky**: a contact that moves from Door 2 to Call booked keeps Door 2. A record counts as sent only with its actual send time; a "Sent" stage without one is stored as planned and reported as a warning.
 
-`pushToCrm` sends inferred activity back per send, never into the CRM's ground-truth fields: send status (`sent`, `inferred_sent` with `sent_at_inferred`, or `planned`), visits, last visit, engaged seconds, lead score, hot (active in 24 hours), checked our email (opened the sender check page), scanned own domain, link opened, and the best match confidence. `GET ?api=send_analytics` returns the same rows.
+**One send, one row, whichever source came first.** A CRM record is its CRM id: two entries are always two sends, even for the same email, campaign and arm. A CRM record without a row of its own is matched to a manifest row of the same email that no CRM owns yet and that has the same campaign, or a send time (planned, else sent) within 12 hours of the record's; never by lead number or arm alone (CRM lead numbers can predate the final manifest, whose send order is only the time slot). The best candidate wins (same campaign, then the nearest time, then the same arm); two equally good candidates join nothing and are reported. **The match is made once** and stored (`send_manifest_rows`: one manifest row stands for one send, both ways); later imports of that row and later syncs follow the stored link, never a new guess. The CRM takes the matched row over: it moves into the CRM's source with its id, link, towns and domains (a CRM's domains are added to the manifest's), so the first sync of a list adds no second send for anyone the manifest already had. The other way round, a manifest row matched to a send a CRM owns may only set that send's link code (when it has none), towns and domains; everything else (sent time, outcomes, stage, hook, sender, names, campaign, arm), even when empty, stays the CRM's. A manifest row whose code differs from the send's existing code is skipped with a warning. Two manifests, or two CRM lists, are never joined this way.
+
+**CRM notes.** Comments on the CRM record (for Attio, the threads on the list entry: auto-replies, "contact moved on") are stored per send in `crm_notes` and listed on the prospect under the sends table. They are context only: no outcome, score or match ever comes from them, and they are kept apart from `notes`, whose domains feed matching. Each sync replaces them.
+
+`pushToCrm` sends inferred activity back per send, never into the CRM's ground-truth fields: send status (`sent`, `inferred_sent` with `sent_at_inferred`, or `planned`), visits, last visit, engaged seconds, lead score, hot (active in 24 hours), checked our email (opened the sender check page), scanned own domain, link opened (and how many credited visits came through the link), the best match confidence and its evidence tier, and the conversions of credited visits. `GET ?api=send_analytics` returns the same rows.
+
+### Attio
+
+```sh
+ATTIO_API_KEY=... dossier crm sync attio --site aentech --list wave_1_outreach_dec_2026[,wave_2_...]
+ATTIO_API_KEY=... dossier crm push attio --site aentech --list wave_1_outreach_dec_2026 [--out plan.json] [--apply]
+```
+
+`sync` reads every entry of each list (parent object: people, 500 per page), the entries' people (email, name, job title) and their companies (name, domains), and each entry's comment threads (a thread listed with more comments than the list endpoint embeds is read in full from the thread endpoint; the latest 50 notes are kept), then upserts them as source `attio:<list slug>` keyed by entry id. Entry attributes read: `wave` (the campaign; `--campaign-attr` names another attribute, `--campaign` fixes one), `stage` (status), `arm`, `sender`, `lead_number` (shown as the send order, never used to join), `hook`, `scheduled_send` (planned time; else `send_date` at 09:00 New York), `sent_at` ("Sent at (actual)": the only thing that makes a send sent). One list can hold every wave: Campaigns rolls up per campaign (wave) and per arm within campaign. Attio carries no link codes, so a send gets the link its manifest gave the person and none otherwise; outreach links carry only `?o=<code>` (no UTMs), and wave, arm, sender and recipient of a visit all come from the send that owns the code. Entries without a person email are skipped and listed.
+
+`push` writes onto each entry, in attributes it owns and creates on first `--apply` (slugs `dossier_*`, titles "Site: ..."): last visit (timestamp), visits since send (number), signal (text: strongest evidence tier and confidence, "send inferred from link" when no sent time is recorded), sender check seen (checkbox), link opens (number), conversions (text). Only credited visits count (section 4). Without `--apply` it only prints the per-entry diff (lead number and company from Attio, never visitor networks or IPs). It never writes any other attribute (stage, hook, sent_at, notes...), refuses a `dossier_*` attribute of another type, and clears a value that no longer applies, including on excluded entries and entries without a live send (merged away or skipped).
+
+The client waits at least 60 ms between requests (Attio allows 100 reads and 25 writes a second), honours `Retry-After` on 429, backs off on 5xx and network errors (6 attempts), and never prints the token or a response body it cannot parse (errors are redacted). Scopes: record and list entry read (sync), list configuration read/write and list entry write (push), comment read (notes; without it notes are left as stored), workspace member read (note authors).
 
 ## 8. Performance
 
