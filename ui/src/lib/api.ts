@@ -15,12 +15,34 @@ import type {
   VisitsData,
 } from './types';
 import { configurePages, viewsOf, pageStats, paths, problems, type Strip, type Deploy, type Compare, type PageStat, type PathRow, type Problem } from './site';
-import { configureTeam, configureArms, type Org, type Person, type Task, type Upcoming } from './model';
+import { TEAM, configureTeam, configureArms, type Org, type Person, type Task, type Upcoming } from './model';
 import { configureTimezone } from './format';
 import { setMe } from './local';
 import { hydrateTaskStates, type TaskState, type TaskPatch } from './local';
 
 /** `?fixtures=1` (or VITE_FIXTURES=1) serves synthetic data; `?fixtures=worst` the stress set. */
+/**
+ * Who is signed in. Cloudflare Access serves the identity-provider profile (with the display name)
+ * at /cdn-cgi/access/get-identity; its first name picks the teammate. The server's email match
+ * (`me` on outreach.graph) is the fallback, for example when Access is not in front of Dossier.
+ */
+let serverMe: string | null = null;
+let accessName: string | null = null;
+function resolveMe() {
+  const first = accessName?.trim().split(/\s+/)[0]?.toLowerCase();
+  const byName = first ? TEAM.find((m) => m !== 'Unassigned' && m.toLowerCase() === first) : undefined;
+  const me = byName ?? (serverMe && TEAM.includes(serverMe) ? serverMe : 'Unassigned');
+  setMe(me, accessName);
+}
+export function loadAccessIdentity() {
+  fetch('/cdn-cgi/access/get-identity', { credentials: 'same-origin' })
+    .then((r) => (r.ok ? r.json() : null))
+    .then((j: { name?: unknown } | null) => {
+      if (typeof j?.name === 'string' && j.name.trim()) { accessName = j.name.trim(); resolveMe(); }
+    })
+    .catch(() => { /* not behind Access: the server's match stands */ });
+}
+
 export const fixtureMode: 'off' | 'demo' | 'worst' | 'empty' = (() => {
   const p = new URLSearchParams(location.search).get('fixtures');
   if (p === 'worst' || p === 'empty') return p;
@@ -59,7 +81,7 @@ export async function get<T>(route: string, params: Record<string, string | numb
   const data = await res.json();
   if (data.timezone) configureTimezone(data.timezone);
   if (data.page_groups)configurePages(data.page_groups);
-  if (data.team) { configureTeam(data.team, data.site_name ?? ''); setMe(data.me && data.team.includes(data.me) ? data.me : 'Unassigned'); }
+  if (data.team) { configureTeam(data.team, data.site_name ?? ''); serverMe = data.me ?? null; resolveMe(); }
   return data as T;
 }
 

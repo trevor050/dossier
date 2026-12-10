@@ -8,7 +8,7 @@ import type { Teammate } from './model';
  */
 export type TaskState = { state?: 'done' | 'dismissed' | 'snoozed'; at?: number; until?: number; owner?: Teammate };
 export type TaskPatch = {state?:TaskState['state']|null;until?:number|null;owner?:Teammate|null};
-type Store = { error?: Error; tasks: Record<string, TaskState>; me: Teammate; last?: { id: string; label: string; at: number; prev: TaskPatch } };
+type Store = { error?: Error; tasks: Record<string, TaskState>; me: Teammate; name?: string | null; last?: { id: string; label: string; at: number; prev: TaskPatch } };
 
 let store: Store = { tasks: {}, me: 'Unassigned' };
 const subs = new Set<() => void>();
@@ -72,8 +72,8 @@ export function clearLast() {
 }
 
 /** Who is signed in, from the server (Cloudflare Access email). Not stored in the browser. */
-export function setMe(me: Teammate) {
-  if (store.me !== me) save({ ...store, me });
+export function setMe(me: Teammate, name: string | null = null) {
+  if (store.me !== me || store.name !== name) save({ ...store, me, name });
 }
 
 export function isHidden(s: TaskState | undefined, ref = Date.now()): boolean {

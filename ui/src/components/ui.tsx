@@ -70,7 +70,7 @@ export function CopyButton({ text, label, done = 'Copied', variant = 'quiet' }: 
   );
 }
 
-export function Menu({ trigger, items, align = 'end' }: { trigger: ReactNode; items: Array<{ label: ReactNode; onSelect: () => void; checked?: boolean } | 'sep'>; align?: 'start' | 'end' }) {
+export function Menu({ trigger, items, header, align = 'end' }: { trigger: ReactNode; items: Array<{ label: ReactNode; onSelect: () => void; checked?: boolean } | 'sep'>; header?: ReactNode; align?: 'start' | 'end' }) {
   return (
     <Dropdown.Root modal={false}>
       <Dropdown.Trigger asChild>{trigger}</Dropdown.Trigger>
@@ -80,6 +80,12 @@ export function Menu({ trigger, items, align = 'end' }: { trigger: ReactNode; it
           sideOffset={6}
           className="z-50 min-w-44 rounded-[var(--radius-card)] border border-rule bg-cotton p-1 text-sm shadow-[var(--shadow-pop)] origin-[var(--radix-dropdown-menu-content-transform-origin)] data-[state=open]:animate-[pop_var(--dur-short)_var(--ease-out)]"
         >
+          {header && (
+            <>
+              <Dropdown.Label className="truncate px-2 pt-1.5 pb-1 text-xs text-muted">{header}</Dropdown.Label>
+              <Dropdown.Separator className="my-1 h-px bg-rule" />
+            </>
+          )}
           {items.map((it, i) =>
             it === 'sep' ? (
               <Dropdown.Separator key={i} className="my-1 h-px bg-rule" />
