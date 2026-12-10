@@ -19,6 +19,7 @@ import { DEMO_GOALS, seedDemo } from '../demo/seed.js';
 import { seedAnalyticsDemo } from '../demo/analytics-seed.js';
 import { outreachCommand } from './outreach.js';
 import { deploysCommand } from './deploys-command.js';
+import { networksCommand } from './networks-command.js';
 import { crmCommand } from './crm-command.js';
 import { alertsCommand } from './alerts-command.js';
 import { seedDemoOutreach } from '../demo/outreach-seed.js';
@@ -39,6 +40,7 @@ Commands
   inbox              Form submissions and chats: list | show | rm (dossier inbox --help)
   outreach           Outreach sends: import | list           (dossier outreach --help)
   deploys            Production changes: add | import (dossier deploys --help)
+  networks           Hosting/VPN network lists: refresh | status | sources (dossier networks --help)
   crm                CRM sync: sync | push attio              (dossier crm --help)
   alerts             Alert rules: list | preset | set | run | test | log | detect (dossier alerts help)
   import aentech     Import AenTech's visits.jsonl / inbox.jsonl history (dossier import --help)
@@ -242,6 +244,9 @@ Next:
       return;
     case 'deploys':
       await deploysCommand(process.argv.slice(3));
+      return;
+    case 'networks':
+      await networksCommand(process.argv.slice(3));
       return;
     case 'crm':
       await crmCommand(process.argv.slice(3));

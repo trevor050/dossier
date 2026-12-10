@@ -38,7 +38,7 @@ for(const engine of ['PGlite',...(process.env.DOSSIER_TEST_PG?['Postgres']:[])])
  it('excludes scanners by default, retains all visits and exposes the count independent of the filter',async()=>{
   expect((await overview(db,opts)).kpis.visits).toBe(1);
   expect((await overview(db,{...opts,quality:'all'})).kpis.visits).toBe(2);
-  expect((await quality(db,opts)).population).toMatchObject({total:2,included:1,tiers:expect.arrayContaining([{key:'email-scanner',label:'Email scanner (likely)',visits:1,included:0}])});
+  expect((await quality(db,opts)).population).toMatchObject({total:2,included:1,tiers:expect.arrayContaining([expect.objectContaining({key:'email-scanner',label:'Email scanner (likely)',visits:1,included:0,reasons:[expect.objectContaining({visits:1})]})])});
   expect((await siteReport(db,opts)).total).toBe(1);
   expect((await siteReport(db,opts)).quality.population.total).toBe(2);
  });

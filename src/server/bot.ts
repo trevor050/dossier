@@ -1,3 +1,4 @@
+import { isBot } from 'isbot';
 export type BotInput = {
   userAgent?: string | null;
   acceptLanguage?: string | null;
@@ -44,12 +45,17 @@ export function computeBotScore(input: BotInput, threshold = 6): BotVerdict {
 
   const ua = input.userAgent ?? '';
   if (!ua.trim()) add(4, 'empty user agent');
+  let uaMatched = false;
   for (const [re, pts, label] of UA_RULES) {
     if (re.test(ua)) {
       add(pts, label);
+      uaMatched = true;
       break; // one UA verdict is enough; rules are ordered most specific first
     }
   }
+  // The maintained isbot pattern list (crawlers, previews, monitors, HTTP libraries) catches what
+  // the named rules above do not.
+  if (!uaMatched && ua.trim() && isBot(ua)) add(6, 'known bot user agent');
 
   if (input.webdriver) add(6, 'navigator.webdriver');
   if (!input.acceptLanguage) add(1, 'no accept-language');

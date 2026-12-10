@@ -985,8 +985,9 @@ const now = (o: ReportOpts) => o.now ?? new Date();
 
 const TIER_PHRASES: Record<Tier, string> = {
   bot: 'flagged as bots',
+  automated: 'from automated browsers',
   'email-scanner': 'that matched the likely email-scanner pattern',
-  datacenter: 'from hosting or VPN networks that never clicked or typed',
+  datacenter: 'from cloud or hosting networks with no real interaction',
   foreign: 'from outside the home countries that never clicked or typed',
   'no-signal': 'that reported no time and no interaction',
   bounced: 'bounced in under 3 seconds',

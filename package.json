@@ -62,6 +62,7 @@
     "prepack": "npm run build"
   },
   "dependencies": {
+    "isbot": "^5.2.5",
     "pg": "^8.23.1"
   },
   "optionalDependencies": {
