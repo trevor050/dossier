@@ -9,8 +9,10 @@ import { pageKey as sitePageKey } from './site';
 import type { CampaignsData, ContentData, InboxItem, OverviewData, ProspectRow, QualityData, Send, SendAnalytics } from './types';
 
 const DAY = 86_400_000;
-export const TEAM = ['Trevor', 'Damien', 'Gavin'] as const;
-export type Teammate = (typeof TEAM)[number];
+export let TEAM = ['Unassigned'];
+export let SITE_NAME='';
+export function configureTeam(team:string[],name:string){TEAM=team;SITE_NAME=name;}
+export type Teammate = string;
 
 // ---- stages ----------------------------------------------------------------------------
 
@@ -176,7 +178,9 @@ export function waveKey(s: Send): string {
 export type ArmKind = 'cold' | 'partner' | 'buyer';
 /** Pitch kinds (proposed site setting `outreach.arm_kinds`): partners and buyer requests never count in cold rates. */
 export const ARM_KINDS: Record<string, ArmKind> = { 'PARTNER-CHANNEL': 'partner', 'RFP-SPEC-REQUEST': 'buyer' };
-export const armKind = (arm: string | null | undefined): ArmKind => ARM_KINDS[arm ?? ''] ?? 'cold';
+let configuredNonCold:Set<string>|null=null;
+export const configureArms=(arms:string[])=>{configuredNonCold=new Set(arms.map((a)=>a.toLowerCase()));};
+export const armKind = (arm: string | null | undefined): ArmKind => configuredNonCold ? configuredNonCold.has((arm??'').toLowerCase()) ? (/partner/i.test(arm??'')?'partner':'buyer') : 'cold' : ARM_KINDS[arm ?? ''] ?? 'cold';
 export const isCold = (arm: string | null | undefined) => armKind(arm) === 'cold';
 
 export function waves(sends: Send[]): Array<{ id: string; label: string; count: number; latest: number }> {

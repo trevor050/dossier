@@ -43,6 +43,10 @@ export type SiteSettings = {
   brand_accent_2?: string;
   /** IANA time zone for day boundaries and times in the dashboard (default: UTC). */
   timezone?: string;
+  /** Suggested task assignee by task kind or group. */
+  task_owners?: Record<string, string>;
+  team_members?: string;
+  deploy_mapping?: {ignore_titles?:string[];ignore_files?:string[];file_pages?:Array<{prefix:string;page:string}>};
   /** Configured funnels for the Funnels view. */
   funnels?: FunnelDef[];
   /** Outreach: the page recipients open to check that an email really came from you (e.g. `/contacted`). */
@@ -53,6 +57,8 @@ export type SiteSettings = {
   campaign_pages?: string;
   /** Outreach: the sender's own domains, never matched to a prospect, comma separated. */
   own_domains?: string;
+  /** Outreach: arms that are not cold outreach (e.g. a spec request to a buyer), comma separated; `-` = none. Default `RFP-SPEC-REQUEST`. */
+  non_cold_arms?: string;
   /** Outreach: home region for the city signal and forward detection, `US:NJ|New Jersey` (country:regions). */
   home_region?: string;
   /** Outreach: extra words that mark a network organization as a target account, comma separated. */
@@ -214,6 +220,24 @@ const SETTING_PARSERS: { [K in keyof SiteSettings]-?: (v: unknown) => SiteSettin
   intent_pages: (v) =>
     typeof v === 'string' && v.length <= 1000 && /^\s*\/[^,=\s]*(=\d{1,3})?(\s*,\s*\/[^,=\s]*(=\d{1,3})?)*\s*$/.test(v) ? v.trim() : undefined,
   campaign_pages: (v) => (typeof v === 'string' && v.length <= 1000 && /^\s*\/[^,\s]*(\s*,\s*\/[^,\s]*)*\s*$/.test(v) ? v.trim() : undefined),
+  team_members: (v) => typeof v==='string'&&v.length<=1000&&v.split(',').every(x=>x.trim()&&x.trim().length<=80)?v:undefined,
+  deploy_mapping:(v)=>{
+    const raw=parseJson(v) as SiteSettings['deploy_mapping'];
+    if(!raw||typeof raw!=='object')return undefined;
+    if(raw.ignore_titles&&(!Array.isArray(raw.ignore_titles)||raw.ignore_titles.length>100||raw.ignore_titles.some(x=>typeof x!=='string'||x.length>100)))return undefined;
+    if(raw.ignore_files&&(!Array.isArray(raw.ignore_files)||raw.ignore_files.length>100||raw.ignore_files.some(x=>typeof x!=='string'||x.length>200)))return undefined;
+    if(raw.file_pages&&(!Array.isArray(raw.file_pages)||raw.file_pages.length>100||raw.file_pages.some(x=>typeof x.prefix!=='string'||x.prefix.length>200||typeof x.page!=='string'||!/^\/|^site-wide$/.test(x.page))))return undefined;
+    return raw;
+  },
+  task_owners: (v) => {
+    const raw = parseJson(v);
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+    const entries = Object.entries(raw);
+    const keys = ['outreach','inbox','site','reply','scan','came_back','org_cluster','send_due','sender_check','site_fix','opportunity'];
+    if (!entries.length || entries.some(([k, o]) => !keys.includes(k) || typeof o!=='string' || !o.trim() || o.length>80)) return undefined;
+    return Object.fromEntries(entries) as Record<string, string>;
+  },
+  non_cold_arms: (v) => (typeof v === 'string' && v.trim() && v.length <= 1000 && !/[\n\r]/.test(v) ? v.trim() : undefined),
   own_domains: (v) => (typeof v === 'string' && v.length <= 1000 && /^[a-z0-9.,\s-]+$/i.test(v) && v.trim() ? v.trim().toLowerCase() : undefined),
   home_region: (v) => (typeof v === 'string' && /^[A-Za-z]{2}(:[^:,]{1,60}(\|[^:|,]{1,60})*)?$/.test(v.trim()) ? v.trim() : undefined),
   target_words: (v) => (typeof v === 'string' && v.length <= 1000 && v.trim() ? v.trim() : undefined),

@@ -1,0 +1,149 @@
+[
+ {
+  "id": {
+   "workspace_id": "00000000-0000-4000-8000-000000000000",
+   "object_id": "companies",
+   "record_id": "c1"
+  },
+  "values": {
+   "name": [
+    {
+     "active_from": "2026-12-08T21:30:00.000000000Z",
+     "active_until": null,
+     "created_by_actor": {
+      "type": "workspace-member",
+      "id": "22222222-2222-4222-8222-222222222222"
+     },
+     "value": "Brindle Schools",
+     "attribute_type": "text"
+    }
+   ],
+   "domains": [
+    {
+     "active_from": "2026-12-08T21:30:00.000000000Z",
+     "active_until": null,
+     "created_by_actor": {
+      "type": "workspace-member",
+      "id": "22222222-2222-4222-8222-222222222222"
+     },
+     "domain": "brindle-schools.example",
+     "root_domain": "brindle-schools.example",
+     "attribute_type": "domain"
+    },
+    {
+     "active_from": "2026-12-08T21:30:00.000000000Z",
+     "active_until": null,
+     "created_by_actor": {
+      "type": "workspace-member",
+      "id": "22222222-2222-4222-8222-222222222222"
+     },
+     "domain": "brindle.example",
+     "root_domain": "brindle.example",
+     "attribute_type": "domain"
+    }
+   ]
+  }
+ },
+ {
+  "id": {
+   "workspace_id": "00000000-0000-4000-8000-000000000000",
+   "object_id": "companies",
+   "record_id": "c2"
+  },
+  "values": {
+   "name": [
+    {
+     "active_from": "2026-12-08T21:30:00.000000000Z",
+     "active_until": null,
+     "created_by_actor": {
+      "type": "workspace-member",
+      "id": "22222222-2222-4222-8222-222222222222"
+     },
+     "value": "Ostry Township",
+     "attribute_type": "text"
+    }
+   ],
+   "domains": [
+    {
+     "active_from": "2026-12-08T21:30:00.000000000Z",
+     "active_until": null,
+     "created_by_actor": {
+      "type": "workspace-member",
+      "id": "22222222-2222-4222-8222-222222222222"
+     },
+     "domain": "ostry.example",
+     "root_domain": "ostry.example",
+     "attribute_type": "domain"
+    }
+   ]
+  }
+ },
+ {
+  "id": {
+   "workspace_id": "00000000-0000-4000-8000-000000000000",
+   "object_id": "companies",
+   "record_id": "c3"
+  },
+  "values": {
+   "name": [
+    {
+     "active_from": "2026-12-08T21:30:00.000000000Z",
+     "active_until": null,
+     "created_by_actor": {
+      "type": "workspace-member",
+      "id": "22222222-2222-4222-8222-222222222222"
+     },
+     "value": "Tarrow Borough",
+     "attribute_type": "text"
+    }
+   ],
+   "domains": [
+    {
+     "active_from": "2026-12-08T21:30:00.000000000Z",
+     "active_until": null,
+     "created_by_actor": {
+      "type": "workspace-member",
+      "id": "22222222-2222-4222-8222-222222222222"
+     },
+     "domain": "tarrow.example",
+     "root_domain": "tarrow.example",
+     "attribute_type": "domain"
+    }
+   ]
+  }
+ },
+ {
+  "id": {
+   "workspace_id": "00000000-0000-4000-8000-000000000000",
+   "object_id": "companies",
+   "record_id": "c5"
+  },
+  "values": {
+   "name": [
+    {
+     "active_from": "2026-12-08T21:30:00.000000000Z",
+     "active_until": null,
+     "created_by_actor": {
+      "type": "workspace-member",
+      "id": "22222222-2222-4222-8222-222222222222"
+     },
+     "value": "Wavetwo District",
+     "attribute_type": "text"
+    }
+   ],
+   "domains": [
+    {
+     "active_from": "2026-12-08T21:30:00.000000000Z",
+     "active_until": null,
+     "created_by_actor": {
+      "type": "workspace-member",
+      "id": "22222222-2222-4222-8222-222222222222"
+     },
+     "domain": "wavetwo.example",
+     "root_domain": "wavetwo.example",
+     "attribute_type": "domain"
+    }
+   ]
+  }
+ }
+]

@@ -1,0 +1,172 @@
+[
+ {
+  "id": {
+   "workspace_id": "00000000-0000-4000-8000-000000000000",
+   "object_id": "11111111-1111-4111-8111-111111111111",
+   "attribute_id": "a-entry_id"
+  },
+  "title": "Entry ID",
+  "description": null,
+  "api_slug": "entry_id",
+  "type": "text",
+  "is_system_attribute": false,
+  "is_writable": true,
+  "is_required": false,
+  "is_unique": false,
+  "is_multiselect": false,
+  "is_archived": false
+ },
+ {
+  "id": {
+   "workspace_id": "00000000-0000-4000-8000-000000000000",
+   "object_id": "11111111-1111-4111-8111-111111111111",
+   "attribute_id": "a-stage"
+  },
+  "title": "Stage",
+  "description": null,
+  "api_slug": "stage",
+  "type": "status",
+  "is_system_attribute": false,
+  "is_writable": true,
+  "is_required": false,
+  "is_unique": false,
+  "is_multiselect": false,
+  "is_archived": false
+ },
+ {
+  "id": {
+   "workspace_id": "00000000-0000-4000-8000-000000000000",
+   "object_id": "11111111-1111-4111-8111-111111111111",
+   "attribute_id": "a-arm"
+  },
+  "title": "Arm",
+  "description": null,
+  "api_slug": "arm",
+  "type": "select",
+  "is_system_attribute": false,
+  "is_writable": true,
+  "is_required": false,
+  "is_unique": false,
+  "is_multiselect": false,
+  "is_archived": false
+ },
+ {
+  "id": {
+   "workspace_id": "00000000-0000-4000-8000-000000000000",
+   "object_id": "11111111-1111-4111-8111-111111111111",
+   "attribute_id": "a-send_date"
+  },
+  "title": "Send date",
+  "description": null,
+  "api_slug": "send_date",
+  "type": "date",
+  "is_system_attribute": false,
+  "is_writable": true,
+  "is_required": false,
+  "is_unique": false,
+  "is_multiselect": false,
+  "is_archived": false
+ },
+ {
+  "id": {
+   "workspace_id": "00000000-0000-4000-8000-000000000000",
+   "object_id": "11111111-1111-4111-8111-111111111111",
+   "attribute_id": "a-hook"
+  },
+  "title": "Hook",
+  "description": null,
+  "api_slug": "hook",
+  "type": "text",
+  "is_system_attribute": false,
+  "is_writable": true,
+  "is_required": false,
+  "is_unique": false,
+  "is_multiselect": false,
+  "is_archived": false
+ },
+ {
+  "id": {
+   "workspace_id": "00000000-0000-4000-8000-000000000000",
+   "object_id": "11111111-1111-4111-8111-111111111111",
+   "attribute_id": "a-lead_number"
+  },
+  "title": "#",
+  "description": null,
+  "api_slug": "lead_number",
+  "type": "number",
+  "is_system_attribute": false,
+  "is_writable": true,
+  "is_required": false,
+  "is_unique": false,
+  "is_multiselect": false,
+  "is_archived": false
+ },
+ {
+  "id": {
+   "workspace_id": "00000000-0000-4000-8000-000000000000",
+   "object_id": "11111111-1111-4111-8111-111111111111",
+   "attribute_id": "a-sender"
+  },
+  "title": "Sender",
+  "description": null,
+  "api_slug": "sender",
+  "type": "select",
+  "is_system_attribute": false,
+  "is_writable": true,
+  "is_required": false,
+  "is_unique": false,
+  "is_multiselect": false,
+  "is_archived": false
+ },
+ {
+  "id": {
+   "workspace_id": "00000000-0000-4000-8000-000000000000",
+   "object_id": "11111111-1111-4111-8111-111111111111",
+   "attribute_id": "a-scheduled_send"
+  },
+  "title": "Scheduled send",
+  "description": null,
+  "api_slug": "scheduled_send",
+  "type": "timestamp",
+  "is_system_attribute": false,
+  "is_writable": true,
+  "is_required": false,
+  "is_unique": false,
+  "is_multiselect": false,
+  "is_archived": false
+ },
+ {
+  "id": {
+   "workspace_id": "00000000-0000-4000-8000-000000000000",
+   "object_id": "11111111-1111-4111-8111-111111111111",
+   "attribute_id": "a-sent_at"
+  },
+  "title": "Sent at (actual)",
+  "description": null,
+  "api_slug": "sent_at",
+  "type": "timestamp",
+  "is_system_attribute": false,
+  "is_writable": true,
+  "is_required": false,
+  "is_unique": false,
+  "is_multiselect": false,
+  "is_archived": false
+ },
+ {
+  "id": {
+   "workspace_id": "w",
+   "object_id": "l",
+   "attribute_id": "a-wave"
+  },
+  "title": "Wave",
+  "description": null,
+  "api_slug": "wave",
+  "type": "select",
+  "is_system_attribute": false,
+  "is_writable": true,
+  "is_required": false,
+  "is_unique": false,
+  "is_multiselect": false,
+  "is_archived": false
+ }
+]

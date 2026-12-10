@@ -6,6 +6,7 @@ import type {
   InboxData,
   OverviewData,
   ProspectDetail,
+  ProspectRow,
   ProspectsData,
   QualityData,
   Range,
@@ -13,7 +14,10 @@ import type {
   SendAnalytics,
   VisitsData,
 } from './types';
-import type { Strip } from './site';
+import { configurePages, viewsOf, pageStats, paths, problems, type Strip, type Deploy, type Compare, type PageStat, type PathRow, type Problem } from './site';
+import { configureTeam, configureArms, type Org, type Person, type Task, type Upcoming } from './model';
+import { configureTimezone } from './format';
+import { hydrateTaskStates, type TaskState, type TaskPatch } from './local';
 
 /** `?fixtures=1` (or VITE_FIXTURES=1) serves synthetic data; `?fixtures=worst` the stress set. */
 export const fixtureMode: 'off' | 'demo' | 'worst' | 'empty' = (() => {
@@ -23,7 +27,7 @@ export const fixtureMode: 'off' | 'demo' | 'worst' | 'empty' = (() => {
   return 'off';
 })();
 
-export const SITE = new URLSearchParams(location.search).get('site') ?? import.meta.env.VITE_SITE ?? 'aentech';
+export const SITE = new URLSearchParams(location.search).get('site') ?? import.meta.env.VITE_SITE ?? document.querySelector<HTMLMetaElement>('meta[name="dossier-default-site"]')?.content ?? 'default';
 export const ATTIO_URL: string | null = import.meta.env.VITE_ATTIO_URL ?? null;
 
 /** Same-origin admin API. In production Dossier serves this app at its admin path. */
@@ -38,7 +42,7 @@ export class ApiError extends Error {
   }
 }
 
-async function get<T>(route: string, params: Record<string, string | number | undefined> = {}): Promise<T> {
+export async function get<T>(route: string, params: Record<string, string | number | undefined> = {}): Promise<T> {
   if (fixtureMode !== 'off') {
     const { fixture } = await import('../fixtures');
     await new Promise((r) => setTimeout(r, 180));
@@ -51,7 +55,11 @@ async function get<T>(route: string, params: Record<string, string | number | un
     const body = await res.text().catch(() => '');
     throw new ApiError(res.status, res.status === 401 ? 'Signed out' : body.slice(0, 160) || res.statusText);
   }
-  return res.json() as Promise<T>;
+  const data = await res.json();
+  if (data.timezone) configureTimezone(data.timezone);
+  if (data.page_groups)configurePages(data.page_groups);
+  if (data.team)configureTeam(data.team,data.site_name??'');
+  return data as T;
 }
 
 const STALE = 60_000;
@@ -113,10 +121,10 @@ export type PageDetail = {
   clicks: Array<{ label: string; target: string; type: string; clicks: number; visits: number }>;
   vitals: Array<{ metric: string; p75: number | null; samples: number }>;
 };
-export const usePageDetail = (path: string | null, range: Range, seg?: string) =>
-  useQuery({ queryKey: ['page', path, range, seg ?? ''], queryFn: () => get<PageDetail>('analytics.page', { path: path!, range, seg }), enabled: !!path, staleTime: STALE });
+export const usePageDetail = (path: string | null, range: Range, seg?: string, enabled = true) =>
+  useQuery({ queryKey: ['page', path, range, seg ?? ''], queryFn: () => get<PageDetail>('analytics.page', { path: path!, range, seg }), enabled: !!path && enabled, staleTime: STALE });
 
-export type DeploysRaw = { deploys: Array<{ at: string; sha: string }>; commits: Array<{ at: string; sha: string; title: string; files: string[] }> };
+export type DeploysRaw = { deploys: Array<Deploy>; commits?: Array<{ at: string; sha: string; title: string; files: string[] }> };
 export const useDeploys = () =>
   useQuery({
     queryKey: ['deploys'],
@@ -125,9 +133,8 @@ export const useDeploys = () =>
         const { fixture } = await import('../fixtures');
         return fixture('deploys', {}, fixtureMode) as DeploysRaw;
       }
-      const res = await fetch(import.meta.env.DEV ? '/__dev/deploys' : `${BASE}?api=deploys&site=${SITE}`);
-      if (!res.ok) throw new ApiError(res.status, 'Deploy history unavailable');
-      return res.json() as Promise<DeploysRaw>;
+      return get<DeploysRaw>('deploys');
+
     },
     staleTime: 10 * STALE,
     retry: 0,
@@ -140,3 +147,35 @@ export const useLinks = () =>
     queryFn: async () => (fixtureMode !== 'off' ? { links: [] as LinkRow[] } : get<{ links: LinkRow[] }>('links')),
     staleTime: 10 * STALE,
   });
+
+export type ServerTasks = { generated: string; tasks: Array<Task & {state: {state:TaskState['state']|null;until:string|null;owner:Task['owner']|null;updated_at:string;updated_by:string}|null}>; upcoming: Upcoming[]; partial:string[]; counts:Record<string,unknown> };
+export const useServerTasks = () => useQuery({queryKey:['tasks',SITE],enabled:fixtureMode==='off',queryFn:async()=>{
+  const data=await get<ServerTasks>('tasks');
+  hydrateTaskStates(Object.fromEntries(data.tasks.filter((t)=>t.state).map((t)=>[t.id,{state:t.state!.state??undefined,until:t.state!.until?Date.parse(t.state!.until):undefined,owner:t.state!.owner??undefined,at:Date.parse(t.state!.updated_at)}])));
+  return data;
+},staleTime:5000,refetchInterval:10000});
+
+export async function postTask(id:string,patch:TaskPatch) {
+  const res=await fetch(`${BASE}?${new URLSearchParams({api:'task',site:SITE})}`,{method:'POST',credentials:'same-origin',headers:{'content-type':'application/json'},
+    body:JSON.stringify({id,...patch})});
+  if (!res.ok) throw new ApiError(res.status,'Could not save task state. Your change was rolled back.');
+}
+
+export type SiteData = {total:number;stories?:VisitsData['stories'];summary:{visits:number;people:number;converted:number;deep:number};pages:Array<PageStat & {verdict?:string;from:PageDetail['from'];clicks:PageDetail['clicks'];strip:Strip|null}>;strips:Strip[];paths:{converting:PathRow[];convertingTotal:number;leaving:PathRow[];leavingTotal:number};problems:Problem[];quality:QualityData;truncated:boolean};
+export const useSiteReport=(range:Range,seg?:string)=>useQuery({queryKey:['site-report',SITE,range,seg??''],queryFn:async()=>{
+  if (fixtureMode==='off') return get<SiteData>('analytics.site',{range,seg});
+  const [visits,attention,quality]=await Promise.all([get<VisitsData>('analytics.visits',{range,seg}),get<AttentionData>('analytics.attention',{range,seg}),get<QualityData>('analytics.quality',{range,seg})]);
+  const pages=pageStats(viewsOf(visits.stories));
+  return {total:visits.total,summary:{visits:visits.total,people:0,converted:visits.stories.filter(s=>s.conversions.length).length,deep:visits.stories.filter(s=>s.steps.filter(x=>x.kind==='page').length>1||(s.engaged??0)>=30).length},stories:visits.stories,pages,strips:attention.strips??[],paths:paths(visits.stories),problems:problems(pages,quality),quality,truncated:false} as SiteData;
+},staleTime:STALE});
+export const useCompare=(at:string|undefined,days:number,seg?:string,path?:string)=>useQuery({queryKey:['compare',SITE,at,days,seg??'',path??''],enabled:!!at&&fixtureMode==='off',queryFn:()=>get<{comparisons:Compare[]}>('analytics.compare',{at,days,seg,path}),staleTime:STALE});
+
+export const useServerGraph=()=>useQuery({queryKey:['graph',SITE],queryFn:async()=>{
+  const data=await get<{orgs:Org[];people:Person[];sends:Send[];signals:SendAnalytics[];prospects:ProspectRow[];non_cold_arms:string[]}>('outreach.graph');
+  configureArms(data.non_cold_arms);
+  return data;
+},staleTime:STALE});
+
+export const useSiteVisits=(range:Range,seg:string|undefined,filters:{page_group?:string;path_id?:string;sid?:string;mode?:string},offset=0)=>useQuery({
+ queryKey:['site-visits',SITE,range,seg??'',filters,offset],queryFn:()=>get<VisitsData>('analytics.visits',{range,seg,...filters,offset}),staleTime:STALE,
+});

@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
-import { useLinks, useCampaigns, useContent, useInbox, useOverview, useProspects, useQuality, useSendAnalytics, useSends } from './api';
+import { fixtureMode, useServerGraph, useServerTasks, useLinks, useCampaigns, useContent, useInbox, useOverview, useProspects, useQuality, useSendAnalytics, useSends } from './api';
 import { buildGraph, deriveTasks, type Graph, type Task, type Upcoming } from './model';
+import { useLocal } from './local';
 import type { Send, SendAnalytics, ProspectRow } from './types';
 
 const SITE_HOSTS = ['aeneastech.com', 'www.aeneastech.com'];
@@ -8,7 +9,7 @@ const SITE_HOSTS = ['aeneastech.com', 'www.aeneastech.com'];
 export type GraphState = { graph: Graph | null; sends: Send[]; signals: SendAnalytics[]; prospects: ProspectRow[]; loading: boolean; error: unknown; refetch: () => void };
 
 /** Outreach data joined into one graph. Signals and prospects are optional enrichments. */
-export function useGraph(): GraphState {
+function usePrototypeGraph(): GraphState {
   const s = useSends();
   const a = useSendAnalytics();
   const p = useProspects();
@@ -31,7 +32,25 @@ export function useGraph(): GraphState {
   };
 }
 
-export function useTasks(): { tasks: Task[]; upcoming: Upcoming[]; loading: boolean; error: unknown; partial: string[]; refetch: () => void; graph: Graph | null } {
+export function useGraph():GraphState {
+  if(fixtureMode!=='off') return usePrototypeGraph();
+  const q=useServerGraph();
+  const graph=useMemo(()=>{
+    if(!q.data) return null;
+    const people=new Map(q.data.people.map((p)=>[p.key,p]));
+    return {people,orgs:new Map(q.data.orgs.map((o)=>[o.key,o])),byEmail:new Map(q.data.people.filter((p)=>p.email).map((p)=>[p.email!.toLowerCase(),p])),bySendId:new Map(q.data.people.flatMap((p)=>p.sends.map((s)=>[s.id,p] as const)))};
+  },[q.data]);
+  return {graph,sends:q.data?.sends??[],signals:q.data?.signals??[],prospects:q.data?.prospects??[],loading:q.isPending,error:q.error,refetch:()=>{void q.refetch();}};
+}
+export function useTasks() {
+  if(fixtureMode!=='off') return usePrototypeTasks();
+  const q=useServerTasks();
+  const local=useLocal();
+  const g=useGraph();
+  return {tasks:q.data?.tasks??[],upcoming:q.data?.upcoming??[],graph:g.graph,loading:q.isPending,error:local.error??q.error,partial:q.data?.partial??[],refetch:()=>{void q.refetch();g.refetch();}};
+}
+
+function usePrototypeTasks(): { tasks: Task[]; upcoming: Upcoming[]; loading: boolean; error: unknown; partial: string[]; refetch: () => void; graph: Graph | null } {
   const g = useGraph();
   const inbox = useInbox();
   const campaigns = useCampaigns();
@@ -39,7 +58,7 @@ export function useTasks(): { tasks: Task[]; upcoming: Upcoming[]; loading: bool
   const overview = useOverview('30d');
   const quality = useQuality('7d');
   const out = useMemo(() => {
-    if (!g.graph) return { tasks: [], upcoming: [] };
+    if (fixtureMode === 'off' || !g.graph) return { tasks: [], upcoming: [] };
     return deriveTasks({
       graph: g.graph,
       sends: g.sends,
@@ -62,8 +81,8 @@ export function useTasks(): { tasks: Task[]; upcoming: Upcoming[]; loading: bool
   return {
     ...out,
     graph: g.graph,
-    loading: g.loading || inbox.isPending,
-    error: g.error,
+    loading:g.loading || inbox.isPending,
+    error:g.error,
     partial,
     refetch: () => {
       g.refetch();
@@ -74,6 +93,7 @@ export function useTasks(): { tasks: Task[]; upcoming: Upcoming[]; loading: bool
 
 /** Link codes Dossier knows (named links and outreach sends), lowercased code -> label. */
 export function useLinkCodes(): Map<string, string> {
+  if (fixtureMode==='off') return new Map();
   const links = useLinks();
   const sends = useSends();
   return useMemo(() => {

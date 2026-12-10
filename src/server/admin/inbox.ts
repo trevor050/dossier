@@ -1,3 +1,4 @@
+import { invalidateDashboard } from '../dashboard/cache.js';
 import type { Db } from '../db.js';
 import { MESSAGE_COLUMNS, toInboxMessage, type Delivery, type FieldValue, type InboxMessage, type MessageKind } from '../messages.js';
 import { rollupPageViews, type PageViewRow } from '../rollup.js';
@@ -474,6 +475,7 @@ export type DeleteResult = { messages: number; forms: number; chats: number };
  * Emails match the `email` column and any form field equal to the address, case-insensitively.
  */
 export async function deleteMessages(db: Db, siteId: string, t: DeleteTarget): Promise<DeleteResult> {
+  invalidateDashboard(db);
   let match: string;
   let arg: string;
   if (t.key) {

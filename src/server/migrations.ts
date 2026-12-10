@@ -662,6 +662,89 @@ export const MIGRATIONS: Migration[] = [
       CREATE INDEX IF NOT EXISTS idx_alert_deliveries_due ON alert_deliveries(next_attempt_at) WHERE status IN ('pending', 'failed');
     `,
   },
+  {
+    id: 10,
+    name: 'send-crm-notes',
+    sql: `
+      -- Comments on the CRM record of a send (Attio entry threads): context for people, never an outcome.
+      -- [{id, at, author, text, resolved}], replaced on every sync. Kept out of sends.notes, whose
+      -- domains feed matching.
+      ALTER TABLE sends ADD COLUMN IF NOT EXISTS crm_notes JSONB NOT NULL DEFAULT '[]'::jsonb;
+    `,
+  },
+  {
+    id: 11,
+    name: 'send-manifest-rows',
+    sql: `
+      -- Which manifest row stands for which send of another source (a CRM entry), decided once by
+      -- the email + campaign/send-time match and then fixed: one manifest row <-> one send.
+      -- row_key = the row's send_key within its manifest.
+      CREATE TABLE IF NOT EXISTS send_manifest_rows (
+        site_id TEXT NOT NULL REFERENCES sites(id),
+        manifest TEXT NOT NULL,
+        row_key TEXT NOT NULL,
+        send_id BIGINT NOT NULL UNIQUE REFERENCES sends(id) ON DELETE CASCADE,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (site_id, manifest, row_key)
+      );
+    `,
+  },
+  {
+    id: 12,
+    name: 'dashboard-tasks-deploys',
+    sql: `
+      CREATE TABLE IF NOT EXISTS task_state (
+        site_id TEXT NOT NULL REFERENCES sites(id),
+        task_id TEXT NOT NULL,
+        state TEXT CHECK (state IN ('done','dismissed','snoozed')),
+        until TIMESTAMPTZ,
+        owner TEXT CHECK (owner IN ('Trevor','Damien','Gavin')),
+        updated_by TEXT NOT NULL,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        task JSONB NOT NULL,
+        PRIMARY KEY (site_id, task_id),
+        CHECK (state IS DISTINCT FROM 'snoozed' OR until IS NOT NULL)
+      );
+      CREATE INDEX IF NOT EXISTS idx_task_state_recent ON task_state(site_id, updated_at DESC);
+      CREATE TABLE IF NOT EXISTS deploys (
+        site_id TEXT NOT NULL REFERENCES sites(id),
+        sha TEXT NOT NULL,
+        at TIMESTAMPTZ NOT NULL,
+        title TEXT NOT NULL,
+        exact BOOLEAN NOT NULL DEFAULT false,
+        pages JSONB NOT NULL DEFAULT '[]'::jsonb,
+        commits INTEGER NOT NULL DEFAULT 1,
+        PRIMARY KEY (site_id, sha, at)
+      );
+      CREATE INDEX IF NOT EXISTS idx_deploys_site_at ON deploys(site_id, at DESC);
+      ALTER TABLE sends ADD COLUMN IF NOT EXISTS crm_url TEXT;
+      ALTER TABLE sends ADD COLUMN IF NOT EXISTS replied_at TIMESTAMPTZ;
+    `,
+  },
+
+  {
+    id:13,name:'dashboard-state-lifecycle',sql:`
+      ALTER TABLE task_state DROP CONSTRAINT IF EXISTS task_state_owner_check;
+      ALTER TABLE task_state ADD COLUMN IF NOT EXISTS last_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
+      ALTER TABLE task_state ADD COLUMN IF NOT EXISTS source_vids TEXT[] NOT NULL DEFAULT '{}';
+      ALTER TABLE task_state ADD COLUMN IF NOT EXISTS source_messages TEXT[] NOT NULL DEFAULT '{}';
+      CREATE INDEX IF NOT EXISTS idx_task_state_seen ON task_state(site_id,last_seen_at);
+      CREATE OR REPLACE FUNCTION dossier_task_source_deleted() RETURNS TRIGGER AS $$
+      BEGIN
+        IF TG_TABLE_NAME='visitors' THEN
+          DELETE FROM task_state WHERE site_id=OLD.site_id AND source_vids @> ARRAY[OLD.vid];
+        ELSE
+          DELETE FROM task_state WHERE site_id=OLD.site_id AND source_messages @> ARRAY[OLD.id];
+        END IF;
+        RETURN OLD;
+      END; $$ LANGUAGE plpgsql;
+      DROP TRIGGER IF EXISTS dossier_task_visitor_deleted ON visitors;
+      CREATE TRIGGER dossier_task_visitor_deleted BEFORE DELETE ON visitors FOR EACH ROW EXECUTE FUNCTION dossier_task_source_deleted();
+      DROP TRIGGER IF EXISTS dossier_task_message_deleted ON messages;
+      CREATE TRIGGER dossier_task_message_deleted BEFORE DELETE ON messages FOR EACH ROW EXECUTE FUNCTION dossier_task_source_deleted();
+    `,
+  },
+
 ];
 
 export const LATEST_MIGRATION = MIGRATIONS[MIGRATIONS.length - 1]!.id;

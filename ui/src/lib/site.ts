@@ -14,15 +14,13 @@ export const MIN_VIEWS = 8;
 export const MIN_COMPARE = 20;
 
 export type KeyPage = { key: string; label: string; match: (path: string) => boolean };
-export const KEY_PAGES: KeyPage[] = [
-  { key: '/', label: 'Home', match: (p) => p === '/' },
-  { key: '/services/*', label: 'Services', match: (p) => p === '/services' || p.startsWith('/services/') },
-  { key: '/packages', label: 'Packages', match: (p) => p === '/packages' || p === '/procurement' },
-  { key: '/contact', label: 'Contact', match: (p) => p === '/contact' },
-  { key: '/scan', label: 'Scanner', match: (p) => p === '/scan' },
-  { key: '/assessment', label: 'Assessment', match: (p) => p === '/assessment' },
-  { key: '/about', label: 'About', match: (p) => p === '/about' },
-];
+export let KEY_PAGES:KeyPage[]=[{key:'/',label:'Home',match:p=>p==='/'}];
+export function configurePages(groups:Array<{label:string;match:string}>) {
+  KEY_PAGES=[...new Set(groups.map(g=>g.label))].map(label=>{
+    const patterns=groups.filter(g=>g.label===label).map(g=>g.match);
+    return {key:patterns[0]!,label,match:(p:string)=>patterns.some(pattern=>pattern.endsWith('*')?p.startsWith(pattern.slice(0,-1)):p===pattern)};
+  });
+}
 
 export function pageKey(path: string): string {
   return KEY_PAGES.find((k) => k.match(path))?.key ?? path;
@@ -76,6 +74,9 @@ export function viewsOf(stories: Story[]): View[] {
 }
 
 export type PageStat = {
+  verdict?: string;
+  from?:Array<{key:string;visits:number}>;
+  clicks?:Array<{label:string;target:string;type:string;clicks:number;visits:number}>;
   key: string;
   label: string;
   views: number;
@@ -159,7 +160,7 @@ export function verdict(p: PageStat, strip?: Strip | null): string {
 
 // ---- paths -------------------------------------------------------------------------------
 
-export type PathRow = { steps: string[]; end: string; count: number; sids: string[] };
+export type PathRow = { steps: string[]; end: string; count: number; sids?: string[]; id?:string };
 
 const dedupe = (xs: string[]) => xs.filter((x, i) => x !== xs[i - 1]);
 
@@ -178,7 +179,7 @@ export function paths(stories: Story[]): { converting: PathRow[]; convertingTota
       const key = `${before.join('>')}|${firstConv.label}`;
       const r = conv.get(key) ?? { steps: before, end: firstConv.label, count: 0, sids: [] };
       r.count++;
-      r.sids.push(s.sid);
+      r.sids!.push(s.sid);
       conv.set(key, r);
     } else {
       lt++;
@@ -189,7 +190,7 @@ export function paths(stories: Story[]): { converting: PathRow[]; convertingTota
       const key = `${trail.join('>')}|${bucket}`;
       const r = leave.get(key) ?? { steps: trail, end: bucket === 'quick' ? `Left within ${QUICK_S}s` : bucket === 'Left' ? end : `Left after ${bucket}`, count: 0, sids: [] };
       r.count++;
-      r.sids.push(s.sid);
+      r.sids!.push(s.sid);
       leave.set(key, r);
     }
   }
