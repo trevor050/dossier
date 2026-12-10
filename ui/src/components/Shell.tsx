@@ -101,13 +101,14 @@ export function Shell({ children, counts }: { children: ReactNode; counts: Parti
             </button>
             <Menu
               trigger={
-                <button type="button" className="flex h-8 items-center gap-1.5 rounded-full py-0.5 pr-2 pl-0.5 text-sm text-muted transition-colors hover:bg-paper-2 hover:text-ink" aria-label={local.me === 'Unassigned' ? 'Account' : `Signed in as ${local.me}`}>
+                <button type="button" className="flex h-8 items-center gap-1.5 rounded-full py-0.5 pr-2 pl-0.5 text-sm text-muted transition-colors hover:bg-paper-2 hover:text-ink" aria-label={local.name || local.me !== 'Unassigned' ? `Signed in as ${local.name ?? local.me}` : 'Account'}>
                   <span className="grid size-7 place-items-center rounded-full bg-paper-3 text-xs font-semibold text-ink-2 shadow-[inset_0_0_0_1px_var(--color-rule)]">
                     {initials(local.me) ?? <UserRound size={15} strokeWidth={1.5} aria-hidden />}
                   </span>
                   <ChevronDown size={14} strokeWidth={1.5} aria-hidden />
                 </button>
               }
+              header={local.name ? `Signed in as ${local.name}` : undefined}
               items={[
                 { label: 'Light', checked: theme.choice === 'light', onSelect: () => theme.set('light') },
                 { label: 'Dark', checked: theme.choice === 'dark', onSelect: () => theme.set('dark') },
