@@ -53,6 +53,8 @@ export type SiteSettings = {
   campaign_pages?: string;
   /** Outreach: the sender's own domains, never matched to a prospect, comma separated. */
   own_domains?: string;
+  /** Outreach: arms that are not cold outreach (e.g. a spec request to a buyer), comma separated; `-` = none. Default `RFP-SPEC-REQUEST`. */
+  non_cold_arms?: string;
   /** Outreach: home region for the city signal and forward detection, `US:NJ|New Jersey` (country:regions). */
   home_region?: string;
   /** Outreach: extra words that mark a network organization as a target account, comma separated. */
@@ -214,6 +216,7 @@ const SETTING_PARSERS: { [K in keyof SiteSettings]-?: (v: unknown) => SiteSettin
   intent_pages: (v) =>
     typeof v === 'string' && v.length <= 1000 && /^\s*\/[^,=\s]*(=\d{1,3})?(\s*,\s*\/[^,=\s]*(=\d{1,3})?)*\s*$/.test(v) ? v.trim() : undefined,
   campaign_pages: (v) => (typeof v === 'string' && v.length <= 1000 && /^\s*\/[^,\s]*(\s*,\s*\/[^,\s]*)*\s*$/.test(v) ? v.trim() : undefined),
+  non_cold_arms: (v) => (typeof v === 'string' && v.trim() && v.length <= 1000 && !/[\n\r]/.test(v) ? v.trim() : undefined),
   own_domains: (v) => (typeof v === 'string' && v.length <= 1000 && /^[a-z0-9.,\s-]+$/i.test(v) && v.trim() ? v.trim().toLowerCase() : undefined),
   home_region: (v) => (typeof v === 'string' && /^[A-Za-z]{2}(:[^:,]{1,60}(\|[^:|,]{1,60})*)?$/.test(v.trim()) ? v.trim() : undefined),
   target_words: (v) => (typeof v === 'string' && v.length <= 1000 && v.trim() ? v.trim() : undefined),
