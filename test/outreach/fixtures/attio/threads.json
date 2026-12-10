@@ -1,0 +1,57 @@
+{
+ "e0000002-0000-4000-8000-000000000002": [
+  {
+   "id": {
+    "workspace_id": "w",
+    "thread_id": "t1"
+   },
+   "created_at": "2026-12-09T15:47:00.000000000Z",
+   "has_more_comments": false,
+   "comments": [
+    {
+     "id": {
+      "workspace_id": "w",
+      "comment_id": "c-1"
+     },
+     "thread_id": "t1",
+     "content_plaintext": "Auto-reply: contact moved on; retarget Touch 2.",
+     "entry": {
+      "entry_id": "e0000002-0000-4000-8000-000000000002",
+      "list_id": "l"
+     },
+     "record": null,
+     "resolved_at": null,
+     "resolved_by": null,
+     "created_at": "2026-12-09T15:47:00.000000000Z",
+     "author": {
+      "type": "workspace-member",
+      "id": "m-1"
+     }
+    },
+    {
+     "id": {
+      "workspace_id": "w",
+      "comment_id": "c-2"
+     },
+     "thread_id": "t1",
+     "content_plaintext": "Checked, new contact not verified yet.",
+     "entry": {
+      "entry_id": "e0000002-0000-4000-8000-000000000002",
+      "list_id": "l"
+     },
+     "record": null,
+     "resolved_at": "2026-12-09T16:00:00.000000000Z",
+     "resolved_by": {
+      "type": "workspace-member",
+      "id": "m-1"
+     },
+     "created_at": "2026-12-09T15:50:00.000000000Z",
+     "author": {
+      "type": "api-token",
+      "id": "x"
+     }
+    }
+   ]
+  }
+ ]
+}

@@ -1,6 +1,7 @@
 import type { ProspectAttribution, RollupBy } from '../../outreach/index.js';
 import { domainOf } from '../../outreach/manifest.js';
 import type { OutreachModel, UnitRecord } from './model.js';
+import type { Tier } from './resolve.js';
 import { ACCOUNT_KINDS, entityScore, type OrgKind } from './score.js';
 
 /**
@@ -151,6 +152,11 @@ export function prospectDetail(model: OutreachModel, pid: string) {
     intent_labels: model.intentLabels,
     forwarded: model.forwarded.get(pid) ?? [],
     sends,
+    /** Comments on the prospect's CRM records (newest first): context, never outcomes. */
+    crm_notes: [...model.sendIndex.values()]
+      .filter((v) => v.prospect === p && v.row)
+      .flatMap((v) => (v.row!.crm_notes ?? []).map((n) => ({ ...n, source: v.row!.manifest })))
+      .sort((a, b) => (b.at ?? '').localeCompare(a.at ?? '')),
     summary: x && {
       score: x.score, visits: x.visits, days: x.days, views: x.views, engaged: x.engaged, intent: x.intent, conv: x.conv,
       first: iso(x.first), last: iso(x.last),
@@ -415,6 +421,12 @@ export type SendAnalytics = {
   scanned_own_domain: boolean;
   link_opened: boolean;
   match_confidence: number | null;
+  /** Evidence tier of the most confident credited visit (token, recognized, scan, org, town). */
+  match_tier: Tier | null;
+  /** Credited visits that arrived through the send's tracked link. */
+  link_opens: number;
+  /** Distinct conversions (goals, contact clicks) across credited visits. */
+  conversions: string[];
   /** sent: confirmed sent_at; inferred_sent: no sent_at but their link was used after the planned time; planned. */
   send_status: 'sent' | 'inferred_sent' | 'planned' | 'excluded';
   sent_at_inferred: string | null;
@@ -442,6 +454,9 @@ export function sendAnalytics(model: OutreachModel): SendAnalytics[] {
         hot: x ? model.generated - x.last <= HOT_MS : false, checked_our_email: list.some((r) => r.check !== null),
         scanned_own_domain: list.some((r) => r.scannedOwn), link_opened: list.some((r) => r.linkOpened),
         match_confidence: list.length ? Math.max(...list.map((r) => r.confidence)) : null,
+        match_tier: list.length ? list.reduce((a, b) => (b.confidence > a.confidence ? b : a)).tier : null,
+        link_opens: list.filter((r) => r.linkOpened).length,
+        conversions: x?.conv ?? [],
         send_status: s.sent_at ? 'sent' : list.some((r) => r.inferredSent) ? 'inferred_sent' : 'planned',
         sent_at_inferred: !s.sent_at && list.some((r) => r.inferredAt !== null) ? iso(Math.min(...list.filter((r) => r.inferredAt !== null).map((r) => r.inferredAt!))) : null,
       };

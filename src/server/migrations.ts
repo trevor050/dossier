@@ -662,6 +662,16 @@ export const MIGRATIONS: Migration[] = [
       CREATE INDEX IF NOT EXISTS idx_alert_deliveries_due ON alert_deliveries(next_attempt_at) WHERE status IN ('pending', 'failed');
     `,
   },
+  {
+    id: 10,
+    name: 'send-crm-notes',
+    sql: `
+      -- Comments on the CRM record of a send (Attio entry threads): context for people, never an outcome.
+      -- [{id, at, author, text, resolved}], replaced on every sync. Kept out of sends.notes, whose
+      -- domains feed matching.
+      ALTER TABLE sends ADD COLUMN IF NOT EXISTS crm_notes JSONB NOT NULL DEFAULT '[]'::jsonb;
+    `,
+  },
 ];
 
 export const LATEST_MIGRATION = MIGRATIONS[MIGRATIONS.length - 1]!.id;
