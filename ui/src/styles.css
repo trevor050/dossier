@@ -1,6 +1,6 @@
-/* Hallmark · shape: app screen · theme: coral (dealt 1/3, seed internal-analytics-outreach-triage-b9cc·07228ff0·2026-12-10·r0) · genre: modern-minimal · posture: restrained · signature: the ranked to-do queue */
-/* critique: the queue is the product; everything else is one click from a row. Density over decoration; coral only for late outreach stages, the Next label and focus. */
-/* Body copy: dense tables and meta run at 13px; task titles and prose at 15 to 16px. A working tool, read at arm's length. */
+/* Dossier UI. Crisp neutrals (zinc-like light, near-black dark), one blue accent, a small status set.
+   Chart colors come from the dataviz reference palette and were checked with its validator in both modes:
+   outcome bars magenta / yellow / blue / aqua (adjacent CVD and normal-vision floors pass). */
 @import 'tailwindcss';
 @import '@fontsource-variable/geist';
 @import '@fontsource-variable/geist-mono';
@@ -8,37 +8,42 @@
 @custom-variant dark (&:where([data-theme='dark'], [data-theme='dark'] *));
 
 :root {
-  --color-paper: oklch(97% 0.006 55);
-  --color-paper-2: oklch(94.5% 0.007 55);
-  --color-paper-3: oklch(91.5% 0.009 55);
-  --color-cotton: oklch(98.8% 0.0045 80);
-  --color-ink: oklch(21% 0.012 38);
-  --color-ink-2: oklch(33% 0.013 40);
-  --color-muted: oklch(47% 0.013 45);
-  --color-faint: oklch(55% 0.012 48);
-  --color-rule: oklch(89% 0.009 55);
-  --color-rule-2: oklch(81% 0.011 55);
-  --color-accent: oklch(74% 0.125 30);
-  --color-accent-ink: oklch(21% 0.012 38);
-  --color-accent-2: oklch(52% 0.165 29);
-  --color-accent-wash: oklch(93% 0.035 35);
-  --color-focus: oklch(54% 0.17 30);
-  --color-primary: oklch(21% 0.012 38);
-  --color-primary-ink: oklch(97% 0.006 55);
-  --color-good: oklch(50% 0.11 150);
-  --color-warn: oklch(55% 0.12 75);
-  --color-bad: oklch(52% 0.17 27);
-  --color-bar: oklch(40% 0.013 40);
-  --color-bar-soft: oklch(84% 0.01 55);
+  --color-paper: #fcfcfc;
+  --color-paper-2: #f4f4f5;
+  --color-paper-3: #e9e9ec;
+  --color-cotton: #ffffff;
+  --color-ink: #18181b;
+  --color-ink-2: #3f3f46;
+  --color-muted: #6b6b74;
+  --color-faint: #8e8e97;
+  --color-rule: #ececef;
+  --color-rule-2: #dcdce1;
+  --color-accent: #257de0;
+  --color-accent-2: #1b64be;
+  --color-accent-wash: #eaf2fd;
+  --color-focus: #257de0;
+  --color-primary: #18181b;
+  --color-primary-ink: #ffffff;
+  --color-good: #0f7a2a;
+  --color-warn: #a35c00;
+  --color-bad: #c9302c;
+  --color-bar: #257de0;
+  --color-bar-soft: #e4e4e8;
+  --color-viz-quick: #ee7fac;
+  --color-viz-read: #f2a600;
+  --color-viz-onward: #257de0;
+  --color-viz-converted: #00b894;
+  --color-viz-conv: #00b894;
+  --color-header: rgb(252 252 252 / 0.8);
 
   --font-sans: 'Geist Variable', ui-sans-serif, system-ui, sans-serif;
   --font-mono: 'Geist Mono Variable', ui-monospace, monospace;
 
-  --radius-card: 8px;
-  --radius-input: 6px;
-  --shadow-pop: 0 1px 2px oklch(20% 0.01 35 / 0.06), 0 8px 24px -8px oklch(20% 0.01 35 / 0.18);
-  --shadow-seg: 0 1px 2px oklch(20% 0.01 35 / 0.08);
-  --color-scrim: oklch(20% 0.01 40 / 0.25);
+  --radius-card: 10px;
+  --radius-input: 7px;
+  --shadow-pop: 0 0 0 1px rgb(0 0 0 / 0.04), 0 4px 8px -2px rgb(0 0 0 / 0.06), 0 16px 32px -8px rgb(0 0 0 / 0.14);
+  --shadow-seg: 0 0 0 1px rgb(0 0 0 / 0.06), 0 1px 2px rgb(0 0 0 / 0.06);
+  --color-scrim: rgb(9 9 11 / 0.35);
   --dur-micro: 120ms;
   --dur-short: 180ms;
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
@@ -47,51 +52,70 @@
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme='light']) {
-    --color-paper: oklch(20% 0.01 40);
-    --color-paper-2: oklch(23.5% 0.011 40);
-    --color-paper-3: oklch(27% 0.012 40);
-    --color-cotton: oklch(24% 0.011 40);
-    --color-ink: oklch(95% 0.006 70);
-    --color-ink-2: oklch(86% 0.008 60);
-    --color-muted: oklch(70% 0.01 55);
-    --color-faint: oklch(64% 0.01 52);
-    --color-rule: oklch(30% 0.012 40);
-    --color-rule-2: oklch(38% 0.012 40);
-    --color-accent: oklch(74% 0.125 30);
-    --color-accent-2: oklch(76% 0.12 32);
-    --color-accent-wash: oklch(30% 0.05 30);
-    --color-focus: oklch(76% 0.14 32);
-    --color-primary: oklch(95% 0.006 70);
-    --color-primary-ink: oklch(20% 0.01 40);
-    --color-good: oklch(74% 0.12 150);
-    --color-warn: oklch(78% 0.12 80);
-    --color-bad: oklch(72% 0.15 27);
-    --color-bar: oklch(80% 0.01 60);
-    --color-bar-soft: oklch(36% 0.012 40);
+    --color-paper: #0b0b0c;
+    --color-paper-2: #17171a;
+    --color-paper-3: #222226;
+    --color-cotton: #121214;
+    --color-ink: #ededef;
+    --color-ink-2: #c8c8ce;
+    --color-muted: #9b9ba4;
+    --color-faint: #74747d;
+    --color-rule: #222225;
+    --color-rule-2: #303036;
+    --color-accent: #338ced;
+    --color-accent-2: #6aabf1;
+    --color-accent-wash: #0f2440;
+    --color-focus: #519ced;
+    --color-primary: #ededef;
+    --color-primary-ink: #0b0b0c;
+    --color-good: #53c556;
+    --color-warn: #f2b33a;
+    --color-bad: #f07474;
+    --color-bar: #338ced;
+    --color-bar-soft: #2a2a2f;
+    --color-viz-quick: #e24d8b;
+    --color-viz-read: #d28e05;
+    --color-viz-onward: #338ced;
+    --color-viz-converted: #00a888;
+    --color-viz-conv: #00a888;
+    --color-header: rgb(11 11 12 / 0.75);
+    --shadow-pop: 0 0 0 1px rgb(255 255 255 / 0.06), 0 16px 32px -8px rgb(0 0 0 / 0.6);
+    --shadow-seg: 0 0 0 1px rgb(255 255 255 / 0.06), 0 1px 2px rgb(0 0 0 / 0.4);
+    --color-scrim: rgb(0 0 0 / 0.55);
     color-scheme: dark;
   }
 }
 :root[data-theme='dark'] {
-  --color-paper: oklch(20% 0.01 40);
-  --color-paper-2: oklch(23.5% 0.011 40);
-  --color-paper-3: oklch(27% 0.012 40);
-  --color-cotton: oklch(24% 0.011 40);
-  --color-ink: oklch(95% 0.006 70);
-  --color-ink-2: oklch(86% 0.008 60);
-  --color-muted: oklch(70% 0.01 55);
-  --color-faint: oklch(64% 0.01 52);
-  --color-rule: oklch(30% 0.012 40);
-  --color-rule-2: oklch(38% 0.012 40);
-  --color-accent-2: oklch(76% 0.12 32);
-  --color-accent-wash: oklch(30% 0.05 30);
-  --color-focus: oklch(76% 0.14 32);
-  --color-primary: oklch(95% 0.006 70);
-  --color-primary-ink: oklch(20% 0.01 40);
-  --color-good: oklch(74% 0.12 150);
-  --color-warn: oklch(78% 0.12 80);
-  --color-bad: oklch(72% 0.15 27);
-  --color-bar: oklch(80% 0.01 60);
-  --color-bar-soft: oklch(36% 0.012 40);
+  --color-paper: #0b0b0c;
+  --color-paper-2: #17171a;
+  --color-paper-3: #222226;
+  --color-cotton: #121214;
+  --color-ink: #ededef;
+  --color-ink-2: #c8c8ce;
+  --color-muted: #9b9ba4;
+  --color-faint: #74747d;
+  --color-rule: #222225;
+  --color-rule-2: #303036;
+  --color-accent: #338ced;
+  --color-accent-2: #6aabf1;
+  --color-accent-wash: #0f2440;
+  --color-focus: #519ced;
+  --color-primary: #ededef;
+  --color-primary-ink: #0b0b0c;
+  --color-good: #53c556;
+  --color-warn: #f2b33a;
+  --color-bad: #f07474;
+  --color-bar: #338ced;
+  --color-bar-soft: #2a2a2f;
+  --color-viz-quick: #e24d8b;
+  --color-viz-read: #d28e05;
+  --color-viz-onward: #338ced;
+  --color-viz-converted: #00a888;
+  --color-viz-conv: #00a888;
+  --color-header: rgb(11 11 12 / 0.75);
+  --shadow-pop: 0 0 0 1px rgb(255 255 255 / 0.06), 0 16px 32px -8px rgb(0 0 0 / 0.6);
+  --shadow-seg: 0 0 0 1px rgb(255 255 255 / 0.06), 0 1px 2px rgb(0 0 0 / 0.4);
+  --color-scrim: rgb(0 0 0 / 0.55);
   color-scheme: dark;
 }
 
@@ -116,14 +140,20 @@
   --color-bad: var(--color-bad);
   --color-bar: var(--color-bar);
   --color-bar-soft: var(--color-bar-soft);
+  --color-viz-quick: var(--color-viz-quick);
+  --color-viz-read: var(--color-viz-read);
+  --color-viz-onward: var(--color-viz-onward);
+  --color-viz-converted: var(--color-viz-converted);
+  --color-viz-conv: var(--color-viz-conv);
+  --color-header: var(--color-header);
   --font-sans: var(--font-sans);
   --font-mono: var(--font-mono);
   --text-xs: 0.75rem;
   --text-xs--line-height: 1rem;
   --text-sm: 0.8125rem;
   --text-sm--line-height: 1.25rem;
-  --text-base: 0.9375rem;
-  --text-base--line-height: 1.45rem;
+  --text-base: 0.875rem;
+  --text-base--line-height: 1.375rem;
   --text-md: 1rem;
   --text-md--line-height: 1.5rem;
   --text-lg: 1.1875rem;
@@ -149,6 +179,8 @@ body {
   line-height: 1.45;
   -webkit-font-smoothing: antialiased;
   font-feature-settings: 'ss01' on;
+  font-variant-numeric: tabular-nums;
+  text-rendering: optimizeLegibility;
 }
 ::selection {
   background: var(--color-accent-wash);

@@ -1,5 +1,5 @@
 import * as Dropdown from '@radix-ui/react-dropdown-menu';
-import { AlertTriangle, Check, Copy } from 'lucide-react';
+import { AlertTriangle, Check, CircleDashed, Copy, type LucideIcon } from 'lucide-react';
 import { useState, type ButtonHTMLAttributes, type ReactNode } from 'react';
 import { STAGES } from '../lib/model';
 
@@ -151,11 +151,16 @@ export function ErrorNote({ error, retry }: { error: unknown; retry?: () => void
   );
 }
 
-export function Empty({ title, children }: { title: string; children?: ReactNode }) {
+export function Empty({ title, children, icon: I = CircleDashed }: { title: string; children?: ReactNode; icon?: LucideIcon }) {
   return (
-    <div className="py-10">
-      <p className="text-md font-medium">{title}</p>
-      {children && <div className="mt-1 text-sm text-muted">{children}</div>}
+    <div className="flex items-start gap-3 py-10">
+      <span className="grid size-9 shrink-0 place-items-center rounded-full bg-paper-2 text-muted shadow-[inset_0_0_0_1px_var(--color-rule)]">
+        <I size={18} strokeWidth={1.5} aria-hidden />
+      </span>
+      <div className="pt-1.5">
+        <p className="text-md font-medium">{title}</p>
+        {children && <div className="mt-1 text-sm text-muted">{children}</div>}
+      </div>
     </div>
   );
 }

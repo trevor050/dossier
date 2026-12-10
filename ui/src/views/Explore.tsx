@@ -110,11 +110,11 @@ function Visits({ range }: { range: Range }) {
                 <span className="size-2 rounded-sm bg-bar" /> Visits
               </span>
               <span className="flex items-center gap-1.5">
-                <span className="size-2 rounded-sm bg-accent" /> Converted
+                <span className="size-2 rounded-sm bg-viz-conv" /> Converted
               </span>
               {markers.length > 0 && (
                 <span className="flex items-center gap-1.5">
-                  <span className="h-2.5 w-px bg-accent" /> Outreach sent
+                  <span className="h-2.5 w-px bg-ink-2" /> Outreach sent
                 </span>
               )}
             </div>

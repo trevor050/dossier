@@ -1,11 +1,11 @@
-import { Check, ExternalLink, MoreHorizontal, PenLine, UserRound } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { AlarmClock, Check, CheckCheck, CircleSlash, ExternalLink, Eye, Inbox, MailCheck, MessageSquareReply, MoreHorizontal, PenLine, ScanSearch, Send, TrendingUp, UserRound, Users, Wrench, type LucideIcon } from 'lucide-react';
+import { useMemo, useState, type ReactNode } from 'react';
 import { ArmSnapshot } from './Outreach';
 import { Button, CopyButton, Empty, ErrorNote, LinkButton, ListSkeleton, Menu, Segmented, cx } from '../components/ui';
 import { useTasks } from '../lib/data';
 import { TZ, tomorrow, ago, day, dayTime, until } from '../lib/format';
 import { isHidden, setTask, useLocal, type TaskState } from '../lib/local';
-import { ACT_NOW, KIND_LABEL, TEAM, type Task } from '../lib/model';
+import { ACT_NOW, KIND_LABEL, TEAM, type Task, type TaskKind } from '../lib/model';
 import { patchQuery, useRoute } from '../lib/route';
 
 type Filter = 'all' | 'mine' | 'outreach' | 'inbox' | 'site';
@@ -64,7 +64,7 @@ export function Today() {
         ) : loading ? (
           <ListSkeleton rows={5} />
         ) : shown.length === 0 ? (
-          <Empty title={filter === 'all' ? 'Nothing needs you today.' : filter === 'mine' ? `Nothing assigned to ${local.me}.` : 'Nothing here right now.'}>
+          <Empty icon={CheckCheck} title={filter === 'all' ? 'Nothing needs you today.' : filter === 'mine' ? `Nothing assigned to ${local.me}.` : 'Nothing here right now.'}>
             {upcoming[0] ? (
               <>
                 Next up: {upcoming[0].text}, {until(new Date(upcoming[0].at).toISOString())}.
@@ -189,10 +189,13 @@ export function TaskRow({ task: t, rank, state, me }: { task: Task; rank: number
           </p>
           {when && <span className="shrink-0 text-xs whitespace-nowrap text-muted">{when}</span>}
         </div>
-        <p className="mt-0.5 truncate text-sm text-muted">
+        <p className="mt-0.5 flex min-w-0 items-center gap-1.5 text-sm text-muted">
+          <KindIcon kind={t.kind} />
+          <span className="truncate">
           {KIND_LABEL[t.kind]}
           {t.context ? `, ${t.context}` : ''}
           <span className="sm:hidden">, {owner}</span>
+          </span>
         </p>
 
         {t.evidence.length > 0 && (
@@ -255,9 +258,9 @@ export function TaskRow({ task: t, rank, state, me }: { task: Task; rank: number
                 </Button>
               }
               items={[
-                { label: 'Snooze until tomorrow', onSelect: () => finish({ state: 'snoozed', until: tomorrow() }) },
-                { label: 'Not relevant', onSelect: () => finish({ state: 'dismissed' }) },
-                ...(t.crm ? [{ label: 'Open in Attio', onSelect: () => window.open(t.crm!, '_blank', 'noopener') }] : []),
+                { label: <MenuLabel icon={AlarmClock}>Snooze until tomorrow</MenuLabel>, onSelect: () => finish({ state: 'snoozed', until: tomorrow() }) },
+                { label: <MenuLabel icon={CircleSlash}>Not relevant</MenuLabel>, onSelect: () => finish({ state: 'dismissed' }) },
+                ...(t.crm ? [{ label: <MenuLabel icon={ExternalLink}>Open in Attio</MenuLabel>, onSelect: () => window.open(t.crm!, '_blank', 'noopener') }] : []),
                 ...t.links.map((l) => ({ label: l.label, onSelect: () => (location.hash = l.href.slice(1)) })),
               ]}
             />
@@ -285,5 +288,31 @@ export function TaskRow({ task: t, rank, state, me }: { task: Task; rank: number
         {t.kind === 'inbox' && <p className="sr-only">Received {dayTime(new Date(t.at).toISOString())}</p>}
       </div>
     </li>
+  );
+}
+
+const KIND_ICON: Record<TaskKind, LucideIcon> = {
+  reply: MessageSquareReply,
+  inbox: Inbox,
+  scan: ScanSearch,
+  came_back: Eye,
+  org_cluster: Users,
+  send_due: Send,
+  sender_check: MailCheck,
+  site_fix: Wrench,
+  opportunity: TrendingUp,
+};
+
+function KindIcon({ kind }: { kind: TaskKind }) {
+  const I = KIND_ICON[kind];
+  return <I size={14} strokeWidth={1.5} aria-hidden className="shrink-0 text-faint" />;
+}
+
+function MenuLabel({ icon: I, children }: { icon: LucideIcon; children: ReactNode }) {
+  return (
+    <span className="flex items-center gap-2">
+      <I size={15} strokeWidth={1.5} aria-hidden className="text-muted" />
+      {children}
+    </span>
   );
 }

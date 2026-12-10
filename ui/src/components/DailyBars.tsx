@@ -47,9 +47,9 @@ export function DailyBars({ data, markers = [], unit = 'visit', subUnit, height 
             const selected = markers.some((m) => m.key === d.key && m.selected);
             return (
               <g key={d.key}>
-                {marked && <line x1={x + bw / 2} x2={x + bw / 2} y1={0} y2={plotH} stroke={selected ? 'var(--color-accent-2)' : 'var(--color-accent)'} strokeWidth={selected ? 2.5 : 1.5} strokeOpacity={selected || !markers.some((m) => m.selected) ? 1 : 0.5} vectorEffect="non-scaling-stroke" />}
-                <rect x={x} y={plotH - bh} width={bw} height={bh} rx={Math.min(bw / 2, 0.8)} fill={hover === i ? 'var(--color-ink)' : 'var(--color-bar)'} />
-                {sh > 0 && <rect x={x} y={plotH - sh} width={bw} height={sh} fill="var(--color-accent)" />}
+                {marked && <line x1={x + bw / 2} x2={x + bw / 2} y1={0} y2={plotH} stroke={selected ? 'var(--color-ink)' : 'var(--color-ink-2)'} strokeWidth={selected ? 2 : 1} strokeDasharray={selected ? undefined : '3 3'} strokeOpacity={selected || !markers.some((m) => m.selected) ? 0.8 : 0.35} vectorEffect="non-scaling-stroke" />}
+                <rect x={x} y={plotH - bh} width={bw} height={bh} rx={Math.min(bw / 2, 0.8)} fill={hover === i ? 'var(--color-accent-2)' : 'var(--color-bar)'} />
+                {sh > 0 && <rect x={x} y={plotH - sh} width={bw} height={sh} fill="var(--color-viz-conv)" />}
                 <rect
                   x={(i * W) / n}
                   y={0}

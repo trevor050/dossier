@@ -1,6 +1,6 @@
-import { BarChart3, CheckSquare, Inbox, Search, Send, ChevronDown } from 'lucide-react';
+import { ChartNoAxesColumn, ChevronDown, Globe, Inbox, ListTodo, ScanEye, Search, Send, UserRound } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { fixtureMode } from '../lib/api';
+import { fixtureMode, useSiteBrand } from '../lib/api';
 import { useGraph } from '../lib/data';
 import { clearLast, setMe, undoLast, useLocal } from '../lib/local';
 import { TEAM, STAGES, SITE_NAME } from '../lib/model';
@@ -8,9 +8,9 @@ import { useRoute } from '../lib/route';
 import { Menu, cx } from './ui';
 
 const NAV = [
-  { id: 'today', label: 'Today', href: '#/', icon: CheckSquare },
+  { id: 'today', label: 'Today', href: '#/', icon: ListTodo },
   { id: 'outreach', label: 'Outreach', href: '#/outreach', icon: Send },
-  { id: 'site', label: 'Site', href: '#/site', icon: BarChart3 },
+  { id: 'site', label: 'Site', href: '#/site', icon: ChartNoAxesColumn },
   { id: 'inbox', label: 'Inbox', href: '#/inbox', icon: Inbox },
 ] as const;
 
@@ -18,6 +18,7 @@ export function Shell({ children, counts }: { children: ReactNode; counts: Parti
   const route = useRoute();
   const local = useLocal();
   const [searching, setSearching] = useState(false);
+  const brand = useSiteBrand();
   const active = route.path[0] === 'org' || route.path[0] === 'person' ? 'outreach' : (route.path[0] ?? 'today');
 
   useEffect(() => {
@@ -41,46 +42,59 @@ export function Shell({ children, counts }: { children: ReactNode; counts: Parti
 
   return (
     <div className="min-h-dvh pb-[calc(64px+env(safe-area-inset-bottom))] md:pb-0">
-      <header className="sticky top-0 z-30 border-b border-rule bg-paper">
-        <div className="mx-auto flex h-14 max-w-[1200px] items-center gap-6 px-4 md:px-6">
-          <a href="#/" aria-label="Dossier home" className="flex items-baseline gap-2">
+      <header className="sticky top-0 z-30 border-b border-rule bg-header backdrop-blur-xl backdrop-saturate-150">
+        <div className="mx-auto flex h-14 max-w-[1200px] items-center gap-3 px-4 md:gap-5 md:px-6">
+          <a href="#/" aria-label="Dossier home" className="flex shrink-0 items-center gap-2 rounded-[var(--radius-input)] py-1 pr-1">
+            {brand.data?.logo ? (
+              <img src={brand.data.logo} alt="" width={28} height={28} className="size-7 rounded-[7px] object-contain" />
+            ) : (
+              <span className="grid size-7 place-items-center rounded-[7px] bg-primary text-primary-ink shadow-[var(--shadow-seg)]">
+                <ScanEye size={16} strokeWidth={1.75} aria-hidden />
+              </span>
+            )}
             <span className="text-md font-semibold tracking-[-0.02em]">Dossier</span>
-            <span className="text-sm text-muted">{SITE_NAME}</span>
           </a>
-          <nav aria-label="Main" className="hidden h-full items-center gap-1 md:flex">
+          <span className="hidden h-5 w-px bg-rule-2 sm:block" aria-hidden />
+          <span className="hidden items-center gap-1.5 text-sm text-muted sm:flex" title="Site">
+            <Globe size={14} strokeWidth={1.5} aria-hidden />
+            {brand.data?.name ?? SITE_NAME}
+          </span>
+          <nav aria-label="Main" className="ml-2 hidden items-center gap-0.5 md:flex">
             {NAV.map((n) => (
               <a
                 key={n.id}
                 href={n.href}
                 aria-current={active === n.id ? 'page' : undefined}
                 className={cx(
-                  'relative flex h-full items-center gap-1.5 px-2.5 text-sm transition-colors duration-[var(--dur-micro)]',
-                  active === n.id ? 'font-medium text-ink' : 'text-muted hover:text-ink',
+                  'flex h-8 items-center gap-1.5 rounded-[var(--radius-input)] px-2.5 text-sm transition-[background-color,color] duration-[var(--dur-micro)]',
+                  active === n.id ? 'bg-paper-2 font-medium text-ink shadow-[inset_0_0_0_1px_var(--color-rule)]' : 'text-muted hover:bg-paper-2/70 hover:text-ink',
                 )}
               >
+                <n.icon size={16} strokeWidth={1.5} aria-hidden className={active === n.id ? 'text-ink' : 'text-faint'} />
                 {n.label}
-                {!!counts[n.id] && <span className="num text-xs text-accent-2">{counts[n.id]}</span>}
-                {active === n.id && <span className="absolute right-2.5 bottom-[-1px] left-2.5 h-0.5 rounded-full bg-ink" />}
+                {!!counts[n.id] && <span className="num ml-0.5 rounded-full bg-accent px-1.5 text-[11px] leading-[18px] font-medium text-white">{counts[n.id]}</span>}
               </a>
             ))}
           </nav>
-          <div className="ml-auto flex items-center gap-1">
-            {fixtureMode !== 'off' && <span className="mr-2 text-xs text-warn">Synthetic data</span>}
+          <div className="ml-auto flex items-center gap-2">
+            {fixtureMode !== 'off' && <span className="hidden text-xs text-warn sm:inline">Synthetic data</span>}
             <button
               type="button"
               onClick={() => setSearching(true)}
-              className="flex h-9 items-center gap-2 rounded-[var(--radius-input)] border border-rule bg-cotton px-2.5 text-sm text-muted transition-colors hover:border-rule-2 hover:text-ink md:w-56"
+              className="flex h-8 items-center gap-2 rounded-[var(--radius-input)] border border-rule bg-cotton px-2.5 text-sm text-muted shadow-[0_1px_1px_rgb(0_0_0/0.03)] transition-[border-color,color] duration-[var(--dur-micro)] hover:border-rule-2 hover:text-ink md:w-60"
               aria-label="Search organizations and people"
             >
-              <Search size={15} aria-hidden />
+              <Search size={15} strokeWidth={1.5} aria-hidden />
               <span className="hidden md:inline">Find an org or person</span>
-              <kbd className="ml-auto hidden font-sans text-xs text-faint md:inline">⌘K</kbd>
+              <kbd className="ml-auto hidden rounded border border-rule bg-paper-2 px-1.5 font-sans text-[11px] leading-4 text-muted md:inline">⌘K</kbd>
             </button>
             <Menu
               trigger={
-                <button type="button" className="flex h-9 items-center gap-1 rounded-[var(--radius-input)] px-2 text-sm text-muted hover:bg-paper-2 hover:text-ink" aria-label={`Signed in as ${local.me}`}>
-                  {local.me}
-                  <ChevronDown size={14} aria-hidden />
+                <button type="button" className="flex h-8 items-center gap-1.5 rounded-full py-0.5 pr-2 pl-0.5 text-sm text-muted transition-colors hover:bg-paper-2 hover:text-ink" aria-label={`Signed in as ${local.me}. Change`}>
+                  <span className="grid size-7 place-items-center rounded-full bg-paper-3 text-xs font-semibold text-ink-2 shadow-[inset_0_0_0_1px_var(--color-rule)]">
+                    {initials(local.me) ?? <UserRound size={15} strokeWidth={1.5} aria-hidden />}
+                  </span>
+                  <ChevronDown size={14} strokeWidth={1.5} aria-hidden />
                 </button>
               }
               items={[
@@ -97,18 +111,19 @@ export function Shell({ children, counts }: { children: ReactNode; counts: Parti
 
       <main className="mx-auto max-w-[1200px] px-4 pt-6 pb-16 md:px-6 md:pt-8">{children}</main>
 
-      <nav aria-label="Main" className="fixed inset-x-0 bottom-0 z-30 border-t border-rule bg-paper pb-[env(safe-area-inset-bottom)] md:hidden">
+      <nav aria-label="Main" className="fixed inset-x-0 bottom-0 z-30 border-t border-rule bg-header pb-[env(safe-area-inset-bottom)] backdrop-blur-xl backdrop-saturate-150 md:hidden">
         <div className="grid grid-cols-4">
           {NAV.map((n) => (
             <a
               key={n.id}
               href={n.href}
               aria-current={active === n.id ? 'page' : undefined}
-              className={cx('flex h-16 flex-col items-center justify-center gap-1 text-xs', active === n.id ? 'font-medium text-ink' : 'text-muted')}
+              className={cx('relative flex h-16 flex-col items-center justify-center gap-1 text-[11px] transition-colors duration-[var(--dur-micro)] active:scale-[0.97]', active === n.id ? 'font-medium text-ink' : 'text-muted')}
             >
+              {active === n.id && <span className="absolute top-0 h-0.5 w-8 rounded-full bg-ink" aria-hidden />}
               <span className="relative">
-                <n.icon size={20} strokeWidth={active === n.id ? 2.2 : 1.7} aria-hidden />
-                {!!counts[n.id] && <span className="num absolute -top-1.5 -right-3 rounded-full bg-accent px-1 text-[10px] leading-4 text-[var(--color-accent-ink)]">{counts[n.id]}</span>}
+                <n.icon size={22} strokeWidth={active === n.id ? 1.9 : 1.5} aria-hidden />
+                {!!counts[n.id] && <span className="num absolute -top-1.5 -right-3 min-w-[18px] rounded-full bg-accent px-1 text-center text-[10px] leading-[18px] font-medium text-white ring-2 ring-paper">{counts[n.id]}</span>}
               </span>
               {n.label}
             </a>
@@ -140,6 +155,8 @@ function UndoBar() {
     </div>
   );
 }
+
+const initials = (name: string) => (/^[A-Z]/.test(name) && name !== 'Unassigned' ? name.slice(0, 1) : null);
 
 function setTheme(t: 'light' | 'dark' | null) {
   if (t) document.documentElement.dataset.theme = t;

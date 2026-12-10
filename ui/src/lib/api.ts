@@ -179,3 +179,17 @@ export const useServerGraph=()=>useQuery({queryKey:['graph',SITE],queryFn:async(
 export const useSiteVisits=(range:Range,seg:string|undefined,filters:{page_group?:string;path_id?:string;sid?:string;mode?:string},offset=0)=>useQuery({
  queryKey:['site-visits',SITE,range,seg??'',filters,offset],queryFn:()=>get<VisitsData>('analytics.visits',{range,seg,...filters,offset}),staleTime:STALE,
 });
+
+export type SiteInfo = { id: string; name: string; brand?: { logo: string | null; accent: string | null } };
+/** The current site's name and brand (logo from site settings `brand_logo`; null = Dossier's default mark). */
+export const useSiteBrand = () =>
+  useQuery({
+    queryKey: ['sites'],
+    queryFn: async () => {
+      if (fixtureMode !== 'off') return { name: 'AenTech', logo: null as string | null };
+      const r = await get<{ sites: SiteInfo[] }>('sites');
+      const site = r.sites.find((x) => x.id === SITE);
+      return { name: site?.name ?? SITE, logo: site?.brand?.logo ?? null };
+    },
+    staleTime: 30 * STALE,
+  });
