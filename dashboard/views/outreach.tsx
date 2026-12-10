@@ -259,6 +259,22 @@ function ProspectDetail({ pid, refresh }: { pid: string; refresh?: number }) {
           },
         ]}
       />
+      {data.crm_notes.length > 0 && (
+        <>
+          <p class="ox-cap">CRM notes (context from the CRM record, not an outcome)</p>
+          <ul class="ox-tl">
+            {data.crm_notes.map((n) => (
+              <li>
+                <time>{n.at ? dateTime(n.at) : ''}</time>
+                <span>
+                  {n.text}
+                  <span class="ox-sub">{[n.author, n.resolved && 'resolved'].filter(Boolean).join(' · ')}</span>
+                </span>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
       {data.not_counted.length > 0 && (
         <p class="ox-cap">
           {data.not_counted.length} more visit{data.not_counted.length === 1 ? '' : 's'} pointed at this prospect but did not count (ambiguous or send not
