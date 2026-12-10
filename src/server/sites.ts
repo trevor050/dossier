@@ -46,6 +46,8 @@ export type SiteSettings = {
   /** Suggested task assignee by task kind or group. */
   task_owners?: Record<string, string>;
   team_members?: string;
+  /** Sign-in email (Cloudflare Access) to teammate name, when the name can't be read off the email. */
+  team_emails?: Record<string, string>;
   attio_next_step_attribute?: string;
   attio_waiting_on_attribute?: string;
   outreach_wait_business_days?: number;
@@ -241,6 +243,13 @@ const SETTING_PARSERS: { [K in keyof SiteSettings]-?: (v: unknown) => SiteSettin
     if(raw.ignore_files&&(!Array.isArray(raw.ignore_files)||raw.ignore_files.length>100||raw.ignore_files.some(x=>typeof x!=='string'||x.length>200)))return undefined;
     if(raw.file_pages&&(!Array.isArray(raw.file_pages)||raw.file_pages.length>100||raw.file_pages.some(x=>typeof x.prefix!=='string'||x.prefix.length>200||typeof x.page!=='string'||!/^\/|^site-wide$/.test(x.page))))return undefined;
     return raw;
+  },
+  team_emails: (v) => {
+    const raw = parseJson(v);
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+    const entries = Object.entries(raw);
+    if (!entries.length || entries.length > 50 || entries.some(([e, n]) => !e.includes('@') || e.length > 254 || typeof n !== 'string' || !n.trim() || n.length > 80)) return undefined;
+    return Object.fromEntries(entries.map(([e, n]) => [e.toLowerCase(), (n as string).trim()]));
   },
   task_owners: (v) => {
     const raw = parseJson(v);

@@ -17,6 +17,7 @@ import type {
 import { configurePages, viewsOf, pageStats, paths, problems, type Strip, type Deploy, type Compare, type PageStat, type PathRow, type Problem } from './site';
 import { configureTeam, configureArms, type Org, type Person, type Task, type Upcoming } from './model';
 import { configureTimezone } from './format';
+import { setMe } from './local';
 import { hydrateTaskStates, type TaskState, type TaskPatch } from './local';
 
 /** `?fixtures=1` (or VITE_FIXTURES=1) serves synthetic data; `?fixtures=worst` the stress set. */
@@ -58,7 +59,7 @@ export async function get<T>(route: string, params: Record<string, string | numb
   const data = await res.json();
   if (data.timezone) configureTimezone(data.timezone);
   if (data.page_groups)configurePages(data.page_groups);
-  if (data.team)configureTeam(data.team,data.site_name??'');
+  if (data.team) { configureTeam(data.team, data.site_name ?? ''); setMe(data.me && data.team.includes(data.me) ? data.me : 'Unassigned'); }
   return data as T;
 }
 
