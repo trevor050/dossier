@@ -1,12 +1,12 @@
 import { CalendarClock, ExternalLink, Eye, MessageSquare, Reply, SearchX, Send } from 'lucide-react';
 import { useMemo } from 'react';
-import { CopyButton, Empty, ErrorNote, LinkButton, ListSkeleton, StageTrack, cx } from '../components/ui';
+import { CopyButton, Empty, ErrorNote, LinkButton, ListSkeleton, StagePath, cx } from '../components/ui';
 import { useInbox, useProspect } from '../lib/api';
 import { useGraph, useTasks } from '../lib/data';
 import { isHidden, useLocal } from '../lib/local';
 import { TaskRow } from './Today';
 import { day, dayTime, plural, secs } from '../lib/format';
-import { crmUrl, orgWaiting, STAGES, waitingOf, waitingText, waveKey, type Person } from '../lib/model';
+import { crmUrl, progressOf, orgWaiting, waitingOf, waitingText, waveKey, type Person } from '../lib/model';
 import { WaitingLine } from './Outreach';
 import { waveLabel } from '../lib/format';
 import type { InboxItem } from '../lib/types';
@@ -32,8 +32,6 @@ export function Entity({ kind, id }: { kind: 'org' | 'person'; id: string }) {
   if (loading || !graph) return <ListSkeleton rows={4} />;
   if (!org && !person) return <Empty icon={SearchX} title="Not found.">Nobody in the outreach book matches this link.</Empty>;
 
-  const stage = Math.max(...people.map((p) => p.stage));
-  const out = people.every((p) => p.status === 'out');
   const emails = people.map((p) => p.email).filter(Boolean).join(', ');
   const hooks = [...new Set(people.flatMap((p) => p.sends.map((s) => s.hook)).filter(Boolean))] as string[];
   const notes = [...new Set(people.flatMap((p) => p.sends.map((s) => s.notes)).filter(Boolean))] as string[];
@@ -53,12 +51,7 @@ export function Entity({ kind, id }: { kind: 'org' | 'person'; id: string }) {
               {person.org}
             </a>
           )}
-          <span className="flex items-center gap-2">
-            <StageTrack stage={stage} facts={people.reduce<boolean[]>((a, p) => a.map((v, i) => v || !!p.facts[i]), [false, false, false, false, false, false, false])} out={out} compact />
-            <span className={cx(stage >= 4 ? 'font-medium text-accent-2' : 'text-ink-2')}>
-              {out ? (people[0]?.outReason ?? 'Out') : stage < 0 ? 'Not sent yet' : stage >= 3 ? (people.find((p) => p.stage === stage)?.sends[0]?.stage ?? STAGES[stage]) : STAGES[stage]}
-            </span>
-          </span>
+          <StagePath progress={progressOf(people)} />
         </div>
         {orgWaiting(people) && <WaitingLine w={orgWaiting(people)!} className="mt-3 block text-md" />}
         <div className="mt-4 flex flex-wrap gap-1">

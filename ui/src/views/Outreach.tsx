@@ -1,9 +1,9 @@
 import { DoorOpen, Eye, Filter, MousePointerClick, Phone, Reply, Send, Trophy, type LucideIcon } from 'lucide-react';
 import { useMemo, useState, type ReactNode } from 'react';
-import { Button, Empty, ErrorNote, ListSkeleton, PageHead, Segmented, StageTrack, cx } from '../components/ui';
+import { Button, Empty, ErrorNote, ListSkeleton, PageHead, Segmented, StagePath, cx } from '../components/ui';
 import { useGraph } from '../lib/data';
 import { ago, day, plural, secs } from '../lib/format';
-import { armRows, isCold, orgWaiting, shortWave, STAGES, waitingText, waveKey, waves, type Graph, type Person, type Status, type Waiting } from '../lib/model';
+import { progressOf, armRows, isCold, orgWaiting, shortWave, STAGES, waitingText, waveKey, waves, type Graph, type Person, type Status, type Waiting } from '../lib/model';
 import { href, patchQuery, useRoute } from '../lib/route';
 
 type StageFilter = 'all' | 'waiting' | 'moving' | 'replied' | 'quiet' | 'planned' | 'out';
@@ -379,16 +379,14 @@ function Board({ rows: all, showWave, labels }: { rows: OrgRow[]; showWave: bool
       <div className="hidden grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)_9.5rem_minmax(0,1fr)] gap-4 border-b border-rule pb-2 text-sm text-muted md:grid">
         <span>Organization</span>
         <span>{showWave ? 'Wave, pitch' : 'Pitch'}</span>
-        <span>Stage</span>
+        <span>Progress so far</span>
         <span>On the site</span>
       </div>
       <ul className="divide-y divide-rule border-b border-rule md:border-t-0">
         {rows.map((r) => {
-          const p = r.furthest;
-          const stageLabel = r.status === 'out' ? p.outReason : r.stage < 0 ? `Planned ${day(p.sends[0]?.planned_at)}` : p.sends[0]?.stage && r.stage >= 3 ? p.sends[0].stage : STAGES[r.stage];
           const more = r.people.length - 1;
           return (
-            <li key={r.key} className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-4 gap-y-0.5 py-3 md:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)_9.5rem_minmax(0,1fr)] md:items-center">
+            <li key={r.key} className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-4 gap-y-0.5 py-3 md:grid-cols-[minmax(0,1.4fr)_minmax(0,0.9fr)_minmax(0,1.3fr)_minmax(0,1fr)] md:items-center">
               <div className="min-w-0">
                 <a href={r.href} className="block truncate font-medium hover:underline hover:decoration-rule-2 hover:underline-offset-3">
                   {r.name}
@@ -402,19 +400,14 @@ function Board({ rows: all, showWave, labels }: { rows: OrgRow[]; showWave: bool
                 <span className="block truncate text-muted md:text-ink-2">{r.arms.join(', ')}</span>
                 {showWave && <span className="block truncate text-xs text-muted">{waveText(r)}</span>}
               </span>
-              <div className="col-start-2 row-span-2 row-start-1 flex flex-col items-end gap-1.5 md:col-start-auto md:row-span-1 md:row-start-auto md:items-start">
-                <StageTrack stage={r.stage} facts={r.facts} out={r.status === 'out'} compact />
-                <span className={cx('text-sm', r.stage >= 4 ? 'font-medium text-accent-2' : r.status === 'out' ? 'text-faint' : 'text-ink-2')}>{stageLabel}</span>
-              </div>
-              <span className={cx('col-span-2 text-sm text-muted md:col-span-1', !r.visits && r.stage < 3 && 'max-md:hidden')}>
+              <StagePath progress={progressOf(r.people)} className="col-span-2 md:col-span-1" />
+              <span className={cx('col-span-2 text-sm text-muted md:col-span-1', !r.visits && 'max-md:hidden')}>
                 {r.visits ? (
                   <>
                     {plural(r.visits, 'visit')}, {secs(r.engaged)}
                     {r.scanned ? ', scanned domain' : ''}
                     <span className="text-faint">, {ago(r.lastVisit)}</span>
                   </>
-                ) : r.stage >= 3 ? (
-                  <span>Replied, no tracked visit</span>
                 ) : (
                   <span className="text-faint">None</span>
                 )}
