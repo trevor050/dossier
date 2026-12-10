@@ -51,7 +51,8 @@ export type Visit = {
   attribution: Attribution;
   /**
    * `width`: screen width, else viewport (display and the email-scanner pattern). `screen` and
-   * `viewport` separately (0 or missing = unknown). `iphone`: the stored user agent says iPhone or
+   * `viewport` separately (0 or missing = unknown). `iphone`: the stored device class (`class:
+   * 'iphone'`, AenTech's beacon) or the stored user agent says iPhone or
    * iPod (absent when no user agent is stored, as for AenTech's imported visits).
    */
   device: { type: string; browser: string; os: string; width: number | null; screen?: number | null; viewport?: number | null; iphone?: boolean };
@@ -214,9 +215,10 @@ export function deviceMismatch(v: Pick<TierFacts, 'device' | 'signals'>): string
 
 /**
  * Widest window an iPhone can report, with margin, in CSS px (iPhones top out near 932 landscape).
- * Only a user agent that names the iPhone proves the device: iPads (13" Pro "More Space" is about
- * 1590 px) and mobile-mode iPad web views also report iOS, and AenTech's imported visits carry
- * no user agent at all. Without that proof the width is a soft diagnostic (`deviceMismatch`).
+ * Only a user agent that names the iPhone proves the device (the stored UA, or the device class
+ * AenTech's beacon derives from it): iPads (13" Pro "More Space" is about 1590 px) and mobile-mode
+ * iPad web views also report iOS. AenTech visits before the device class (2026-12-10) carry no
+ * proof, so for them the width stays a soft diagnostic (`deviceMismatch`).
  */
 export const MAX_IOS_WIDTH = 1400;
 
@@ -704,7 +706,7 @@ export async function loadVisits(db: Db, q: VisitQuery): Promise<{ visits: Visit
         width: screenWidth(device.screen) ?? pixels(device.viewport),
         screen: screenWidth(device.screen),
         viewport: pixels(device.viewport),
-        ...(typeof s.user_agent === 'string' && /\b(iPhone|iPod)\b/.test(s.user_agent) && !/iPad/.test(s.user_agent) ? { iphone: true } : {}),
+        ...(device.class === 'iphone' || (typeof s.user_agent === 'string' && /\b(iPhone|iPod)\b/.test(s.user_agent) && !/iPad/.test(s.user_agent)) ? { iphone: true } : {}),
       },
       geo: { country: str(geo.country), region: str(geo.region), city: str(geo.city) },
       org: str(s.net_org) ?? str(ipinfo.org),
