@@ -2,8 +2,8 @@ import { ChartNoAxesColumn, ChevronDown, Inbox, ListTodo, Moon, ScanEye, Search,
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { fixtureMode, useSiteBrand } from '../lib/api';
 import { useGraph } from '../lib/data';
-import { clearLast, setMe, undoLast, useLocal } from '../lib/local';
-import { TEAM, STAGES, SITE_NAME } from '../lib/model';
+import { clearLast, undoLast, useLocal } from '../lib/local';
+import { STAGES, SITE_NAME } from '../lib/model';
 import { useRoute } from '../lib/route';
 import { Menu, cx } from './ui';
 
@@ -101,7 +101,7 @@ export function Shell({ children, counts }: { children: ReactNode; counts: Parti
             </button>
             <Menu
               trigger={
-                <button type="button" className="flex h-8 items-center gap-1.5 rounded-full py-0.5 pr-2 pl-0.5 text-sm text-muted transition-colors hover:bg-paper-2 hover:text-ink" aria-label={`Signed in as ${local.me}. Change`}>
+                <button type="button" className="flex h-8 items-center gap-1.5 rounded-full py-0.5 pr-2 pl-0.5 text-sm text-muted transition-colors hover:bg-paper-2 hover:text-ink" aria-label={local.me === 'Unassigned' ? 'Account' : `Signed in as ${local.me}`}>
                   <span className="grid size-7 place-items-center rounded-full bg-paper-3 text-xs font-semibold text-ink-2 shadow-[inset_0_0_0_1px_var(--color-rule)]">
                     {initials(local.me) ?? <UserRound size={15} strokeWidth={1.5} aria-hidden />}
                   </span>
@@ -109,8 +109,6 @@ export function Shell({ children, counts }: { children: ReactNode; counts: Parti
                 </button>
               }
               items={[
-                ...TEAM.map((m) => ({ label: `I'm ${m}`, checked: local.me === m, onSelect: () => setMe(m) })),
-                'sep' as const,
                 { label: 'Light', checked: theme.choice === 'light', onSelect: () => theme.set('light') },
                 { label: 'Dark', checked: theme.choice === 'dark', onSelect: () => theme.set('dark') },
                 { label: 'Match system', checked: theme.choice === null, onSelect: () => theme.set(null) },

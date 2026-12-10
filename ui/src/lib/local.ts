@@ -10,27 +10,11 @@ export type TaskState = { state?: 'done' | 'dismissed' | 'snoozed'; at?: number;
 export type TaskPatch = {state?:TaskState['state']|null;until?:number|null;owner?:Teammate|null};
 type Store = { error?: Error; tasks: Record<string, TaskState>; me: Teammate; last?: { id: string; label: string; at: number; prev: TaskPatch } };
 
-const KEY = 'dossier.ui.v1';
-let store: Store = load();
+let store: Store = { tasks: {}, me: 'Unassigned' };
 const subs = new Set<() => void>();
-
-function load(): Store {
-  try {
-    const raw = localStorage.getItem(KEY);
-    if (raw) { const saved=JSON.parse(raw) as Partial<Store>; return {tasks:{},me:saved.me??'Unassigned'}; }
-  } catch {
-    /* storage unavailable: memory only */
-  }
-  return { tasks: {}, me: 'Unassigned' };
-}
 
 function save(next: Store) {
   store = next;
-  try {
-    localStorage.setItem(KEY, JSON.stringify(fixtureMode === 'off' ? {me:next.me} : next));
-  } catch {
-    /* memory only */
-  }
   for (const f of subs) f();
 }
 
@@ -87,8 +71,9 @@ export function clearLast() {
   if (store.last) save({ ...store, last: undefined });
 }
 
+/** Who is signed in, from the server (Cloudflare Access email). Not stored in the browser. */
 export function setMe(me: Teammate) {
-  save({ ...store, me });
+  if (store.me !== me) save({ ...store, me });
 }
 
 export function isHidden(s: TaskState | undefined, ref = Date.now()): boolean {

@@ -1,7 +1,7 @@
 import { dataVersion } from '../data-version.js';
 import { NEXT_ASSETS, NEXT_HTML } from '../../generated/next-assets.js';
 import { graphReport, wavesReport, orgReport } from '../dashboard/graph.js';
-import { listTasks, updateTask } from '../dashboard/tasks.js';
+import { listTasks, teammateFor, updateTask } from '../dashboard/tasks.js';
 import { listDeploys } from '../dashboard/deploys.js';
 import { compareReport, siteReport } from '../dashboard/site-report.js';
 
@@ -388,7 +388,7 @@ export function createAdminHandler(options: AdminOptions = {}): Handler {
           }
         }
         switch (route) {
-          case 'outreach.graph': return json(await graphReport(db,site));
+          case 'outreach.graph': return json({ ...(await graphReport(db, site)), me: teammateFor(site, auth.email) });
           case 'waves': return json(await wavesReport(db,site));
           case 'org': {
             const key=q(url,'key');

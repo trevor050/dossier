@@ -29,7 +29,7 @@ export function handledSnapshot(task:Task) {
     who:task.who.includes('@')?'Website visitor':task.who,headline:task.kind==='inbox'?'Website message':task.headline,
     owner:task.owner};
 }
-const teamFor=(site:Site)=>[...new Set(['Unassigned',...(site.settings.team_members??'').split(',').map(x=>x.trim()).filter(Boolean),...Object.values(site.settings.task_owners??{})])];
+export const teamFor=(site:Site)=>[...new Set(['Unassigned',...(site.settings.team_members??'').split(',').map(x=>x.trim()).filter(Boolean),...Object.values(site.settings.task_owners??{})])];
 
 async function compute(db: Db, site: Site, now: number) {
   const config = siteConfig(getConfig(), site);
@@ -48,6 +48,25 @@ async function compute(db: Db, site: Site, now: number) {
 async function baseTasks(db: Db, site: Site, now: number) {
   return cache.get(db, JSON.stringify([site.id, await dataVersion(db,site.id),dashboardEpoch(db), site.settings]), ()=>compute(db,site,now),now);
 }
+/**
+ * The teammate a signed-in email belongs to: an explicit `team_emails` entry, else the teammate
+ * whose name the email's local part starts with (trevor@ → Trevor), else the only teammate whose
+ * initial it starts with (ddimino@ → Damien). Null when nothing matches unambiguously.
+ */
+export function teammateFor(site: Site, email: string | null): string | null {
+  if (!email) return null;
+  const e = email.toLowerCase();
+  const named = site.settings.team_emails?.[e];
+  if (named) return named;
+  const team = teamFor(site).filter((m) => m !== 'Unassigned');
+  const local = e.slice(0, e.indexOf('@')).replace(/[^a-z]/g, '');
+  if (!local) return null;
+  const byName = team.filter((m) => local.startsWith(m.toLowerCase().replace(/[^a-z]/g, '')));
+  if (byName.length === 1) return byName[0] ?? null;
+  const byInitial = team.filter((m) => m[0]?.toLowerCase() === local[0]);
+  return byInitial.length === 1 ? (byInitial[0] ?? null) : null;
+}
+
 export function invalidateTasks(db: Db) { cache.clear(db); }
 
 export async function listTasks(db: Db, site: Site, now = Date.now()) {
