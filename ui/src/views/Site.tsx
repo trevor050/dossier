@@ -755,7 +755,7 @@ function Problems({ data, keep }: { data: Data; keep: (x?: Record<string, string
             ))}
           </ol>
         )}
-        {q.data?.population && <div className="mt-8 text-sm"><h2 className="mb-2 font-medium">Traffic quality</h2><p className="mb-2 text-muted">{q.data.population.included} of {q.data.population.total} non-bot visits included. Likely email scanners are excluded by default.</p><dl className="grid grid-cols-[minmax(0,1fr)_auto] gap-y-1">{q.data.population.tiers.map((t)=><div key={t.key} className="contents"><dt>{t.label}</dt><dd className="num">{t.visits}</dd></div>)}</dl></div>}
+        {q.data?.population && <div className="mt-8 text-sm"><h2 className="mb-2 font-medium">Traffic quality</h2><p className="mb-2 text-muted">{q.data.population.included} of {q.data.population.total} non-bot visits included. Each excluded group lists why.</p><dl className="grid grid-cols-[minmax(0,1fr)_auto] gap-y-1">{q.data.population.tiers.map((t)=><div key={t.key} className="contents"><dt>{t.label}</dt><dd className="num">{t.visits}</dd>{(t.reasons??[]).length>1&&t.reasons!.slice(0,4).map((r)=><div key={r.reason} className="contents text-muted"><dt className="pl-4">{r.reason}</dt><dd className="num">{r.visits}</dd></div>)}</div>)}</dl></div>}
         <dl className="mt-8 grid grid-cols-[minmax(0,1fr)_auto] gap-y-1.5 text-sm">
           <dt className="text-muted">Pages not found (404)</dt>
           <dd className="num text-right">{q.data?.not_found?.length ?? 0} seen</dd>
