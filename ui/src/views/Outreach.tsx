@@ -1,5 +1,5 @@
-import { useMemo } from 'react';
-import { Empty, ErrorNote, ListSkeleton, PageHead, Segmented, StageTrack, cx } from '../components/ui';
+import { useMemo, useState } from 'react';
+import { Button, Empty, ErrorNote, ListSkeleton, PageHead, Segmented, StageTrack, cx } from '../components/ui';
 import { useGraph } from '../lib/data';
 import { ago, day, plural, secs } from '../lib/format';
 import { armRows, isCold, STAGES, waveKey, waves, type Graph, type Person } from '../lib/model';
@@ -120,7 +120,7 @@ function Funnel({ people }: { people: Person[] }) {
       <ol className="grid grid-cols-4 gap-x-4 gap-y-4 sm:grid-cols-7">
         {steps.map(({ s, n }, i) => (
           <li key={s} className="min-w-0 border-t-2 pt-2" style={{ borderColor: n > 0 ? (i >= 4 ? 'var(--color-accent)' : 'var(--color-ink-2)') : 'var(--color-rule)' }}>
-            <div className={cx('num text-xl leading-none', n === 0 && 'text-faint')}>{n}</div>
+            <div className={cx('num text-xl leading-none', n === 0 && 'text-muted')}>{n}</div>
             <div className="mt-1 text-sm text-muted">{s}</div>
           </li>
         ))}
@@ -132,7 +132,9 @@ function Funnel({ people }: { people: Person[] }) {
   );
 }
 
-function Board({ people }: { people: Person[] }) {
+function Board({ people: all }: { people: Person[] }) {
+  const [n, setN] = useState(30);
+  const people = all.slice(0, n);
   return (
     <div>
       <div className="hidden grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)_9.5rem_minmax(0,1fr)] gap-4 border-b border-rule pb-2 text-sm text-muted md:grid">
@@ -160,21 +162,28 @@ function Board({ people }: { people: Person[] }) {
                 <StageTrack stage={p.stage} facts={p.facts} out={p.status === 'out'} compact />
                 <span className={cx('text-sm', p.stage >= 4 ? 'font-medium text-accent-2' : p.status === 'out' ? 'text-faint' : 'text-ink-2')}>{stageLabel}</span>
               </div>
-              <span className="col-span-2 text-sm text-muted empty:hidden md:col-span-1">
+              <span className={cx('col-span-2 text-sm text-muted md:col-span-1', !visits && p.stage < 3 && 'max-md:hidden')}>
                 {visits ? (
                   <>
                     {plural(visits, 'visit')}, {secs(Math.max(sig?.engaged_seconds ?? 0, p.prospect?.engaged ?? 0))}
                     {sig?.scanned_own_domain ? ', scanned domain' : ''}
                     <span className="text-faint">, {ago(sig?.last_visit ?? p.prospect?.last)}</span>
                   </>
+                ) : p.stage >= 3 ? (
+                  <span>Replied, no tracked visit</span>
                 ) : (
-                  <span className="text-faint max-md:hidden">None</span>
+                  <span className="text-faint">None</span>
                 )}
               </span>
             </li>
           );
         })}
       </ul>
+      {all.length > n && (
+        <Button className="mt-4" onClick={() => setN(n + 100)}>
+          Show {Math.min(100, all.length - n)} more of {all.length - n}
+        </Button>
+      )}
     </div>
   );
 }
@@ -190,6 +199,12 @@ function Arms({ rows, wave, active }: { rows: ReturnType<typeof armRows>; wave: 
         Pitches
       </h2>
       <p className="mt-0.5 mb-4 text-sm text-muted">{total < 60 ? `Too few sends to call a winner (${total} cold). Read these as anecdotes.` : `${total} cold sends.`}</p>
+      <div className="mb-4 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted" aria-label="Dot legend">
+        <span className="flex items-center gap-1.5"><span className="size-2 rounded-full bg-paper-3 ring-1 ring-inset ring-rule-2" />Sent</span>
+        <span className="flex items-center gap-1.5"><span className="size-2 rounded-full bg-ink-2/60" />Visited</span>
+        <span className="flex items-center gap-1.5"><span className="size-2 rounded-full bg-ink" />Replied</span>
+        <span className="flex items-center gap-1.5"><span className="size-2 rounded-full bg-accent" />Door or later</span>
+      </div>
       <ArmList rows={cold} wave={wave} active={active} />
       {other.length > 0 && (
         <>
@@ -266,7 +281,7 @@ export function ArmSnapshot({ graph }: { graph: Graph }) {
         ].map(([k, n]) => (
           <div key={k} className="contents">
             <dt className="text-muted">{k}</dt>
-            <dd className={cx('num text-right', n === 0 && 'text-faint')}>{n}</dd>
+            <dd className={cx('num text-right', n === 0 && 'text-muted')}>{n}</dd>
           </div>
         ))}
       </dl>

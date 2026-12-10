@@ -2,7 +2,7 @@ import { BarChart3, CheckSquare, Inbox, Search, Send, ChevronDown } from 'lucide
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { fixtureMode } from '../lib/api';
 import { useGraph } from '../lib/data';
-import { setMe, useLocal } from '../lib/local';
+import { clearLast, setMe, undoLast, useLocal } from '../lib/local';
 import { TEAM, STAGES } from '../lib/model';
 import { useRoute } from '../lib/route';
 import { Menu, cx } from './ui';
@@ -117,6 +117,26 @@ export function Shell({ children, counts }: { children: ReactNode; counts: Parti
       </nav>
 
       {searching && <SearchDialog onClose={() => setSearching(false)} />}
+      <UndoBar />
+    </div>
+  );
+}
+
+function UndoBar() {
+  const { last } = useLocal();
+  const fresh = last && Date.now() - last.at < 6000;
+  useEffect(() => {
+    if (!last) return;
+    const id = setTimeout(clearLast, Math.max(0, 6000 - (Date.now() - last.at)));
+    return () => clearTimeout(id);
+  }, [last]);
+  if (!fresh) return null;
+  return (
+    <div role="status" className="fixed inset-x-4 bottom-[calc(76px+env(safe-area-inset-bottom))] z-40 mx-auto flex max-w-md items-center gap-3 rounded-[var(--radius-card)] bg-primary px-4 py-2.5 text-sm text-primary-ink shadow-[var(--shadow-pop)] md:bottom-6">
+      <span className="min-w-0 flex-1 truncate">{last.label}</span>
+      <button type="button" onClick={undoLast} className="-my-1 rounded px-2 py-1 font-medium underline underline-offset-3">
+        Undo
+      </button>
     </div>
   );
 }

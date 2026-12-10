@@ -15,7 +15,7 @@
   --color-ink: oklch(21% 0.012 38);
   --color-ink-2: oklch(33% 0.013 40);
   --color-muted: oklch(47% 0.013 45);
-  --color-faint: oklch(62% 0.011 50);
+  --color-faint: oklch(55% 0.012 48);
   --color-rule: oklch(89% 0.009 55);
   --color-rule-2: oklch(81% 0.011 55);
   --color-accent: oklch(74% 0.125 30);
@@ -54,7 +54,7 @@
     --color-ink: oklch(95% 0.006 70);
     --color-ink-2: oklch(86% 0.008 60);
     --color-muted: oklch(70% 0.01 55);
-    --color-faint: oklch(56% 0.01 50);
+    --color-faint: oklch(64% 0.01 52);
     --color-rule: oklch(30% 0.012 40);
     --color-rule-2: oklch(38% 0.012 40);
     --color-accent: oklch(74% 0.125 30);
@@ -79,7 +79,7 @@
   --color-ink: oklch(95% 0.006 70);
   --color-ink-2: oklch(86% 0.008 60);
   --color-muted: oklch(70% 0.01 55);
-  --color-faint: oklch(56% 0.01 50);
+  --color-faint: oklch(64% 0.01 52);
   --color-rule: oklch(30% 0.012 40);
   --color-rule-2: oklch(38% 0.012 40);
   --color-accent-2: oklch(76% 0.12 32);
@@ -219,7 +219,7 @@ html {
   .task-leave {
     animation: none;
   }
-  * {
+  [class*='transition'] {
     transition-duration: 0ms !important;
   }
 }

@@ -15,8 +15,7 @@ export function Button({ variant = 'quiet', size = 'md', className, type = 'butt
         'inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-[var(--radius-input)] font-medium select-none',
         'transition-[background-color,color,border-color,transform] duration-[var(--dur-micro)] ease-[var(--ease-out)] active:scale-[0.97]',
         'disabled:cursor-not-allowed disabled:opacity-55',
-        'relative after:absolute after:-inset-1 after:content-[""] [@media(pointer:coarse)]:after:-inset-2',
-        size === 'sm' ? 'h-8 px-2.5 text-sm' : 'h-9 px-3 text-sm',
+        size === 'sm' ? 'h-8 px-2.5 text-sm [@media(pointer:coarse)]:h-10' : 'h-9 px-3 text-sm [@media(pointer:coarse)]:h-11',
         variant === 'primary' && 'bg-primary text-primary-ink hover:opacity-90',
         variant === 'quiet' && 'border border-rule-2 bg-cotton text-ink hover:border-faint hover:bg-paper-2',
         variant === 'ghost' && 'text-muted hover:bg-paper-2 hover:text-ink',
@@ -33,7 +32,7 @@ export function LinkButton({ href, children, className, external }: { href: stri
       href={href}
       {...(external ? { target: '_blank', rel: 'noreferrer' } : {})}
       className={cx(
-        'inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[var(--radius-input)] px-2.5 text-sm font-medium text-muted',
+        'inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[var(--radius-input)] px-2.5 text-sm font-medium text-muted [@media(pointer:coarse)]:h-10',
         'transition-[background-color,color] duration-[var(--dur-micro)] hover:bg-paper-2 hover:text-ink',
         className,
       )}
@@ -184,12 +183,12 @@ export function Segmented<T extends string>({ value, options, onChange, label }:
           aria-checked={value === o.value}
           onClick={() => onChange(o.value)}
           className={cx(
-            'inline-flex h-7 shrink-0 items-center gap-1.5 rounded-[5px] px-2.5 text-sm whitespace-nowrap transition-[background-color,color] duration-[var(--dur-micro)]',
+            'inline-flex h-7 shrink-0 items-center gap-1.5 rounded-[5px] px-2.5 text-sm whitespace-nowrap transition-[background-color,color] duration-[var(--dur-micro)] [@media(pointer:coarse)]:h-9',
             value === o.value ? 'bg-cotton font-medium text-ink shadow-[var(--shadow-seg)]' : 'text-muted hover:text-ink',
           )}
         >
           {o.label}
-          {o.count != null && <span className="num text-xs text-faint">{o.count}</span>}
+          {o.count != null && <span className="num text-xs text-muted">{o.count}</span>}
         </button>
       ))}
     </div>

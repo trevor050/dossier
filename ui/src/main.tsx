@@ -2,10 +2,10 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Shell } from './components/Shell';
-import { useInbox } from './lib/api';
 import { useTasks } from './lib/data';
 import { isHidden, useLocal } from './lib/local';
 import { useRoute } from './lib/route';
+import { ACT_NOW } from './lib/model';
 import { Entity } from './views/Entity';
 import { Explore } from './views/Explore';
 import { Inbox } from './views/Inbox';
@@ -26,8 +26,9 @@ function App() {
   const route = useRoute();
   const { tasks } = useTasks();
   const local = useLocal();
-  const inbox = useInbox();
-  const open = tasks.filter((t) => !isHidden(local.tasks[t.id])).length;
+  const openTasks = tasks.filter((t) => !isHidden(local.tasks[t.id]));
+  const urgent = openTasks.filter((t) => t.value >= ACT_NOW).length;
+  const inboxOpen = openTasks.filter((t) => t.group === 'inbox').length;
   const [head, ...rest] = route.path;
   let view;
   switch (head) {
@@ -53,7 +54,7 @@ function App() {
     default:
       view = <p className="text-muted">Nothing here. <a className="link" href="#/">Back to today</a></p>;
   }
-  return <Shell counts={{ today: open, inbox: inbox.data?.stats.new_24h ?? 0 }}>{view}</Shell>;
+  return <Shell counts={{ today: urgent, inbox: inboxOpen }}>{view}</Shell>;
 }
 
 createRoot(document.getElementById('root')!).render(

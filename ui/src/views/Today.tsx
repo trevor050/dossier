@@ -5,7 +5,7 @@ import { Button, CopyButton, Empty, ErrorNote, LinkButton, ListSkeleton, Menu, S
 import { useTasks } from '../lib/data';
 import { ago, day, dayTime, until } from '../lib/format';
 import { isHidden, setTask, useLocal, type TaskState } from '../lib/local';
-import { KIND_LABEL, TEAM, type Task } from '../lib/model';
+import { ACT_NOW, KIND_LABEL, TEAM, type Task } from '../lib/model';
 import { patchQuery, useRoute } from '../lib/route';
 
 type Filter = 'all' | 'mine' | 'outreach' | 'inbox' | 'site';
@@ -26,7 +26,9 @@ export function Today() {
   };
   const shown = open.filter((t) => (filter === 'all' ? true : filter === 'mine' ? ownerOf(t) === local.me : t.group === filter));
   const [all, setAll] = useState(false);
-  const visible = all ? shown : shown.slice(0, 10);
+  const now = shown.filter((t) => t.value >= ACT_NOW);
+  const later = shown.filter((t) => t.value < ACT_NOW);
+  const visibleLater = all ? later : later.slice(0, 5);
   const handled = tasks
     .map((t) => ({ t, s: local.tasks[t.id] }))
     .filter(({ s }) => isHidden(s) && s?.at && Date.now() - s.at < 86_400_000 * 2)
@@ -71,15 +73,29 @@ export function Today() {
           </Empty>
         ) : (
           <>
-            <ol className="divide-y divide-rule border-y border-rule">
-              {visible.map((t, i) => (
-                <TaskRow key={t.id} task={t} rank={i + 1} state={local.tasks[t.id]} me={local.me} />
-              ))}
-            </ol>
-            {shown.length > visible.length && (
-              <Button className="mt-4" onClick={() => setAll(true)}>
-                Show {shown.length - visible.length} lower-priority
-              </Button>
+            {now.length > 0 ? (
+              <ol aria-label="Act now" className="divide-y divide-rule border-y border-rule">
+                {now.map((t, i) => (
+                  <TaskRow key={t.id} task={t} rank={i + 1} state={local.tasks[t.id]} me={local.me} />
+                ))}
+              </ol>
+            ) : (
+              <p className="border-y border-rule py-4 text-md font-medium">Nobody is waiting on you.</p>
+            )}
+            {later.length > 0 && (
+              <>
+                <h2 className="mt-10 mb-1 font-medium">Worth knowing</h2>
+                <ol aria-label="Worth knowing" className="divide-y divide-rule border-y border-rule">
+                  {visibleLater.map((t, i) => (
+                    <TaskRow key={t.id} task={t} rank={now.length + i + 1} state={local.tasks[t.id]} me={local.me} />
+                  ))}
+                </ol>
+                {later.length > visibleLater.length && (
+                  <Button className="mt-4" onClick={() => setAll(true)}>
+                    Show {later.length - visibleLater.length} more
+                  </Button>
+                )}
+              </>
             )}
           </>
         )}
@@ -137,17 +153,22 @@ export function TaskRow({ task: t, rank, state, me }: { task: Task; rank: number
   const [leaving, setLeaving] = useState(false);
   const owner = state?.owner ?? t.owner;
   const finish = (s: TaskState) => {
+    const commit = () => setTask(t.id, { ...s, at: Date.now() }, `${t.who || t.headline}: ${s.state === 'done' ? 'done' : s.state === 'snoozed' ? 'snoozed' : 'dismissed'}`);
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) return commit();
     setLeaving(true);
-    setTimeout(() => setTask(t.id, { ...s, at: Date.now() }), 170);
+    setTimeout(commit, 170);
   };
+  const primaryLink = !t.draft ? t.links[0] : undefined;
   const mailto = useMemo(() => (t.draft ? `mailto:${encodeURIComponent(t.draft.to ?? '')}?subject=${encodeURIComponent(t.draft.subject)}&body=${encodeURIComponent(t.draft.body)}` : null), [t.draft]);
   const when = t.kind === 'send_due' ? (t.due ? `due ${until(new Date(t.due).toISOString())}` : 'today') : t.group === 'site' ? null : ago(new Date(t.at).toISOString());
 
   return (
-    <li className={cx('group grid grid-cols-[1.75rem_minmax(0,1fr)] gap-x-2 py-4', leaving && 'task-leave')}>
-      <span className="num pt-0.5 text-sm text-faint" aria-hidden>
-        {rank || ''}
-      </span>
+    <li className={cx('group grid gap-x-2 py-4', rank ? 'grid-cols-[1.75rem_minmax(0,1fr)]' : 'grid-cols-1', leaving && 'task-leave')}>
+      {rank > 0 && (
+        <span className="num pt-0.5 text-sm text-muted" aria-hidden>
+          {rank}
+        </span>
+      )}
       <div className="min-w-0">
         <div className="flex items-baseline justify-between gap-3">
           <p className="min-w-0 text-md leading-snug">
@@ -171,24 +192,25 @@ export function TaskRow({ task: t, rank, state, me }: { task: Task; rank: number
         <p className="mt-0.5 truncate text-sm text-muted">
           {KIND_LABEL[t.kind]}
           {t.context ? `, ${t.context}` : ''}
+          <span className="sm:hidden">, {owner}</span>
         </p>
 
         {t.evidence.length > 0 && (
           <ul className="mt-2 flex flex-col gap-0.5 text-sm">
             {t.evidence.map((e, i) => (
               <li key={i} className="flex gap-3">
-                {t.evidence.some((x) => x.at) && <span className="num w-[3.25rem] shrink-0 text-xs leading-5 text-faint">{e.at ? day(new Date(e.at).toISOString()) : ''}</span>}
+                {t.evidence.some((x) => x.at) && <span className="num w-[3.25rem] shrink-0 text-xs leading-5 text-muted">{e.at ? day(new Date(e.at).toISOString()) : ''}</span>}
                 <span className="min-w-0 break-words text-ink-2">{e.text}</span>
               </li>
             ))}
           </ul>
         )}
 
-        <div className="mt-3 flex flex-wrap items-center gap-x-1 gap-y-2">
+        <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:gap-x-1">
           <p className="mr-2 text-sm font-medium">
             <span className="text-accent-2">Next:</span> {t.next}
           </p>
-          <div className="ml-auto flex flex-wrap items-center gap-1">
+          <div className="flex flex-wrap items-center gap-2 sm:ml-auto sm:gap-1">
             {t.draft && (
               <Button size="sm" variant="quiet" aria-expanded={draft} onClick={() => setDraft((d) => !d)}>
                 <PenLine size={14} aria-hidden />
@@ -201,16 +223,23 @@ export function TaskRow({ task: t, rank, state, me }: { task: Task; rank: number
                 <ExternalLink size={13} aria-hidden />
               </LinkButton>
             )}
-            {t.links.map((l) => (
-              <LinkButton key={l.href} href={l.href} className="max-sm:hidden">
-                {l.label}
-              </LinkButton>
-            ))}
+            {primaryLink && (
+              <a href={primaryLink.href} className="inline-flex h-8 items-center rounded-[var(--radius-input)] border border-rule-2 bg-cotton px-2.5 text-sm font-medium hover:bg-paper-2 [@media(pointer:coarse)]:h-10">
+                {primaryLink.label}
+              </a>
+            )}
+            {t.links
+              .filter((l) => l !== primaryLink)
+              .map((l) => (
+                <LinkButton key={l.href} href={l.href} className="max-sm:hidden">
+                  {l.label}
+                </LinkButton>
+              ))}
             <Menu
               trigger={
                 <Button size="sm" variant="ghost" aria-label={`Assigned to ${owner}. Change`}>
                   <UserRound size={14} aria-hidden />
-                  <span className={cx(owner === me && 'text-ink')}>{owner}</span>
+                  <span className={cx('max-sm:hidden', owner === me && 'text-ink')}>{owner}</span>
                 </Button>
               }
               items={TEAM.map((m) => ({ label: m, checked: owner === m, onSelect: () => setTask(t.id, { owner: m }) }))}
