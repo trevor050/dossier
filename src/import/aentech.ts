@@ -43,6 +43,7 @@ import { storedEventType } from '../server/validate.js';
  */
 
 export const AENTECH_TEAM_HOSTS = ['demosite.aen.tech'];
+const DEVICE_CLASSES = new Set(['iphone', 'ipad', 'android', 'other']);
 const TOKEN_RE = /^[a-z0-9]{6,12}$/;
 const ID_RE = /^[A-Za-z0-9_-]{1,120}$/;
 const FORM_WINDOW_S = 120;
@@ -338,6 +339,10 @@ export function buildSession(key: string, lines: AenLine[], ctx: { teamNets: Set
   const browserTz = tzName(first.d.tz);
   if (browserTz) device.tz = browserTz;
   if (first.d.tp === 0 || first.d.tp === 1) device.touch = first.d.tp === 1;
+  // Coarse device class from the server's user agent parse (beacon since 2026-12-10): iphone,
+  // ipad, android or other. The only proof that an iOS visit is an iPhone (the raw UA is not logged).
+  const dc = str(first.d.dc);
+  if (dc && DEVICE_CLASSES.has(dc)) device.class = dc;
   const networkTz = tzName(first.d.ntz);
   const geo =
     first.d.c || first.d.rg || first.d.city || networkTz

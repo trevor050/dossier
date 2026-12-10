@@ -442,6 +442,45 @@ describe('networks refresh and read-time classification (PGlite)', () => {
     expect(by('iphone-1920').tier).toBe('automated');
   });
 
+  it('the beacon device class proves an iPhone: the nightly 1920px fake iPhone is caught on new visits, iPads and old lines are not', async () => {
+    const now = Date.now();
+    const at = (sec: number) => new Date(now - 3600_000 + sec * 1000).toISOString();
+    const line = (o: Record<string, unknown>) => JSON.stringify({ h: 'aeneastech.com', dv: 'mobile', browser: 'Safari', os: 'iOS', bot: false, c: 'US', ...o });
+    const visits = [
+      // The 04:30-05:00 UTC shape: iOS Safari, 1920px, one page, ~0.6 s, no input; now with dc=iphone.
+      line({ ts: at(0), k: 'view', p: '/', s: 'fake-iphone-01', w: 1920, n: 'a1a1a1a1a1a1', dc: 'iphone', tp: 0 }),
+      line({ ts: at(0.6), k: 'leave', p: '/', s: 'fake-iphone-01', ms: 600, in: 0, n: 'a1a1a1a1a1a1' }),
+      // A 12.9" iPad Pro in More Space with an old-style iPad UA: iOS mobile, 1590px, touch, a click.
+      line({ ts: at(10), k: 'view', p: '/', s: 'real-ipad-001', w: 1590, n: 'b2b2b2b2b2b2', dc: 'ipad', tp: 1 }),
+      line({ ts: at(15), k: 'click', p: '/', s: 'real-ipad-001', l: 'Services', d: '/services', in: 6, n: 'b2b2b2b2b2b2' }),
+      line({ ts: at(16), k: 'leave', p: '/', s: 'real-ipad-001', ms: 6000, in: 6, n: 'b2b2b2b2b2b2' }),
+      // The same fake iPhone logged before the device class existed: no proof, soft only.
+      line({ ts: at(20), k: 'view', p: '/', s: 'old-iphone-01', w: 1920, n: 'c3c3c3c3c3c3' }),
+      line({ ts: at(20.6), k: 'leave', p: '/', s: 'old-iphone-01', ms: 600, n: 'c3c3c3c3c3c3' }),
+      // A garbage class is ignored.
+      line({ ts: at(30), k: 'view', p: '/', s: 'junk-class-01', w: 1920, n: 'd4d4d4d4d4d4', dc: 'iphone 15 pro max' }),
+    ].join('\n');
+    await importAentech(db, site, { visits: visits + '\n', inbox: null }, null, {});
+    const { rows } = await db.query<{ sid: string; device: Record<string, unknown> }>(`SELECT sid, device FROM sessions WHERE sid LIKE 'aen_%-0%' ORDER BY sid`);
+    const device = (sid: string) => rows.find((r) => r.sid === `aen_${sid}`)!.device;
+    expect(device('fake-iphone-01')).toMatchObject({ class: 'iphone', os: 'iOS', type: 'mobile', viewport: 1920 });
+    expect(device('real-ipad-001')).toMatchObject({ class: 'ipad' });
+    expect(device('old-iphone-01').class).toBeUndefined();
+    expect(device('junk-class-01').class).toBeUndefined();
+    const { visits: loaded } = await loadVisits(db, {
+      siteId: site.id, from: new Date(now - 86400_000), to: new Date(now), includeBots: false, includeStaff: false, host: null,
+      goals: [], ownHosts: site.hosts, homeCountries: ['US'],
+    });
+    const by = (sid: string) => loaded.find((v) => v.sid === `aen_${sid}`)!;
+    expect(by('fake-iphone-01').device.iphone).toBe(true);
+    expect(by('fake-iphone-01').tier).toBe('automated');
+    expect(by('fake-iphone-01').tierReason).toContain('wider than any iPhone');
+    expect(by('real-ipad-001').device.iphone).toBeUndefined();
+    expect(by('real-ipad-001').tier).toBe('light');
+    expect(by('old-iphone-01').tier).toBe('bounced');
+    expect(by('junk-class-01').device.iphone).toBeUndefined();
+  });
+
   it('P1-4: with no last good copy, a required list failing leaves the table untouched', async () => {
     await expect(refreshNetworks(db, { fetch: stubFetch({ ...goodFeeds, X4BNet: 'AS1' }) })).rejects.toThrow(/required list x4bnet/);
     expect((await db.query<{ n: number }>(`SELECT COUNT(*)::int AS n FROM network_types`)).rows[0]!.n).toBe(0);
