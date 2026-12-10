@@ -154,7 +154,7 @@ function heatOf(p: Person): number {
   const recency = p.lastActivity ? Math.max(0, 30 - (Date.now() - p.lastActivity) / DAY) : 0;
   const score = Math.max(p.signal?.lead_score ?? 0, p.prospect?.score ?? 0);
   // Anyone whose agreed next step waits on us is pinned above everything else.
-  const waiting = p.sends.some((s) => s.waiting_on === 'us') ? 1000 : 0;
+  const waiting = p.sends.some((s) => waitingParty(s.waiting_on) === 'us') ? 1000 : 0;
   return waiting + (p.stage + 1) * 100 + Math.min(score, 99) + recency;
 }
 
@@ -226,10 +226,20 @@ export const shortWave = (label: string) => label.replace(/\s*\(.*\)\s*$/, '');
 export type Waiting = { on: 'us' | 'prospect' | 'nobody'; step: string | null; since: string | null };
 
 /** The person's open next step: latest send that has one. `since` falls back to the reply, then the send. */
+/** CRM values arrive as free text ("Us", "Prospect", "Nobody"). */
+export function waitingParty(v: string | null | undefined): Waiting['on'] {
+  const t = (v ?? '').trim().toLowerCase();
+  if (t === 'us' || t === 'we' || t.startsWith('us ') || t.includes('aentech')) return 'us';
+  if (t.startsWith('prospect') || t === 'them' || t === 'they' || t.startsWith('client') || t.startsWith('customer')) return 'prospect';
+  return 'nobody';
+}
+
 export function waitingOf(p: Person): Waiting | null {
-  const s = p.sends.find((x) => x.next_step || x.waiting_on);
-  if (!s || (!s.next_step && (!s.waiting_on || s.waiting_on === 'nobody'))) return null;
-  return { on: s.waiting_on ?? 'nobody', step: s.next_step ?? null, since: s.waiting_since ?? s.replied_at ?? s.sent_at ?? null };
+  const s = p.sends.find((x) => x.next_step || waitingParty(x.waiting_on) !== 'nobody');
+  if (!s) return null;
+  // The waiting period starts when the next step was set, never at the reply or send.
+  const since = s.waiting_since ?? s.waiting_period_at ?? s.next_step_updated_at ?? null;
+  return { on: waitingParty(s.waiting_on), step: s.next_step ?? null, since };
 }
 
 export function crmUrl(p: Person | null): string | null {

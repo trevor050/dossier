@@ -85,7 +85,7 @@ function build(mode: Mode) {
       hook: i % 5 === 0 ? 'District site redirects to an expired domain; flagged in the scan' : null,
       external_id: null,
       next_step: i === 4 ? 'Authorization form sent' : i === 19 ? 'Send the scan report before the call' : i === 13 ? 'Send the pricing sheet they asked for' : null,
-      waiting_on: i === 4 ? 'prospect' : i === 19 || i === 13 ? 'us' : null,
+      waiting_on: i === 4 ? 'Prospect' : i === 19 || i === 13 ? 'Us' : null,
       waiting_since: i === 4 || i === 19 || i === 13 ? iso(NOW - DAY) : null,
     };
     sends.push(s);

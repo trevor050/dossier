@@ -3,7 +3,7 @@ import { useMemo, useState, type ReactNode } from 'react';
 import { Button, Empty, ErrorNote, ListSkeleton, PageHead, Segmented, StagePath, cx } from '../components/ui';
 import { useGraph } from '../lib/data';
 import { ago, day, plural, secs } from '../lib/format';
-import { progressOf, armRows, isCold, orgWaiting, shortWave, STAGES, waitingText, waveKey, waves, type Graph, type Person, type Status, type Waiting } from '../lib/model';
+import { progressOf, armKind, armRows, isCold, orgWaiting, shortWave, STAGES, waitingText, waveKey, waves, type Graph, type Person, type Status, type Waiting } from '../lib/model';
 import { href, patchQuery, useRoute } from '../lib/route';
 
 type StageFilter = 'all' | 'waiting' | 'moving' | 'replied' | 'quiet' | 'planned' | 'out';
@@ -278,7 +278,13 @@ function Funnel({ people }: { people: Person[] }) {
 /** Default layout: orgs with activity as full rows, then one disclosure each for quiet, not sent and out. */
 function Folded({ rows, byWave, labels }: { rows: OrgRow[]; byWave: boolean; labels: WaveInfo[] }) {
   const active = rows.filter((r) => r.status === 'active' && r.stage >= 1);
-  const quiet = rows.filter((r) => r.status === 'active' && r.stage < 1);
+  const quietAll = rows.filter((r) => r.status === 'active' && r.stage < 1);
+  // Cold rows match the counters above; partners and buyer requests get their own fold.
+  const coldRow = (r: OrgRow) => r.people.some((p) => isCold(p.sends[0]?.arm));
+  const quiet = quietAll.filter(coldRow);
+  const other = quietAll.filter((r) => !coldRow(r));
+  const partners = other.filter((r) => r.people.some((p) => armKind(p.sends[0]?.arm) === 'partner')).length;
+  const otherLabel = [partners && plural(partners, 'partner'), other.length - partners && plural(other.length - partners, 'buyer request')].filter(Boolean).join(' and ');
   const planned = rows.filter((r) => r.status === 'planned');
   const out = rows.filter((r) => r.status === 'out');
   return (
@@ -289,6 +295,7 @@ function Folded({ rows, byWave, labels }: { rows: OrgRow[]; byWave: boolean; lab
         <p className="border-b border-rule py-4 text-sm text-muted">No visits or replies yet.</p>
       )}
       <Fold rows={quiet} kind="quiet" summary={`${plural(quiet.length, 'organization')} sent, no response yet`} byWave={byWave} labels={labels} />
+      <Fold rows={other} kind="quiet" summary={`${otherLabel} sent, no response yet. Not in cold counts.`} byWave={byWave} labels={labels} />
       <Fold rows={planned} kind="planned" summary={`${plural(planned.length, 'organization')} drafted, not sent`} byWave={byWave} labels={labels} />
       <Fold rows={out} kind="out" summary={`${plural(out.length, 'organization')} out: bounced, opted out or do not contact`} byWave={byWave} labels={labels} />
     </div>
@@ -408,9 +415,7 @@ function Board({ rows: all, showWave, labels }: { rows: OrgRow[]; showWave: bool
                     {r.scanned ? ', scanned domain' : ''}
                     <span className="text-faint">, {ago(r.lastVisit)}</span>
                   </>
-                ) : (
-                  <span className="text-faint">None</span>
-                )}
+                ) : null}
               </span>
               {r.waiting && <WaitingLine w={r.waiting} className="col-span-2 mt-1 md:col-span-4" />}
             </li>

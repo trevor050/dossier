@@ -37,8 +37,12 @@ export type Send = {
   replied_at?: string | null;
   /** Proposed (backend lane): the agreed next step and who it waits on. */
   next_step?: string | null;
-  waiting_on?: 'us' | 'prospect' | 'nobody' | null;
+  /** Free text from the CRM ("Us", "Prospect", ...); normalize with waitingParty(). */
+  waiting_on?: string | null;
   waiting_since?: string | null;
+  /** When the current waiting period started (backend). */
+  waiting_period_at?: string | null;
+  next_step_updated_at?: string | null;
 };
 
 export type SendAnalytics = {
