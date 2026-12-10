@@ -298,6 +298,8 @@ export type VisitQuery = {
   homeCountries?: string[];
   /** ASNs the site lists as its own people's networks (`network_allow`): never excluded for their network. */
   networkAllow?: number[];
+  /** Lowercase link or utm_campaign code -> label for codes Dossier has no link for (`labels` entries `source:<code>`). */
+  sourceLabels?: Record<string, string>;
   /** Session cap (tests); default MAX_SESSIONS. */
   maxSessions?: number;
   /** Cap on detail rows kept (tests); default MAX_KEPT_EVENTS. */
@@ -678,7 +680,7 @@ export async function loadVisits(db: Db, q: VisitQuery): Promise<{ visits: Visit
       events: visitEvents,
       clicks,
       name: str(s.name),
-      linkLabel: str(s.link_label) ?? resolved.get(codes[sessionIndex]!.toLowerCase())?.label ?? null,
+      linkLabel: str(s.link_label) ?? resolved.get(codes[sessionIndex]!.toLowerCase())?.label ?? (codes[sessionIndex] ? q.sourceLabels?.[codes[sessionIndex]!.toLowerCase()] : undefined) ?? null,
       linkId: resolved.get(codes[sessionIndex]!.toLowerCase())?.id ?? str(s.link_id),
       linkCode: codes[sessionIndex] || null,
       linkTagged: !!s.link_id || !!s.ref_tag,

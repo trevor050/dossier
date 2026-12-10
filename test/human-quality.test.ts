@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { importAentech } from '../src/import/aentech.js';
-import { quality, type ReportOpts } from '../src/server/analytics/report.js';
+import { quality, sourceLabels, type ReportOpts } from '../src/server/analytics/report.js';
 import {
   automationFlags,
   curatedNetwork,
@@ -392,7 +392,7 @@ describe('networks refresh and read-time classification (PGlite)', () => {
       line({ ts: at(160), k: 'view', p: '/contact', s: 'cloudform-01', w: 1366, n: 'ccccccccccc2', org: 'Amazon.com, Inc.', asn: 14618, c: 'US' }),
       line({ ts: at(190), k: 'contact', e: 'contact', p: '/contact', n: 'ccccccccccc2', c: 'US' }),
       // P1-2: legacy click 0.5 s after the page opened still counts; a version-2 click that fast does not.
-      line({ ts: at(200), k: 'view', p: '/', s: 'legacy-0001', w: 1366, n: 'ddddddddddd1', org: 'Example Egress', asn: 64500, c: 'US' }),
+      line({ ts: at(200), k: 'view', p: '/', q: '?utm_source=email&utm_medium=abbgfe&utm_campaign=eevzvab', s: 'legacy-0001', w: 1366, n: 'ddddddddddd1', org: 'Example Egress', asn: 64500, c: 'US' }),
       line({ ts: at(200.5), k: 'click', p: '/', s: 'legacy-0001', l: 'Services', d: '/services', n: 'ddddddddddd1', org: 'Example Egress', asn: 64500, c: 'US' }),
       line({ ts: at(210), k: 'view', p: '/', s: 'sigv2-00001', w: 1366, n: 'ddddddddddd2', org: 'Example Egress', asn: 64500, c: 'US', tz: 'America/New_York', tp: 0 }),
       line({ ts: at(210.5), k: 'click', p: '/', s: 'sigv2-00001', l: 'Services', d: '/services', in: 4, n: 'ddddddddddd2', org: 'Example Egress', asn: 64500, c: 'US' }),
@@ -442,12 +442,16 @@ describe('networks refresh and read-time classification (PGlite)', () => {
     expect(by('tzskew-0001').tier).toBe('engaged');
     expect(by('tzskew-0001').signals.flags).toEqual(['browser time zone does not match its network location']);
 
-    // The per-site allow list rescues the listed egress.
+    // The per-site allow list rescues the listed egress; `labels` source:<code> names a signature code.
+    const labelled = { ...site, settings: { ...site.settings, labels: { 'source:ddimino': "Damien's email signature", 'source:EEVZVAB': "Damien's email signature", 'page:/': 'Home' } } };
+    expect(sourceLabels(labelled)).toEqual({ ddimino: "Damien's email signature", eevzvab: "Damien's email signature" });
     const allowed = await loadVisits(db, {
       siteId: site.id, from: new Date(now - 86400_000), to: new Date(now), includeBots: false, includeStaff: false, host: null,
-      goals: config.goals, ownHosts: site.hosts, homeCountries: ['US'], networkAllow: [64500],
+      goals: config.goals, ownHosts: site.hosts, homeCountries: ['US'], networkAllow: [64500], sourceLabels: sourceLabels(labelled),
     });
     expect(allowed.visits.find((v) => v.sid === 'aen_sigv2-00001')!.tier).not.toBe('datacenter');
+    expect(allowed.visits.find((v) => v.sid === 'aen_legacy-0001')!.linkLabel).toBe("Damien's email signature");
+    expect(by('legacy-0001').linkLabel).toBeNull();
 
     const opts: ReportOpts = { siteId: site.id, site, config, range: '7d', host: null, includeBots: false, includeStaff: false, now: new Date(now) };
     const population = (await quality(db, opts)).population;

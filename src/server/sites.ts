@@ -68,7 +68,7 @@ export type SiteSettings = {
   target_words?: string;
   /** Outreach: event names (browser or server) that count as a contact conversion, comma separated. */
   conversion_events?: string;
-  /** Human labels for codes shown in the dashboard: `page:/path`, `event:type`, `section:key`, `value:raw`. */
+  /** Human labels for codes shown in the dashboard: `page:/path`, `event:type`, `section:key`, `value:raw`, `source:<link or utm_campaign code>`. */
   labels?: Record<string, string>;
   /** Content groups: pages matching `match` (exact path, or a prefix ending in `*`) count as `label`. */
   page_groups?: Array<{ label: string; match: string }>;

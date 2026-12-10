@@ -2,7 +2,7 @@ import type { Prospect } from '../../outreach/index.js';
 import { allowedDomain } from '../../outreach/manifest.js';
 import { classifyNetwork } from '../asn.js';
 import type { Db } from '../db.js';
-import { homeCountries, networkAllow } from '../analytics/report.js';
+import { homeCountries, networkAllow, sourceLabels } from '../analytics/report.js';
 import { targetSegments, type WhoSegment } from '../analytics/segments.js';
 import { loadVisits, type Tier, type Visit, type VisitEvent } from '../analytics/visits.js';
 import { MESSAGE_COLUMNS, toInboxMessage, type InboxMessage } from '../messages.js';
@@ -238,7 +238,7 @@ export async function detectMoments(db: Db, site: Site, opts: DetectOptions = {}
   if (visitTriggers) {
     const { visits } = await loadVisits(db, {
       siteId: site.id, from: new Date(windowStart - 6 * 3_600_000), to: new Date(now + 60_000), includeBots: false, includeStaff: true, host: null,
-      goals: [], ownHosts: site.hosts, eventTypes: eventTypes(site, triggers), clicks: true, tz, homeCountries: homeCountries(site), networkAllow: networkAllow(site),
+      goals: [], ownHosts: site.hosts, eventTypes: eventTypes(site, triggers), clicks: true, tz, homeCountries: homeCountries(site), networkAllow: networkAllow(site), sourceLabels: sourceLabels(site),
     });
     const sids = visits.map((v) => v.sid);
     const links = new Map<string, { link: string | null; net: string | null }>();
