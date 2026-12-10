@@ -177,6 +177,8 @@ export type Story = {
     org: string | null;
     segment: string | null;
     segment_label: string | null;
+    /** Organization outreach credits the visit to (a prospect we are working). */
+    prospect?: string | null;
     place: string | null;
     device: string | null;
     returning: boolean;
