@@ -48,7 +48,7 @@ export function weekday(t: number): string {
 }
 
 export function secs(n: number | null | undefined): string {
-  if (n == null || !Number.isFinite(n)) return '–';
+  if (n == null || !Number.isFinite(n)) return '';
   if (n < 1) return '<1s';
   if (n < 60) return `${Math.round(n)}s`;
   const m = Math.floor(n / 60);
@@ -56,7 +56,7 @@ export function secs(n: number | null | undefined): string {
   return m < 60 ? (r ? `${m}m ${r}s` : `${m}m`) : `${Math.floor(m / 60)}h ${m % 60}m`;
 }
 
-export const pct = (x: number | null | undefined) => (x == null || !Number.isFinite(x) ? '–' : `${Math.round(x * 100)}%`);
+export const pct = (x: number | null | undefined) => (x == null || !Number.isFinite(x) ? '' : `${Math.round(x * 100)}%`);
 export const int = (n: number) => n.toLocaleString('en-US');
 export const plural = (n: number, one: string, many = `${one}s`) => `${int(n)} ${n === 1 ? one : many}`;
 

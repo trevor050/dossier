@@ -168,7 +168,7 @@ function Board({ people }: { people: Person[] }) {
                     <span className="text-faint">, {ago(sig?.last_visit ?? p.prospect?.last)}</span>
                   </>
                 ) : (
-                  <span className="text-faint max-md:hidden" aria-label="No visits">–</span>
+                  <span className="text-faint max-md:hidden">None</span>
                 )}
               </span>
             </li>

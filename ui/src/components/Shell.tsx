@@ -41,7 +41,7 @@ export function Shell({ children, counts }: { children: ReactNode; counts: Parti
 
   return (
     <div className="min-h-dvh pb-[calc(64px+env(safe-area-inset-bottom))] md:pb-0">
-      <header className="sticky top-0 z-30 border-b border-rule bg-paper/92 backdrop-blur-md">
+      <header className="sticky top-0 z-30 border-b border-rule bg-paper">
         <div className="mx-auto flex h-14 max-w-[1200px] items-center gap-6 px-4 md:px-6">
           <a href="#/" aria-label="Dossier home" className="flex items-baseline gap-2">
             <span className="text-md font-semibold tracking-[-0.02em]">Dossier</span>
@@ -97,7 +97,7 @@ export function Shell({ children, counts }: { children: ReactNode; counts: Parti
 
       <main className="mx-auto max-w-[1200px] px-4 pt-6 pb-16 md:px-6 md:pt-8">{children}</main>
 
-      <nav aria-label="Main" className="fixed inset-x-0 bottom-0 z-30 border-t border-rule bg-paper/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-md md:hidden">
+      <nav aria-label="Main" className="fixed inset-x-0 bottom-0 z-30 border-t border-rule bg-paper pb-[env(safe-area-inset-bottom)] md:hidden">
         <div className="grid grid-cols-4">
           {NAV.map((n) => (
             <a
@@ -176,7 +176,7 @@ function SearchDialog({ onClose }: { onClose: () => void }) {
       ref={ref}
       onClose={onClose}
       onClick={(e) => e.target === ref.current && onClose()}
-      className="mx-auto mt-[12vh] w-[min(560px,calc(100vw-32px))] rounded-[var(--radius-card)] border border-rule bg-cotton p-0 text-ink shadow-[var(--shadow-pop)] backdrop:bg-[oklch(20%_0.01_40/0.25)]"
+      className="mx-auto mt-[12vh] w-[min(560px,calc(100vw-32px))] rounded-[var(--radius-card)] border border-rule bg-cotton p-0 text-ink shadow-[var(--shadow-pop)] backdrop:bg-[var(--color-scrim)]"
     >
       <div className="flex items-center gap-2 border-b border-rule px-3">
         <Search size={16} aria-hidden className="text-muted" />

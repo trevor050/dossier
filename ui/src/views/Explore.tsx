@@ -180,7 +180,7 @@ function Visits({ range }: { range: Range }) {
                   </Button>
                 )}
                 <span>
-                  {offset + 1}–{offset + visits.data.stories.length} of {int(visits.data.total)}
+                  {offset + 1} to {offset + visits.data.stories.length} of {int(visits.data.total)}
                 </span>
               </div>
             )}
@@ -191,7 +191,7 @@ function Visits({ range }: { range: Range }) {
         {k && (
           <dl className="grid grid-cols-[1fr_auto] gap-y-1.5">
             <Stat k="Median engaged time" v={secs(k.median_engaged)} />
-            <Stat k="Pages per visit" v={visits.data ? visits.data.summary.pages_per_visit.toFixed(1) : '–'} />
+            <Stat k="Pages per visit" v={visits.data ? visits.data.summary.pages_per_visit.toFixed(1) : ''} />
             <Stat k="Left after one page" v={pct(k.bounce_rate)} />
           </dl>
         )}
@@ -225,7 +225,7 @@ function StoryRow({ s, open: initial }: { s: Story; open: boolean }) {
   const trail = dedupeRuns(pages.map((p) => (p.kind === 'page' ? p.label || pageLabel(p.path) : '')));
   const who = s.who.name ?? s.who.org ?? null;
   const device = (s.who.device ?? '').split(' · ').reverse().join(', ');
-  const meta = [who ? null : 'Unknown network', s.who.place, device, s.source.label, `${secs(s.engaged)} engaged`, s.who.returning ? 'returning' : null].filter(Boolean).join(', ');
+  const meta = [who ? null : 'Unknown network', s.who.place, device, s.source.label, s.engaged != null ? `${secs(s.engaged)} engaged` : null, s.who.returning ? 'returning' : null].filter(Boolean).join(', ');
   return (
     <li className="py-3">
       <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open} className="grid w-full grid-cols-[minmax(0,1fr)_auto] gap-x-4 text-left">
@@ -346,7 +346,7 @@ function Speed({ range }: { range: Range }) {
   if (error) return <ErrorNote error={error} retry={() => void refetch()} />;
   if (isPending) return <ListSkeleton />;
   const names: Record<string, string> = { LCP: 'Main content visible', INP: 'Response to a tap or click', CLS: 'Layout shift', FCP: 'First paint', TTFB: 'Server response' };
-  const fmt = (m: string, v: number | null) => (v == null ? '–' : m === 'CLS' ? v.toFixed(2) : v >= 1000 ? `${(v / 1000).toFixed(1)}s` : `${Math.round(v)}ms`);
+  const fmt = (m: string, v: number | null) => (v == null ? '' : m === 'CLS' ? v.toFixed(2) : v >= 1000 ? `${(v / 1000).toFixed(1)}s` : `${Math.round(v)}ms`);
   const few = data.vitals.every((v) => v.samples < 20);
   return (
     <div className="max-w-[720px]">
