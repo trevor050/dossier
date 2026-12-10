@@ -3,6 +3,8 @@ import { useMemo, useState, type ReactNode } from 'react';
 import { ArmSnapshot } from './Outreach';
 import { Button, CopyButton, Empty, ErrorNote, LinkButton, ListSkeleton, Menu, Segmented, cx } from '../components/ui';
 import { useTasks } from '../lib/data';
+import { useOverview, useSiteVisits } from '../lib/api';
+import { int, pageLabel, plural, secs } from '../lib/format';
 import { TZ, tomorrow, ago, day, dayTime, until } from '../lib/format';
 import { isHidden, setTask, useLocal, type TaskState } from '../lib/local';
 import { ACT_NOW, KIND_LABEL, TEAM, type Task, type TaskKind } from '../lib/model';
@@ -121,6 +123,7 @@ export function Today() {
       </section>
 
       <aside aria-label="Context" className="flex min-w-0 flex-col gap-8 text-sm lg:pt-[68px]">
+        <SiteToday />
         {upcoming.length > 0 && (
         <div>
           <h2 className="mb-2 font-medium">Coming up</h2>
@@ -317,5 +320,71 @@ function MenuLabel({ icon: I, children }: { icon: LucideIcon; children: ReactNod
       <I size={15} strokeWidth={1.5} aria-hidden className="text-muted" />
       {children}
     </span>
+  );
+}
+
+/** Today on the website in one glance: counts, then the latest visits as page trails. */
+function SiteToday() {
+  const today = useOverview('today');
+  const week = useOverview('7d');
+  const latest = useSiteVisits('today', undefined, {}, 0);
+  const k = today.data?.kpis;
+  const stories = latest.data?.stories ?? [];
+  return (
+    <div>
+      <h2 className="mb-2 flex items-baseline justify-between gap-3 font-medium">
+        On the site today
+        <a href="#/site/overview?r=today" className="link text-xs font-normal text-muted">
+          Details
+        </a>
+      </h2>
+      {!k ? (
+        <p className="text-muted">{today.error ? 'Couldn\'t load site numbers.' : 'Loading…'}</p>
+      ) : (
+        <>
+          <dl className="grid grid-cols-3 gap-3">
+            <div>
+              <dt className="text-xs text-muted">Visits</dt>
+              <dd className="num text-lg font-semibold">{int(k.visits)}</dd>
+            </div>
+            <div>
+              <dt className="text-xs text-muted">People</dt>
+              <dd className="num text-lg font-semibold">{int(k.people)}</dd>
+            </div>
+            <div>
+              <dt className="text-xs text-muted">Converted</dt>
+              <dd className={cx('num text-lg font-semibold', k.conversions > 0 && 'text-accent-2')}>{int(k.conversions)}</dd>
+            </div>
+          </dl>
+          {stories.length > 0 ? (
+            <ul className="mt-3 flex flex-col gap-1.5">
+              {stories.slice(0, 5).map((s) => {
+                const pages = s.steps.filter((x) => x.kind === 'page').map((x) => (x.kind === 'page' ? x.label || pageLabel(x.path) : ''));
+                const trail = pages.filter((p, i) => p !== pages[i - 1]);
+                return (
+                  <li key={s.sid} className="flex gap-2">
+                    <span className="num w-14 shrink-0 text-muted">{ago(s.start)}</span>
+                    <a href={`#/site/visits?r=today&sid=${encodeURIComponent(s.sid)}`} className="link min-w-0 truncate">
+                      {trail.slice(0, 4).join(' › ')}
+                      {s.engaged != null && <span className="text-muted"> · {secs(s.engaged)}</span>}
+                    </a>
+                  </li>
+                );
+              })}
+            </ul>
+          ) : (
+            <p className="mt-2 text-muted">No visits yet today.</p>
+          )}
+          {week.data && (
+            <p className="mt-3 text-muted">
+              This week: {plural(week.data.kpis.visits, 'visit')}, {plural(week.data.kpis.conversions, 'conversion')}.{' '}
+              <a href="#/site/overview" className="link">
+                Week overview
+              </a>
+            </p>
+          )}
+        </>
+      )}
+    </div>
   );
 }
