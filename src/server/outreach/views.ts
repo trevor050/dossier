@@ -145,6 +145,7 @@ export function prospectDetail(model: OutreachModel, pid: string) {
       id: v.row?.id ?? null, manifest: v.send.manifest, campaign: v.send.campaign, arm: v.send.arm, sender: v.send.sender,
       token: v.send.token, planned_at: iso(v.row?.planned_at ? Date.parse(v.row.planned_at) : null), sent_at: iso(v.send.sent?.getTime() ?? null),
       bounced: v.send.bounced, replied: v.send.replied, call_booked: v.send.call_booked, reply_type: v.send.reply_type,
+      next_step:v.row?.next_step??null,waiting_on:v.row?.waiting_on??null,next_step_updated_at:v.row?.next_step_updated_at??null,
       cold: isColdSend(model, v.send),
     }));
   return {

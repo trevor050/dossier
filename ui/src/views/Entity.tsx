@@ -1,3 +1,4 @@
+import { NextStep } from '../components/NextStep';
 import { ExternalLink } from 'lucide-react';
 import { useMemo } from 'react';
 import { CopyButton, Empty, ErrorNote, LinkButton, ListSkeleton, StageTrack, cx } from '../components/ui';
@@ -149,6 +150,7 @@ function PersonCard({ p, link }: { p: Person; link: boolean }) {
           </>
         )}
       </dl>
+      <NextStep sends={p.sends}/>
     </li>
   );
 }

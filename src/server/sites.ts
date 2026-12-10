@@ -46,6 +46,9 @@ export type SiteSettings = {
   /** Suggested task assignee by task kind or group. */
   task_owners?: Record<string, string>;
   team_members?: string;
+  attio_next_step_attribute?: string;
+  attio_waiting_on_attribute?: string;
+  outreach_wait_business_days?: number;
   deploy_mapping?: {ignore_titles?:string[];ignore_files?:string[];file_pages?:Array<{prefix:string;page:string}>};
   /** Configured funnels for the Funnels view. */
   funnels?: FunnelDef[];
@@ -220,6 +223,9 @@ const SETTING_PARSERS: { [K in keyof SiteSettings]-?: (v: unknown) => SiteSettin
   intent_pages: (v) =>
     typeof v === 'string' && v.length <= 1000 && /^\s*\/[^,=\s]*(=\d{1,3})?(\s*,\s*\/[^,=\s]*(=\d{1,3})?)*\s*$/.test(v) ? v.trim() : undefined,
   campaign_pages: (v) => (typeof v === 'string' && v.length <= 1000 && /^\s*\/[^,\s]*(\s*,\s*\/[^,\s]*)*\s*$/.test(v) ? v.trim() : undefined),
+  attio_next_step_attribute:(v)=>typeof v==='string'&&/^[a-zA-Z][a-zA-Z0-9_]{0,99}$/.test(v)?v:undefined,
+  attio_waiting_on_attribute:(v)=>typeof v==='string'&&/^[a-zA-Z][a-zA-Z0-9_]{0,99}$/.test(v)?v:undefined,
+  outreach_wait_business_days:(v)=>{const n=numberIn(v,1,60);return n!==undefined&&Number.isInteger(n)?n:undefined;},
   team_members: (v) => typeof v==='string'&&v.length<=1000&&v.split(',').every(x=>x.trim()&&x.trim().length<=80)?v:undefined,
   deploy_mapping:(v)=>{
     const raw=parseJson(v) as SiteSettings['deploy_mapping'];
