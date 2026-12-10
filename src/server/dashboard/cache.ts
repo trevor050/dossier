@@ -24,3 +24,7 @@ export class DashboardCache<T> {
   }
   clear(db: Db) { this.dbs.delete(db); }
 }
+
+const epochs=new WeakMap<Db,number>();
+export const dashboardEpoch=(db:Db)=>epochs.get(db)??0;
+export const invalidateDashboard=(db:Db)=>epochs.set(db,dashboardEpoch(db)+1);

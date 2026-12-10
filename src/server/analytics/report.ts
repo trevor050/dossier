@@ -166,7 +166,7 @@ export function pageStats(visits: Visit[]): Map<string, PageAcc> {
   return pages;
 }
 
-function pageRow(p: PageAcc) {
+export function pageRow(p: PageAcc) {
   return {
     path: p.path,
     views: p.views,
@@ -358,7 +358,7 @@ export const VITALS_MIN_SAMPLES = 10;
 
 type VitalSample = { metric: VitalName; value: number; path: string; device: string };
 
-function vitalSamples(visits: Visit[]): VitalSample[] {
+export function vitalSamples(visits: Visit[]): VitalSample[] {
   const out: VitalSample[] = [];
   for (const v of visits) {
     const device = v.device.type === 'desktop' ? 'desktop' : 'mobile';
@@ -374,7 +374,7 @@ function vitalSamples(visits: Visit[]): VitalSample[] {
   return out;
 }
 
-function vitalSummary(samples: VitalSample[]) {
+export function vitalSummary(samples: VitalSample[]) {
   return VITAL_NAMES.map((m) => {
     const all = samples.filter((s) => s.metric === m);
     if (!all.length) return null;
@@ -398,7 +398,7 @@ function vitalSummary(samples: VitalSample[]) {
   }).filter((x): x is NonNullable<typeof x> => x != null);
 }
 
-function vitalsByPage(samples: VitalSample[]) {
+export function vitalsByPage(samples: VitalSample[]) {
   const byPage = groupBy(samples, (s) => s.path);
   return [...byPage.entries()]
     .map(([path, list]) => {
@@ -589,7 +589,7 @@ export function insights(visits: Visit[], prev: Kpis | null): Insight[] {
 
 // ---- views ---------------------------------------------------------------------------
 
-function channelRows(visits: Visit[]) {
+export function channelRows(visits: Visit[]) {
   return [...groupBy(visits, (v) => v.attribution.channel).entries()]
     .map(([channel, list]) => ({
       channel,

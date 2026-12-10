@@ -513,7 +513,7 @@ function PathList({ title, total, rows, noun, accent, stories }: { title: string
 
 export function buildDeploys(raw: DeploysRaw | undefined): Deploy[] {
   if (!raw) return [];
-  if (!raw.commits) return raw.deploys;
+  if (!raw.commits) return raw.deploys.filter((d)=>d.pages.length);
   const commits = [...raw.commits].sort((a, b) => a.at.localeCompare(b.at));
   const out: Deploy[] = [];
   const firstExact = raw.deploys.length ? Math.min(...raw.deploys.map((d) => Date.parse(d.at))) : Infinity;
