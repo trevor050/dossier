@@ -4,7 +4,7 @@ import type { FunnelDef, Site } from '../sites.js';
 import { normPath } from './channel.js';
 import { buckets, dayKey, hourKey, resolveWindow, type RangeKey, type Window } from './range.js';
 import { countBy, groupBy, median, quantile, rating, ratio, VITAL_NAMES, VITALS, type VitalName } from './stats.js';
-import { CONTACT_CONVERSIONS, firstSessionAt, HUMAN_TIERS, loadVisits, trackingSince, unattachedGoals, type Visit, type VisitQuery } from './visits.js';
+import { CONTACT_CONVERSIONS, qualityPopulation, firstSessionAt, HUMAN_TIERS, loadVisits, trackingSince, unattachedGoals, type Visit, type VisitQuery } from './visits.js';
 
 export const homeCountries = (site: Site) => (site.settings.home_countries ? site.settings.home_countries.split(',') : []);
 import { segmentCatalog, targetSegments, WHO_LABELS, whoSegment } from './segments.js';
@@ -12,15 +12,15 @@ import { segmentCatalog, targetSegments, WHO_LABELS, whoSegment } from './segmen
 /** Load visits and keep the selected segment only. */
 export async function loadSegment(db: Db, o: Pick<ReportOpts, 'segment' | 'site' | 'quality'>, q: VisitQuery) {
   const loaded = await loadVisits(db, { homeCountries: homeCountries(o.site), ...q });
-  const quality = o.quality ?? 'humans';
-  const res =
-    quality === 'all'
-      ? loaded
-      : { ...loaded, visits: loaded.visits.filter((v) => (quality === 'engaged' ? v.tier === 'engaged' || v.tier === 'converted' : HUMAN_TIERS.has(v.tier) || (v.isBot && q.includeBots))) };
+  const res={...loaded,visits:filterQuality(loaded.visits,o.quality,q.includeBots)};
   if (!o.segment) return res;
   const seg = segmentCatalog(targetSegments(o.site.settings)).find((s) => s.key === o.segment);
   if (!seg) return { ...res, visits: [] };
   return { ...res, visits: res.visits.filter((v) => seg.test({ who: v.who, how: v.how, returning: v.returning, converted: v.conversions.size > 0 })) };
+}
+
+export function filterQuality(visits:Visit[],quality:ReportOpts['quality']='humans',includeBots=false) {
+  return visits.filter((v)=>(includeBots||!v.isBot) && (quality==='all'||(quality==='engaged'?v.tier==='engaged'||v.tier==='converted':HUMAN_TIERS.has(v.tier)||(v.isBot&&includeBots))));
 }
 
 /**
@@ -953,7 +953,9 @@ export async function audience(db: Db, o: ReportOpts) {
 
 export async function quality(db: Db, o: ReportOpts) {
   const { w, base, first } = await setup(db, o);
-  const { visits, truncated } = await loadSegment(db, o, { ...base, from: w.from, to: w.to, eventTypes: QUALITY_EVENTS });
+  const { visits:all, truncated } = await loadSegment(db, {...o,quality:'all'}, { ...base, from: w.from, to: w.to, eventTypes: QUALITY_EVENTS });
+  const visits=filterQuality(all,o.quality,o.includeBots);
+  const population=qualityPopulation(all,visits);
   const samples = vitalSamples(visits);
   const hostParam = o.host;
   // Bots and team traffic are measured whatever the toggles say, so the share is always visible.
@@ -997,6 +999,7 @@ export async function quality(db: Db, o: ReportOpts) {
     team: { visits: Number(b.team), networks_today: Number(teamRows[0]?.today ?? 0), network_days: Number(teamRows[0]?.days ?? 0), included: o.includeStaff },
     since: await trackingSince(db, o.siteId, QUALITY_EVENTS),
     min_samples: VITALS_MIN_SAMPLES,
+    population,
   };
 }
 

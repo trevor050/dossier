@@ -209,6 +209,7 @@ export type AcquisitionData = {
 };
 
 export type QualityData = {
+  population?:{total:number;included:number;tiers:Array<{key:string;label:string;visits:number;included:number}>};
   vitals: Array<{ metric: string; p75: number | null; good: number; poor: number; samples: number; mobile?: number | null; mobile_samples?: number; desktop?: number | null; desktop_samples?: number }>;
   vitals_by_page: Array<{ path: string; lcp: number | null; inp?: number | null; loads: number }>;
   errors?: Array<{ message?: string; key?: string; count?: number; visits?: number; page?: string; path?: string }>;

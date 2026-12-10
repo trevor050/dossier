@@ -34,6 +34,9 @@ function QualityView({ ctx }: { ctx: ViewContext }) {
   return (
     <>
       <RangeLine w={data.window} />
+      <Section title="Traffic quality" caption={`${data.population.included} of ${data.population.total} ${ctx.bots?'visits':'non-bot visits'} included by the current quality filter. Likely email scanners remain available with All visits.`}>
+        <Table rows={data.population.tiers} cols={[{key:'label',label:'Tier'},{key:'visits',label:'Visits',num:true},{key:'included',label:'Included',num:true}]} />
+      </Section>
       <Section title="Speed" caption={`75th percentile of real visitor page loads, the figure Google uses. Ratings need at least ${min} samples. Hover a metric for its thresholds.`}>
         {data.vitals.length ? (
           <Table
