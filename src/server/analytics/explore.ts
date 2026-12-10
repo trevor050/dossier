@@ -1,3 +1,5 @@
+import { pageCatalog, pageKey, paths } from '../dashboard/site.js';
+import { resolvedSource } from '../dashboard/source.js';
 import type { Db } from '../db.js';
 import { normPath } from './channel.js';
 import { kpis, loadSegment, pageStats, sectionData, type Kpis, type ReportOpts } from './report.js';
@@ -155,9 +157,10 @@ export function story(v: Visit, L: Labeler) {
       device: [v.device.type, [v.device.browser, v.device.os].filter((x) => x && x !== 'Other').join(' on ')].filter(Boolean).join(' · '),
       returning: v.returning,
       bot: v.isBot,
+      tier:v.tier, tier_reason:v.tierReason,
       staff: v.staff,
     },
-    source: { channel: v.attribution.channel, source: v.attribution.source, label: sourceLabel(v) },
+    source: { channel: v.attribution.channel, source: v.attribution.source, label: resolvedSource(sourceLabel(v),v.linkCode??null,v.linkLabel), link_id:v.linkId, link_label:v.linkLabel },
     steps: merged,
     conversions: [...v.conversions.keys()].map((t) => L.event(t)),
   };
@@ -171,7 +174,7 @@ async function customTypesFor(db: Db, siteId: string, w: Window, goals: string[]
 
 export async function visits(
   db: Db,
-  o: ReportOpts & { q?: string | null; org?: string | null; page?: string | null; channel?: string | null; group?: string | null; offset?: number; sid?: string | null },
+  o: ReportOpts & { q?: string | null; org?: string | null; page?: string | null; channel?: string | null; group?: string | null; offset?: number; sid?: string | null; pageGroup?:string|null; pathId?:string|null; mode?:string|null },
 ) {
   const { w, first, base, L } = await setup(db, o);
   const custom = await customTypesFor(db, o.siteId, w, o.config.goals.map((g) => g.name));
@@ -182,6 +185,15 @@ export async function visits(
     const p = normPath(o.page);
     list = list.filter((v) => v.views.some((pv) => pv.path === p));
   }
+  const catalog=pageCatalog(o.site.settings.page_groups);
+  if(o.sid)list=list.filter(v=>v.sid===o.sid);
+  if(o.pageGroup)list=list.filter(v=>v.views.some(p=>pageKey(p.path,catalog)===o.pageGroup));
+  if(o.pathId)list=list.filter(v=>{
+    const p=paths([story(v,L)],catalog);
+    return [...p.converting,...p.leaving].some(r=>r.id===o.pathId);
+  });
+  if(o.mode==='deep')list=list.filter(v=>v.views.length>1||(v.engaged??0)>=30);
+  if(o.mode==='converted')list=list.filter(v=>v.conversions.size>0);
   if (o.channel) list = list.filter((v) => v.attribution.channel === o.channel || v.attribution.source === o.channel);
   if (o.q) {
     const q = o.q.toLowerCase();
@@ -191,7 +203,7 @@ export async function visits(
         .some((x) => String(x).toLowerCase().includes(q)),
     );
   }
-  const newest = [...list].sort((a, b) => b.start - a.start);
+  const newest = [...list].sort((a, b) => b.start - a.start || a.sid.localeCompare(b.sid));
   const stat = (vs: Visit[]) => ({
     visits: vs.length,
     people: new Set(vs.map((v) => v.vid)).size,
@@ -973,6 +985,7 @@ const now = (o: ReportOpts) => o.now ?? new Date();
 
 const TIER_PHRASES: Record<Tier, string> = {
   bot: 'flagged as bots',
+  'email-scanner': 'that matched the likely email-scanner pattern',
   datacenter: 'from hosting or VPN networks that never clicked or typed',
   foreign: 'from outside the home countries that never clicked or typed',
   'no-signal': 'that reported no time and no interaction',

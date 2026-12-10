@@ -1,3 +1,4 @@
+import { invalidateDashboard } from '../dashboard/cache.js';
 import type { HomeRegion, Prospect, RollupBy, Send } from '../../outreach/index.js';
 import { sendKey, units } from '../../outreach/index.js';
 import type { Db } from '../db.js';
@@ -91,7 +92,17 @@ export type OutreachModel = {
   intentLabels: string[];
   scoreHelp: string;
   senderCheckPage: string | null;
+  /** Arms (lowercase) that are not cold outreach: shown and matched, but left out of cold-outreach rates. */
+  nonColdArms: ReadonlySet<string>;
 };
+
+/** Arms that are not cold outreach unless the site says otherwise (`non_cold_arms`, `-` for none). */
+export const DEFAULT_NON_COLD_ARMS = 'RFP-SPEC-REQUEST';
+
+export function nonColdArmsOf(setting: string | undefined): Set<string> {
+  const v = setting ?? DEFAULT_NON_COLD_ARMS;
+  return new Set(v.trim() === '-' ? [] : listSetting(v).map((a) => a.toLowerCase()));
+}
 
 
 export function homeRegionOf(value: string | undefined): HomeRegion | null {
@@ -143,7 +154,8 @@ export async function buildOutreachModel({ db, site, now = Date.now() }: BuildIn
   const rules = parseIntentPages(settings.intent_pages);
   const target = targetMatcher(settings.target_words);
   const senderCheckPage = settings.sender_check_page ? pagePath(settings.sender_check_page) : null;
-  const sends = await listSends(db, site.id);
+  const since = new Date(now - LOOKBACK_DAYS * 86_400_000);
+  const [sends,sessions]=await Promise.all([listSends(db,site.id),loadSessions(db,site.id,since)]);
   const campaignPages = listSetting(settings.campaign_pages);
   if (senderCheckPage && !campaignPages.includes(senderCheckPage)) campaignPages.push(senderCheckPage);
   const book = bookFromSends(sends, {
@@ -158,8 +170,7 @@ export async function buildOutreachModel({ db, site, now = Date.now() }: BuildIn
     for (const s of p.sends) sendIndex.set(sendKey(p, s), { prospect: p, send: s, row: s.id !== undefined ? rowsById.get(s.id) : undefined });
   }
 
-  const since = new Date(now - LOOKBACK_DAYS * 86_400_000);
-  const sessions = await loadSessions(db, site.id, since);
+
   const linkParams = listSetting(settings.link_params);
   const conversionEvents = settings.conversion_events ? listSetting(settings.conversion_events) : DEFAULT_CONVERSION_EVENTS;
   const events = await loadOutreachEvents(db, site.id, sessions, { since, conversionEvents, linkParams });
@@ -246,6 +257,7 @@ export async function buildOutreachModel({ db, site, now = Date.now() }: BuildIn
   return {
     siteId: site.id, generated: now, builtMs: Math.round(performance.now() - started), events: events.length, book, sends, sendIndex,
     records, kinds, forwarded, rules, intentLabels: intentLevels(rules), scoreHelp: scoreHelp(rules), senderCheckPage,
+    nonColdArms: nonColdArmsOf(settings.non_cold_arms),
   };
 }
 
@@ -332,6 +344,7 @@ export async function outreachModel(db: Db, site: Site, now = Date.now()): Promi
 
 /** Drop cached models (after an import or a send update). */
 export function invalidateOutreach(db: Db, siteId?: string): void {
+  invalidateDashboard(db);
   const perDb = cache.get(db);
   if (!perDb) return;
   if (siteId) perDb.delete(siteId);

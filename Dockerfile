@@ -10,6 +10,7 @@ COPY tsconfig.json tsconfig.build.json ./
 COPY scripts ./scripts
 COPY src ./src
 COPY dashboard ./dashboard
+COPY ui ./ui
 RUN npm run build \
  && npm ci --omit=dev --omit=optional --ignore-scripts --no-audit --no-fund
 

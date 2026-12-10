@@ -1,0 +1,13 @@
+[
+ {
+  "id": {
+   "workspace_id": "w",
+   "workspace_member_id": "m-1"
+  },
+  "first_name": "Robin",
+  "last_name": "Example",
+  "avatar_url": null,
+  "email_address": "robin@sender.example",
+  "access_level": "admin"
+ }
+]
