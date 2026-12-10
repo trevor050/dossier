@@ -69,6 +69,7 @@ Self-hosted person-level analytics. Package `@trevor050/dossier` (not yet on npm
 ## UI 0.5 (ui/, prototype on branch v0.5-ui)
 - Separate package (`ui/package.json`, own lockfile; not in root tsconfig/vitest). React 19 + Vite 8 + Tailwind v4 + TS 7. `npm run dev` proxies `/api/admin` to `DOSSIER_URL` with `DOSSIER_ADMIN_TOKEN` from untracked `ui/.env.local`; `?fixtures=1|worst|empty` = synthetic data (`ui/src/fixtures.ts`, invented names only, repo is public).
 - Tasks/wave/org model is client-side in `ui/src/lib/model.ts` (reference for the server contract in docs/design/v0.5-ui.md §7). Task state is localStorage until the server `task_state` exists.
+- Site model (`ui/src/lib/site.ts`) is built from ALL visit stories (`useAllVisits` pages `analytics.visits` in parallel). Outcome per page view is exclusive: converted > onward > quick (<10 s) > read > untimed. Sections come from `analytics.attention` strips; never show scroll % for AenTech (beacon `sc` unreliable). Deploy markers in dev: `/__dev/deploys` vite middleware (`DEPLOY_REPO`, `DEPLOY_LOG_SSH` in ui/.env.local; runs `gh api` + ssh grep of `~/aen-deploy/deploy.log` lines `site: healthy on ...sha-<sha>`).
 - Wave key = `campaign` when it differs from `arm` (Attio `wave` field after the CRM sync), else `manifest`. Non-cold arms (`NON_COLD_ARMS`) never count in cold rates. Drafts must never mention site visits.
 
 ## Commands
