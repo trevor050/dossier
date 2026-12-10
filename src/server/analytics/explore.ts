@@ -156,6 +156,7 @@ export function story(v: Visit, L: Labeler) {
       device: [v.device.type, [v.device.browser, v.device.os].filter((x) => x && x !== 'Other').join(' on ')].filter(Boolean).join(' · '),
       returning: v.returning,
       bot: v.isBot,
+      tier:v.tier, tier_reason:v.tierReason,
       staff: v.staff,
     },
     source: { channel: v.attribution.channel, source: v.attribution.source, label: resolvedSource(sourceLabel(v),v.linkCode??null,v.linkLabel), link_id:v.linkId, link_label:v.linkLabel },
@@ -974,6 +975,7 @@ const now = (o: ReportOpts) => o.now ?? new Date();
 
 const TIER_PHRASES: Record<Tier, string> = {
   bot: 'flagged as bots',
+  'email-scanner': 'that matched the likely email-scanner pattern',
   datacenter: 'from hosting or VPN networks that never clicked or typed',
   foreign: 'from outside the home countries that never clicked or typed',
   'no-signal': 'that reported no time and no interaction',

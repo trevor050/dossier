@@ -1,7 +1,7 @@
 import type { Db } from '../db.js';
 import { story } from '../analytics/explore.js';
-import { firstSessionAt, CONTACT_CONVERSIONS } from '../analytics/visits.js';
-import { loadSegment, sectionData, vitalSamples, vitalSummary, vitalsByPage, errors, notFound, type ReportOpts } from '../analytics/report.js';
+import { firstSessionAt, qualityPopulation, CONTACT_CONVERSIONS } from '../analytics/visits.js';
+import { loadSegment, filterQuality, sectionData, vitalSamples, vitalSummary, vitalsByPage, errors, notFound, type ReportOpts } from '../analytics/report.js';
 import { labeler } from '../analytics/segments.js';
 import { resolveWindow, validTimezone } from '../analytics/range.js';
 import { compareAround, pageStats, paths, problems, verdict, viewsOf, type View } from './site.js';
@@ -11,18 +11,19 @@ const cache = new DashboardCache<Awaited<ReturnType<typeof buildSite>>>();
 const EVENTS = ['form_start', 'form_submit', 'form_invalid', 'web_vitals', 'js_error', 'not_found'];
 
 async function load(db: Db, o: ReportOpts, from: Date, to: Date) {
-  const loaded = await loadSegment(db, o, { siteId: o.siteId, from, to, includeBots: o.includeBots, includeStaff: o.includeStaff,
+  const loaded = await loadSegment(db, {...o,quality:'all'}, { siteId: o.siteId, from, to, includeBots: o.includeBots, includeStaff: o.includeStaff,
     host: o.host, goals: o.config.goals, ownHosts: o.site.hosts, tz: validTimezone(o.site.settings.timezone), clicks: true,
     eventTypes: [...EVENTS, ...o.config.goals.map((g) => g.name)] });
   const L = labeler(o.site.settings, new Map([...o.config.goals.map((g): [string, string] => [g.name, g.label]), ...Object.entries(CONTACT_CONVERSIONS)]));
-  return { ...loaded, L, stories: loaded.visits.map((v) => story(v, L)).sort((a,b)=>b.start.localeCompare(a.start)) };
+  const visits=filterQuality(loaded.visits,o.quality,o.includeBots);
+  return { ...loaded, visits, population:qualityPopulation(loaded.visits,visits), L, stories: visits.map((v) => story(v, L)).sort((a,b)=>b.start.localeCompare(a.start)) };
 }
 
 async function buildSite(db: Db, o: ReportOpts) {
   const w = resolveWindow(o.range, o.site.settings.timezone, o.now ?? new Date(), await firstSessionAt(db, o.siteId));
   const data = await load(db, o, w.from, w.to);
   const samples=vitalSamples(data.visits);
-  const q={vitals:vitalSummary(samples),vitals_by_page:vitalsByPage(samples),errors:errors(data.visits),not_found:notFound(data.visits)};
+  const q={population:data.population,vitals:vitalSummary(samples),vitals_by_page:vitalsByPage(samples),errors:errors(data.visits),not_found:notFound(data.visits)};
   const views = viewsOf(data.stories);
   const pages = pageStats(views);
   const rawPaths = [...new Set(data.visits.flatMap((v) => v.views.map((p) => p.path)))];

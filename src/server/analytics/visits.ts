@@ -3,7 +3,7 @@ import type { Goal } from '../config.js';
 import type { Db } from '../db.js';
 import type { Dwell } from '../../protocol.js';
 import { sessionScope } from '../scope.js';
-import { attribute, normPath, ownHostMatcher, stripHost, type Attribution } from './channel.js';
+import { attribute, landingParams, normPath, ownHostMatcher, stripHost, type Attribution } from './channel.js';
 import { dayKey, dayStart } from './range.js';
 import { howSegment, whoSegment, type HowSegment, type WhoSegment } from './segments.js';
 
@@ -62,6 +62,8 @@ export type Visit = {
   linkLabel: string | null;
   linkId?: string | null;
   linkCode?: string | null;
+  /** Explicit tracker link tag, independent of a generic utm_campaign value. */
+  linkTagged?: boolean;
   who: WhoSegment;
   how: HowSegment;
   /** The visitor (or, for cookieless visits, a named organization's network) was seen on an earlier day. */
@@ -77,10 +79,11 @@ export type Visit = {
  * Quality tiers, first match wins. "Likely humans" (the default everywhere) are the last
  * four: a visit only drops out for positive evidence it is automated or empty.
  */
-export type Tier = 'bot' | 'datacenter' | 'foreign' | 'no-signal' | 'bounced' | 'light' | 'engaged' | 'converted';
+export type Tier = 'bot' | 'email-scanner' | 'datacenter' | 'foreign' | 'no-signal' | 'bounced' | 'light' | 'engaged' | 'converted';
 export const HUMAN_TIERS: ReadonlySet<Tier> = new Set(['bounced', 'light', 'engaged', 'converted']);
 export const TIER_LABELS: Record<Tier, string> = {
   bot: 'Bot',
+  'email-scanner': 'Email scanner (likely)',
   datacenter: 'Hosting network, no interaction',
   foreign: 'Outside home countries, no interaction',
   'no-signal': 'No signal',
@@ -90,10 +93,27 @@ export const TIER_LABELS: Record<Tier, string> = {
   converted: 'Converted',
 };
 
-export function tierOf(v: Pick<Visit, 'isBot' | 'conversions' | 'who' | 'interactions' | 'geo' | 'engaged' | 'views'>, homeCountries: string[]): [Tier, string] {
+type TierFacts = Pick<Visit, 'isBot' | 'conversions' | 'who' | 'interactions' | 'geo' | 'engaged' | 'views'> &
+  Partial<Pick<Visit, 'landingRaw' | 'attribution' | 'device' | 'clicks' | 'events' | 'linkId' | 'linkTagged'>>;
+
+/** Conservative, read-time heuristic. Missing scroll/timing evidence means abstain. */
+export function likelyEmailScanner(v: TierFacts): boolean {
+  const p=landingParams(v.landingRaw??null);
+  const email=p.get('utm_source')?.trim().toLowerCase()==='email' || v.attribution?.channel==='Email';
+  const tagged=v.linkTagged===true || !!v.linkId || v.attribution?.channel==='Link';
+  const d=v.device;
+  if ((!email&&!tagged) || !d || d.type!=='desktop' || d.os!=='Windows' || d.browser!=='Chrome' || d.width!==1920) return false;
+  if (v.isBot || v.conversions.size || v.interactions>0 || v.clicks?.length || v.events?.some((e)=>isInteractionEvent(e.type))) return false;
+  if (v.views.length!==1 || v.engaged==null || v.engaged<14 || v.engaged>50) return false;
+  const view=v.views[0]!;
+  return view.scroll===0 && !(view.sections??[]).slice(1).some((s)=>s.seconds>0);
+}
+
+export function tierOf(v: TierFacts, homeCountries: string[]): [Tier, string] {
   const interacted = v.interactions > 0;
   if (v.isBot) return ['bot', 'flagged as automated (user agent, headless browser or behavior)'];
   if (v.conversions.size) return ['converted', 'reached a goal or clicked a phone or email link'];
+  if (likelyEmailScanner(v)) return ['email-scanner', 'email or tracked link; one page, 1920px Windows Chrome, 14–50s, zero scroll and no interaction or section progress beyond the first'];
   if (v.who === 'hosting' && !interacted) return ['datacenter', 'came from a hosting or VPN network and never clicked or typed'];
   if (homeCountries.length && v.geo.country && !homeCountries.includes(v.geo.country.toUpperCase()) && !interacted) {
     return ['foreign', `came from ${v.geo.country}, outside the site's home countries, and never clicked or typed`];
@@ -468,6 +488,7 @@ export async function loadVisits(db: Db, q: VisitQuery): Promise<{ visits: Visit
       linkLabel: str(s.link_label) ?? resolved.get(codes[sessionIndex]!.toLowerCase())?.label ?? null,
       linkId: resolved.get(codes[sessionIndex]!.toLowerCase())?.id ?? str(s.link_id),
       linkCode: codes[sessionIndex] || null,
+      linkTagged: !!s.link_id || !!s.ref_tag,
       who: whoSegment(str(s.net_org) ?? str(ipinfo.org)),
       how: 'direct',
       returning: false,
@@ -561,3 +582,10 @@ export async function trackingSince(db: Db, siteId: string, types: string[]): Pr
   return out;
 }
 
+
+export function qualityPopulation(all: Visit[], included: Visit[]) {
+  const counts=new Map<Tier,number>();const visible=new Map<Tier,number>();
+  for(const v of all)counts.set(v.tier,(counts.get(v.tier)??0)+1);
+  for(const v of included)visible.set(v.tier,(visible.get(v.tier)??0)+1);
+  return {total:all.length,included:included.length,tiers:(Object.keys(TIER_LABELS) as Tier[]).filter((key)=>counts.has(key)).map((key)=>({key,label:TIER_LABELS[key],visits:counts.get(key)!,included:visible.get(key)??0}))};
+}
