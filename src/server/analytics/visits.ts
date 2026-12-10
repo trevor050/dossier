@@ -49,7 +49,12 @@ export type Visit = {
   landingRaw: string | null;
   referrer: string | null;
   attribution: Attribution;
-  device: { type: string; browser: string; os: string; width: number | null };
+  /**
+   * `width`: screen width, else viewport (display and the email-scanner pattern). `screen` and
+   * `viewport` separately (0 or missing = unknown). `iphone`: the stored user agent says iPhone or
+   * iPod (absent when no user agent is stored, as for AenTech's imported visits).
+   */
+  device: { type: string; browser: string; os: string; width: number | null; screen?: number | null; viewport?: number | null; iphone?: boolean };
   geo: { country: string | null; region: string | null; city: string | null };
   org: string | null;
   asn: number | null;
@@ -201,24 +206,28 @@ export function deviceMismatch(v: Pick<TierFacts, 'device' | 'signals'>): string
   if (!d) return null;
   const mobileOs = d.os === 'iOS' || d.os === 'Android';
   if (mobileOs && v.signals?.touch === false) return 'phone or tablet browser without touch support';
-  // A browser that reports touch is not a desktop pretending to be a phone (Android TVs, big tablets).
-  // iOS wider than any iPhone or iPad is `impossibleDevice` (hard), not a diagnostic.
-  if (v.signals?.touch !== true && d.os === 'Android' && (d.width ?? 0) > 1600) return 'phone or tablet browser with a desktop-size window';
+  // A browser that reports touch is not a desktop pretending to be a phone (Android TVs, big tablets,
+  // iPads). An iPhone proven by its user agent is `impossibleDevice` (hard) instead.
+  if (v.signals?.touch !== true && !impossibleDevice(v) && ((d.os === 'iOS' && widest(d) > MAX_IOS_WIDTH) || (d.os === 'Android' && widest(d) > 1600))) return 'phone or tablet browser with a desktop-size window';
   return null;
 }
 
 /**
- * Widest window an iOS browser can report, in CSS px: iPhones top out near 932 (landscape) and
- * iPads at 1376 (13" Pro, landscape). AenTech's beacon reports old-UA iPads as "iOS" too, so the
- * cut sits above every iPad rather than at the iPhone's 1000.
+ * Widest window an iPhone can report, with margin, in CSS px (iPhones top out near 932 landscape).
+ * Only a user agent that names the iPhone proves the device: iPads (13" Pro "More Space" is about
+ * 1590 px) and mobile-mode iPad web views also report iOS, and AenTech's imported visits carry
+ * no user agent at all. Without that proof the width is a soft diagnostic (`deviceMismatch`).
  */
 export const MAX_IOS_WIDTH = 1400;
 
-/** A device that cannot exist: an iOS browser with a desktop-size window. Hard evidence on its own. */
+/** A device that cannot exist: a user agent naming the iPhone with a desktop-size window. Hard evidence on its own. */
 export function impossibleDevice(v: Pick<TierFacts, 'device'>): string | null {
   const d = v.device;
-  return d?.os === 'iOS' && d.type !== 'desktop' && (d.width ?? 0) > MAX_IOS_WIDTH ? 'iPhone or iPad browser with a window wider than any iPhone or iPad' : null;
+  return d?.iphone === true && d.type === 'mobile' && widest(d) > MAX_IOS_WIDTH ? 'iPhone browser with a window wider than any iPhone' : null;
 }
+
+/** The widest of the reported widths (screen and viewport are judged separately). */
+const widest = (d: Pick<Visit['device'], 'width' | 'screen' | 'viewport'>) => Math.max(d.width ?? 0, d.screen ?? 0, d.viewport ?? 0);
 
 const offsetFormats = new Map<string, Intl.DateTimeFormat | null>();
 /** UTC offset in minutes of an IANA zone at a moment, or null for an unknown zone. */
@@ -346,8 +355,14 @@ const ms = (v: unknown): number => (v instanceof Date ? v.getTime() : Date.parse
 
 function screenWidth(screen: unknown): number | null {
   const m = typeof screen === 'string' ? /^(\d{2,5})x\d{2,5}$/.exec(screen) : null;
-  return m ? Number(m[1]) : null;
+  return m && Number(m[1]) > 0 ? Number(m[1]) : null;
 }
+
+/** A positive pixel width, else null (0 means the browser did not say). */
+const pixels = (v: unknown): number | null => {
+  const n = num(v);
+  return n != null && n > 0 ? n : null;
+};
 
 export function clickOf(data: Record<string, unknown> | null, isOwn: (h: string) => boolean): Omit<Click, 'ts' | 'page'> {
   const host = str(data?.host);
@@ -411,7 +426,7 @@ export async function loadVisits(db: Db, q: VisitQuery): Promise<{ visits: Visit
   const isOwn = ownHostMatcher(q.ownHosts);
 
   const { rows: sessions } = await db.query<Record<string, unknown>>(
-    `SELECT s.sid, s.vid, s.started_at, s.updated_at, s.page, s.referrer, s.device, s.geo, s.ipinfo, s.net_org, s.net_asn,
+    `SELECT s.sid, s.vid, s.started_at, s.updated_at, s.page, s.referrer, s.device, s.geo, s.ipinfo, s.net_org, s.net_asn, s.user_agent,
             s.host, s.link_id, s.ref_tag, COALESCE(s.is_bot, false) AS is_bot, s.staff, l.label AS link_label,
             CASE WHEN v.cookieless THEN v.label ELSE COALESCE(v.label, v.display_name) END AS name
        FROM sessions s
@@ -483,8 +498,11 @@ export async function loadVisits(db: Db, q: VisitQuery): Promise<{ visits: Visit
     // millions of goal or click events transfers one row per visit and type.
     // One event can be two conversions (a configured `click_link` goal that is also a phone
     // click), so each branch emits its own key before the first row per visit and key is taken.
+    // The first event is kept for attribution; `confirmed` looks at every event of that key (a
+    // browser-reported goal may come before the server's confirmation of the same goal).
     const firsts = await db.query<Row>(
-      `SELECT DISTINCT ON (f.sid, f.k) f.sid, f.k, f.ts, f.type, f.data, f.page, f.source
+      `SELECT DISTINCT ON (f.sid, f.k) f.sid, f.k, f.ts, f.type, f.data, f.page, f.source,
+              bool_or(f.source = 'server') OVER (PARTITION BY f.sid, f.k) AS confirmed
          FROM (SELECT e.sid, e.ts, e.type, e.data, e.page, e.source, e.id, e.type AS k
                  FROM events e
                 WHERE e.sid = ANY($1::text[]) AND e.ts <= $2::timestamptz AND ($3::boolean OR e.staff = false)
@@ -655,7 +673,7 @@ export async function loadVisits(db: Db, q: VisitQuery): Promise<{ visits: Visit
       return views[viewOf(e)]?.path ?? normPath(str(s.page));
     };
     const conversions = new Map<string, Conversion>();
-    for (const [type, e] of acc.firsts) conversions.set(type, { ts: ms(e.ts), page: pageOf(e), ...(e.source === 'server' ? { confirmed: true } : {}) });
+    for (const [type, e] of acc.firsts) conversions.set(type, { ts: ms(e.ts), page: pageOf(e), ...(e.confirmed === true ? { confirmed: true } : {}) });
     const visitEvents: VisitEvent[] = [];
     const clicks: Click[] = [];
     for (const e of acc.rows) {
@@ -683,7 +701,10 @@ export async function loadVisits(db: Db, q: VisitQuery): Promise<{ visits: Visit
         type: str(device.type) ?? 'unknown',
         browser: str(device.browser) ?? 'Other',
         os: str(device.os) ?? 'Other',
-        width: screenWidth(device.screen) ?? num(device.viewport),
+        width: screenWidth(device.screen) ?? pixels(device.viewport),
+        screen: screenWidth(device.screen),
+        viewport: pixels(device.viewport),
+        ...(typeof s.user_agent === 'string' && /\b(iPhone|iPod)\b/.test(s.user_agent) && !/iPad/.test(s.user_agent) ? { iphone: true } : {}),
       },
       geo: { country: str(geo.country), region: str(geo.region), city: str(geo.city) },
       org: str(s.net_org) ?? str(ipinfo.org),

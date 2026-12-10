@@ -35,6 +35,7 @@ import {
   refreshNetworks,
 } from '../src/server/networks.js';
 import { createSite, parseSiteSettings, siteConfig, type Site } from '../src/server/sites.js';
+import { writeVisit } from '../src/demo/visit-writer.js';
 
 // All organizations below are real cloud/ISP names only where the rule is about that network
 // (Tencent Cloud, AWS, Comcast); everything else is invented (private-use ASNs 64500+).
@@ -180,20 +181,41 @@ describe('quality tiers: automated browsers (P2: diagnostics need corroboration)
     expect(reason).toContain('navigator.webdriver');
   });
 
-  it('an impossible device is hard evidence: the daily 04:30-05:00 UTC fake iPhone (iOS Safari, 1920px window)', () => {
-    // As logged every night since Nov 16: one page, about 0.6 s or no timing, no input, no ASN.
+  it('an impossible device is hard evidence only when the user agent names the iPhone', () => {
+    const iphone1920 = { ...phone1920, iphone: true };
     for (const [start, engaged] of [['2026-11-16T04:38:00Z', 0.6], ['2026-11-18T05:36:00Z', 1.4], ['2026-11-17T04:46:00Z', null]] as const) {
-      const v = visit({ start: Date.parse(start), device: phone1920, engaged, views: [{ path: '/', ts: 1, active: engaged, scroll: null, sections: null }] });
+      const v = visit({ start: Date.parse(start), device: iphone1920, engaged, views: [{ path: '/', ts: 1, active: engaged, scroll: null, sections: null }] });
       const [t, reason] = tierOf(v, ['US']);
       expect(t).toBe('automated');
-      expect(reason).toContain('wider than any iPhone or iPad');
+      expect(reason).toContain('wider than any iPhone');
     }
     // Hard: real-looking interaction does not rescue it; a server-confirmed conversion still does.
-    expect(tier(visit({ device: phone1920, interactions: 3, signals: signals({ evidence: 3 }) }))).toBe('automated');
-    expect(tier(visit({ device: phone1920, conversions: new Map([['contact', { ts: 1, page: '/contact', confirmed: true }]]) }))).toBe('converted');
-    // Real iPhones and iPads (old iPad UAs report iOS; landscape tops out at 1376 px) are not touched.
-    for (const width of [320, 430, 932, 1024, 1366, 1400]) expect(tier(visit({ device: { type: 'mobile', os: 'iOS', browser: 'Safari', width } }))).toBe('engaged');
-    expect(tier(visit({ device: { type: 'desktop', os: 'macOS', browser: 'Safari', width: 1920 } }))).toBe('engaged');
+    expect(tier(visit({ device: iphone1920, interactions: 3, signals: signals({ evidence: 3 }) }))).toBe('automated');
+    expect(tier(visit({ device: iphone1920, conversions: new Map([['contact', { ts: 1, page: '/contact', confirmed: true }]]) }))).toBe('converted');
+    // Real iPhones are not touched.
+    for (const width of [320, 430, 932, 1366, 1400]) expect(tier(visit({ device: { type: 'mobile', os: 'iOS', browser: 'Safari', width, iphone: true } }))).toBe('engaged');
+  });
+
+  it('the daily 04:30-05:00 UTC fake iPhone without a stored user agent: width is a soft diagnostic', () => {
+    // As logged every night since Nov 16 (AenTech stores no user agent): iOS Safari, 1920px, ~0.6 s, no input.
+    const v = visit({ start: Date.parse('2026-11-16T04:38:00Z'), device: phone1920, engaged: 0.6, views: [{ path: '/', ts: 1, active: 0.6, scroll: null, sections: null }] });
+    expect(tier(v)).toBe('bounced');
+    expect(automationFlags(v, null)).toEqual(['phone or tablet browser with a desktop-size window']);
+    // With a second signal it is excluded; with real input it is kept.
+    expect(tier({ ...v, signals: signals({ browserTz: 'UTC', networkTz: 'America/New_York' }) } as Visit)).toBe('automated');
+    expect(tier({ ...v, interactions: 1, signals: signals({ evidence: 1, browserTz: 'UTC', networkTz: 'America/New_York' }) } as Visit)).toBe('bounced');
+  });
+
+  it('Sol repro: a 12.9" iPad Pro in "More Space" (iOS mobile view, 1590px, touch) that clicks at 5 s is a person', () => {
+    const ipad = { type: 'mobile', os: 'iOS', browser: 'Safari', width: 1590 };
+    expect(tier(visit({ device: ipad, interactions: 1, signals: signals({ touch: true, evidence: 1 }) }))).toBe('engaged');
+    expect(tier(visit({ device: ipad, signals: signals({ touch: true }) }))).toBe('engaged');
+    expect(deviceMismatch(visit({ device: ipad, signals: signals({ touch: true }) }))).toBeNull();
+  });
+
+  it('iOS with no device type and a 1920x1080 screen is not an impossible device', () => {
+    const v = visit({ device: { type: 'unknown', os: 'iOS', browser: 'Safari', width: 1920, screen: 1920, viewport: null, iphone: true } });
+    expect(tier(v)).toBe('engaged');
   });
 
   it('one diagnostic alone never excludes', () => {
@@ -376,6 +398,48 @@ describe('networks refresh and read-time classification (PGlite)', () => {
     expect((await loadNetworkTypes(db, [64510])).size).toBe(1);
     await refreshNetworks(db, { fetch: stubFetch(goodFeeds) });
     expect((await loadNetworkTypes(db, [64510])).get(64510)?.sources).toEqual(['ranges:google']);
+  });
+
+  it('a list cut off before its trailing exclusions fails validation and keeps its last good copy', async () => {
+    const full = list(399) + '\n-AS64530 # residential ISP';
+    const bad = csv(250) + '\n64530,"Example residential"';
+    await refreshNetworks(db, { fetch: stubFetch({ ...goodFeeds, X4BNet: full, 'bad-asn-list': bad }) });
+    expect((await loadNetworkTypes(db, [64530])).has(64530)).toBe(false);
+    // 400 rows cut to 250 valid ones (exclusion lost), and 400 cut to 390 (still within the size share).
+    for (const cut of [list(250), list(390)]) {
+      const result = await refreshNetworks(db, { fetch: stubFetch({ ...goodFeeds, X4BNet: cut, 'bad-asn-list': bad }) });
+      expect(result.sources.find((s) => s.id === 'x4bnet')).toMatchObject({ ok: false, usedLastGood: true });
+      expect((await loadNetworkTypes(db, [64530])).has(64530)).toBe(false);
+    }
+    // A full-length edit that drops an exclusion is accepted.
+    const edited = await refreshNetworks(db, { fetch: stubFetch({ ...goodFeeds, X4BNet: list(400), 'bad-asn-list': bad }) });
+    expect(edited.sources.find((s) => s.id === 'x4bnet')).toMatchObject({ ok: true });
+    expect((await loadNetworkTypes(db, [64530])).get(64530)?.kind).toBe('hosting');
+  });
+
+  it('server confirmation survives goal de-dup; a 1-second mailto on a cloud network still converts; zero screens do not mask the viewport', async () => {
+    const start = new Date(Date.now() - 1800_000);
+    const ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36';
+    // A browser `contact` goal event first, then the server's confirmation of the same goal, on AWS, no input.
+    await writeVisit(db, site.id, { sid: 'goal-dedup', vid: 'v-goal', start, ua, asn: 14618, org: 'Amazon.com, Inc.', pages: [{ path: '/contact', at: 0, active: 20 }],
+      events: [{ at: 1, type: 'contact', page: '/contact' }, { at: 3, type: 'contact', page: '/contact', server: true }] });
+    // A mailto click one second after load on AWS (legacy event: no input count reported).
+    await writeVisit(db, site.id, { sid: 'mailto-1s', vid: 'v-mail', start, ua, asn: 14618, org: 'Amazon.com, Inc.', pages: [{ path: '/', at: 0, active: 4 }],
+      events: [{ at: 1, type: 'click_link', data: { host: 'mailto', href: 'mailto:info@example.com', label: 'Email us' }, page: '/' }] });
+    // An iPhone user agent with a 1920px viewport and a 00x00 screen.
+    const iphoneUa = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1';
+    await writeVisit(db, site.id, { sid: 'iphone-1920', vid: 'v-ip', start, ua: iphoneUa, screen: '00x00', pages: [{ path: '/', at: 0, active: 1 }] });
+    await db.query(`UPDATE sessions SET device = device || '{"viewport":1920}'::jsonb WHERE sid = 'iphone-1920'`);
+    const { visits } = await loadVisits(db, {
+      siteId: site.id, from: new Date(Date.now() - 86400_000), to: new Date(), includeBots: false, includeStaff: false, host: null,
+      goals: [{ name: 'contact', label: 'Contact' }], ownHosts: site.hosts, homeCountries: ['US'],
+    });
+    const by = (sid: string) => visits.find((v) => v.sid === sid)!;
+    expect(by('goal-dedup').conversions.get('contact')).toMatchObject({ confirmed: true });
+    expect(by('goal-dedup').tier).toBe('converted');
+    expect(by('mailto-1s').tier).toBe('converted');
+    expect(by('iphone-1920').device).toMatchObject({ screen: null, viewport: 1920, width: 1920, iphone: true });
+    expect(by('iphone-1920').tier).toBe('automated');
   });
 
   it('P1-4: with no last good copy, a required list failing leaves the table untouched', async () => {

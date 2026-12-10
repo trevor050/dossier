@@ -104,8 +104,10 @@ export const isCloudProvider = (asn: number | null | undefined, sources: readonl
 const MIN_RANGE_PREFIXES = 2;
 /** Minimum share of a provider's prefixes the ASN table must place, else the table is stale. */
 const MIN_RANGE_COVERAGE = 0.5;
-/** A fresh feed must have at least this share of its last good size. */
-const MIN_SHARE_OF_LAST_GOOD = 0.5;
+/** A fresh list must keep at least this share of its last good size (a cut-off download is shorter). */
+const MIN_LIST_SHARE = 0.85;
+/** Published range sets change more from week to week. */
+const MIN_RANGE_SHARE = 0.5;
 /** Absolute minimum entries for each community list. */
 const MIN_LIST_ROWS = 200;
 
@@ -244,7 +246,7 @@ export type RefreshResult = { rows: number; byKind: Record<string, number>; veto
 const sourceUrl = (id: string) => NETWORK_SOURCES.find((s) => s.id === id)!.url;
 
 /** Payloads kept as the last good copy of each feed (JSON-safe). */
-type X4bPayload = { include: number[]; exclude: number[] };
+export type X4bPayload = { include: number[]; exclude: number[] };
 type ListPayload = { asns: number[] };
 type RangePayload = { prefixes: number; counts: Array<[number, number]> };
 type LastGood = { data: unknown; rows: number };
@@ -252,9 +254,22 @@ type LastGood = { data: unknown; rows: number };
 export class FeedError extends Error {}
 
 /** Validates a feed's size against an absolute minimum and its last good size. */
-function checkSize(rows: number, min: number, last: LastGood | undefined) {
+function checkSize(rows: number, min: number, last: LastGood | undefined, share: number) {
   if (rows < min) throw new FeedError(`only ${rows} entries (minimum ${min})`);
-  if (last && rows < Math.ceil(last.rows * MIN_SHARE_OF_LAST_GOOD)) throw new FeedError(`only ${rows} entries, last good had ${last.rows}`);
+  if (last && rows < Math.ceil(last.rows * share)) throw new FeedError(`only ${rows} entries, last good had ${last.rows}`);
+}
+
+/**
+ * X4BNet keeps its residential exclusions at the end of the file, so a truncated download loses
+ * them first and the other list would then mark those ASNs as hosting. Additions and removals are
+ * judged separately: losing an exclusion is only accepted when the list did not also shrink.
+ */
+export function checkX4bAgainstLastGood(fresh: { include: Set<number>; exclude: Set<number> }, last: X4bPayload | undefined) {
+  if (!last) return;
+  const lost = last.exclude.filter((asn) => !fresh.exclude.has(asn));
+  if (lost.length && fresh.include.size < last.include.length) {
+    throw new FeedError(`exclusions ${lost.map((a) => `AS${a}`).join(', ')} missing from a shorter list (truncated download?)`);
+  }
 }
 
 /** Maps a provider's distinct prefixes to ASNs; refuses a stale table that places too few of them. */
@@ -320,14 +335,15 @@ export async function refreshNetworks(db: Db, opts: RefreshOptions = {}): Promis
   const x4b = await feed<X4bPayload>('x4bnet', async (lastGood) => {
     const body = await text(sourceUrl('x4bnet'));
     const parsed = parseX4b(body);
-    checkSize(parsed.include.size, MIN_LIST_ROWS, lastGood);
+    checkSize(parsed.include.size, MIN_LIST_ROWS, lastGood, MIN_LIST_SHARE);
+    checkX4bAgainstLastGood(parsed, lastGood?.data as X4bPayload | undefined);
     return { data: { include: [...parsed.include], exclude: [...parsed.exclude] }, rows: parsed.include.size };
   });
   const bad = await feed<ListPayload>('bad-asn-list', async (lastGood) => {
     const body = await text(sourceUrl('bad-asn-list'));
     if (!/^ASN,Entity\s*$/m.test(body.split(/\r?\n/)[0] ?? '')) throw new FeedError('unexpected header');
     const parsed = parseBadAsnList(body);
-    checkSize(parsed.size, MIN_LIST_ROWS, lastGood);
+    checkSize(parsed.size, MIN_LIST_ROWS, lastGood, MIN_LIST_SHARE);
     return { data: { asns: [...parsed] }, rows: parsed.size };
   });
   const missing = NETWORK_SOURCES.filter((s) => s.required && !(s.id === 'x4bnet' ? x4b : s.id === 'bad-asn-list' ? bad : true));
@@ -357,7 +373,7 @@ export async function refreshNetworks(db: Db, opts: RefreshOptions = {}): Promis
             throw new FeedError(`unreadable feed (${error instanceof Error ? error.message : 'parse error'})`);
           }
           const mapped = mapRanges(list, (ip) => lookupInTable(table, ip)?.asn);
-          checkSize(mapped.prefixes, 1, lastGood);
+          checkSize(mapped.prefixes, 1, lastGood, MIN_RANGE_SHARE);
           return { data: mapped, rows: mapped.prefixes };
         })
       : (last.get(id)?.data as RangePayload | undefined);
