@@ -1,3 +1,4 @@
+import { errorSubject } from './insight-identity.js';
 import type { DossierConfig } from '../config.js';
 import type { Db } from '../db.js';
 import type { FunnelDef, Site } from '../sites.js';
@@ -419,7 +420,7 @@ export function vitalsByPage(samples: VitalSample[]) {
 
 // ---- insights ------------------------------------------------------------------------
 
-export type Insight = { score: number; bad: boolean; category: string; tab: string; html: string; page?: string };
+export type Insight = { key?:string; score: number; bad: boolean; category: string; tab: string; html: string; page?: string };
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const pctS = (v: number | null, d = 0) => (v == null ? '–' : `${(v * 100).toFixed(d)}%`);
@@ -444,7 +445,7 @@ export function insights(visits: Visit[], prev: Kpis | null): Insight[] {
       out.push({
         score: 40 * er + (med != null && med < 15 ? 15 : 0) + Math.min(20, p.views / 20),
         bad: true,
-        category: 'Content',
+        category: 'Content',key:'exit:'+p.path,
         tab: 'content',
         page: p.path,
         html: `<b>${esc(p.path)}</b> ends the visit for ${pctS(er)} of its ${p.views} views${med != null ? `, median engaged time ${durS(med)}` : ''}.`,
@@ -455,7 +456,7 @@ export function insights(visits: Visit[], prev: Kpis | null): Insight[] {
       out.push({
         score: 35 * br + Math.min(20, p.entries / 20),
         bad: true,
-        category: 'Landing',
+        category: 'Landing',key:'landing:'+p.path,
         tab: 'acquisition',
         html: `${pctS(br)} of the ${p.entries} visits landing on <b>${esc(p.path)}</b> leave within 10 s without a second page.`,
       });
@@ -471,7 +472,7 @@ export function insights(visits: Visit[], prev: Kpis | null): Insight[] {
       out.push({
         score: 45 + Math.min(20, list.length / 10),
         bad: true,
-        category: 'Acquisition',
+        category: 'Acquisition',key:'source:'+key,
         tab: 'acquisition',
         html: `<b>${esc(source)}</b> (${esc(channel)}) brings ${pctS(list.length / n)} of visits (n=${list.length}) but none converted.`,
       });
@@ -481,7 +482,7 @@ export function insights(visits: Visit[], prev: Kpis | null): Insight[] {
       out.push({
         score: 40 + Math.min(20, list.length / 10),
         bad: false,
-        category: 'Acquisition',
+        category: 'Acquisition',key:'source:'+key,
         tab: 'acquisition',
         html: `Visits from <b>${esc(source)}</b> convert at ${pctS(cr, 1)} (n=${list.length}) vs ${pctS(siteCR, 1)} site-wide. Worth more of this traffic.`,
       });
@@ -503,7 +504,7 @@ export function insights(visits: Visit[], prev: Kpis | null): Insight[] {
       out.push({
         score: 45 + Math.min(25, (-100 * w.change) / 2),
         bad: true,
-        category: 'Attention',
+        category: 'Attention',key:'section:'+path+':'+at.key,
         tab: 'content',
         page: path,
         html: `On <b>${esc(path)}</b>, ${pctS(above.seen_share)} see “${esc(above.label)}” but only ${pctS(at.seen_share)} reach “${esc(at.label)}” (n=${d.n}).`,
@@ -516,7 +517,7 @@ export function insights(visits: Visit[], prev: Kpis | null): Insight[] {
       out.push({
         score: 40 + 40 * f.abandon_rate,
         bad: true,
-        category: 'Forms',
+        category: 'Forms',key:'form:'+f.form,
         tab: 'funnels',
         html: `The <b>${esc(f.form)}</b> form is abandoned by ${pctS(f.abandon_rate)} of visitors who start it (n=${f.started}).`,
       });
@@ -526,10 +527,10 @@ export function insights(visits: Visit[], prev: Kpis | null): Insight[] {
   const internal404 = new Map<string, number>();
   for (const r of notFound(visits)) if (r.internal) internal404.set(r.path, (internal404.get(r.path) ?? 0) + r.hits);
   for (const [path, hits] of internal404) {
-    if (hits >= 3) out.push({ score: 45 + hits, bad: true, category: 'Broken link', tab: 'quality', html: `<b>${esc(path)}</b> returned 404 ${hits} times from links on the site's own pages.` });
+    if (hits >= 3) out.push({ score: 45 + hits, bad: true, category: 'Broken link',key:'broken:'+path,page:path, tab: 'quality', html: `<b>${esc(path)}</b> returned 404 ${hits} times from links on the site's own pages.` });
   }
   for (const e of errors(visits)) {
-    if (e.visits >= 5) out.push({ score: 35 + Math.min(25, e.visits), bad: true, category: 'Errors', tab: 'quality', html: `JS error in ${e.visits} visits: <b>${esc(e.message.slice(0, 90))}</b>` });
+    if (e.visits >= 5) out.push({ score: 35 + Math.min(25, e.visits), bad: true, category: 'Errors',key:'error:'+errorSubject(e.message), tab: 'quality', html: `JS error in ${e.visits} visits: <b>${esc(e.message.slice(0, 90))}</b>` });
   }
 
   const samples = vitalSamples(visits);
@@ -542,7 +543,7 @@ export function insights(visits: Visit[], prev: Kpis | null): Insight[] {
       out.push({
         score: 45 + Math.min(25, list.length / 10),
         bad: true,
-        category: 'Speed',
+        category: 'Speed',key:'vital:'+m+':'+path+':'+device,
         tab: 'quality',
         html: `${device === 'mobile' ? 'Mobile' : 'Desktop'} ${m} p75 is <b>${vfmt(m, p75)}</b> on <b>${esc(path)}</b> (n=${list.length}), rated poor.`,
       });
@@ -554,7 +555,7 @@ export function insights(visits: Visit[], prev: Kpis | null): Insight[] {
     out.push({
       score: 30 + Math.min(30, (100 * change) / 5),
       bad: n < prev.visits,
-      category: 'Traffic',
+      category: 'Traffic',key:'traffic',
       tab: 'overview',
       html: `Visits are ${n > prev.visits ? 'up' : 'down'} ${pctS(change)} vs the prior period (${n} vs ${prev.visits}).`,
     });
@@ -569,7 +570,7 @@ export function insights(visits: Visit[], prev: Kpis | null): Insight[] {
       out.push({
         score: 40 + (100 * (mb - db)) / 2,
         bad: true,
-        category: 'Mobile',
+        category: 'Mobile',key:'mobile-bounce',
         tab: 'audience',
         html: `Mobile visits bounce ${pctS(mb)} vs ${pctS(db)} on desktop (n=${mobile.length} / ${desktop.length}).`,
       });

@@ -203,7 +203,7 @@ export async function visits(
         .some((x) => String(x).toLowerCase().includes(q)),
     );
   }
-  const newest = [...list].sort((a, b) => b.start - a.start);
+  const newest = [...list].sort((a, b) => b.start - a.start || a.sid.localeCompare(b.sid));
   const stat = (vs: Visit[]) => ({
     visits: vs.length,
     people: new Set(vs.map((v) => v.vid)).size,

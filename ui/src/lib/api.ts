@@ -27,7 +27,7 @@ export const fixtureMode: 'off' | 'demo' | 'worst' | 'empty' = (() => {
   return 'off';
 })();
 
-export const SITE = new URLSearchParams(location.search).get('site') ?? import.meta.env.VITE_SITE ?? window.__DOSSIER_DEFAULT_SITE__ ?? 'default';
+export const SITE = new URLSearchParams(location.search).get('site') ?? import.meta.env.VITE_SITE ?? document.querySelector<HTMLMetaElement>('meta[name="dossier-default-site"]')?.content ?? 'default';
 export const ATTIO_URL: string | null = import.meta.env.VITE_ATTIO_URL ?? null;
 
 /** Same-origin admin API. In production Dossier serves this app at its admin path. */
