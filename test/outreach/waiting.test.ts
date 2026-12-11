@@ -78,6 +78,12 @@ describe('reply waiting transitions',()=>{
   const sends=[older,current,manifest] as any;
   expect(deriveTasks({graph:buildGraph(sends,[],[]),sends,signals:[],prospects:[],inbox:[],campaigns:null,content:null,overview:null,quality:null,siteHosts:[]}).tasks).toEqual([]);
  });
+ it('uses native current state without requiring an Attio entry id',()=>{
+  const older={id:1,email:'pat@buyer.test',org:'Buyer Schools',campaign:'Old',manifest:'attio:test',external_id:'old',sent_at:'2026-12-01T15:00:00Z',replied:true,door2:true,stage:'Door 2',waiting_on:'Us'};
+  const current={...older,id:2,external_id:null,manifest:'native',sent_at:'2026-12-03T15:00:00Z',waiting_on:'Nobody'};
+  const sends=[older,current] as any;
+  expect(deriveTasks({graph:buildGraph(sends,[],[]),sends,signals:[],prospects:[],inbox:[],campaigns:null,content:null,overview:null,quality:null,siteHosts:[]}).tasks).toEqual([]);
+ });
  it('text edits preserve the period clock, while Prospect to Us creates a response epoch',()=>{
   const previous={next_step:'First',waiting_on:'Prospect',waiting_period_at:since,next_step_updated_at:since} as const;
   const edited=waitingFields({nextStep:'Edited',nextStepUpdatedAt:new Date('2026-12-09T15:00:00Z')},previous,5,'America/New_York');

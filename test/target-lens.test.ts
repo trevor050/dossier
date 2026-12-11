@@ -1,3 +1,4 @@
+import {truncateFixture} from './reset-prospect-events.js';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { OutreachEvent } from '../src/outreach/index.js';
 import { actions, segments, visits } from '../src/server/analytics/explore.js';
@@ -31,7 +32,7 @@ beforeAll(async () => {
 afterAll(() => db.close());
 
 async function seed(withSends = true) {
-  await db.exec(`TRUNCATE visitors, links, sends, campaigns CASCADE`);
+  await truncateFixture(db,`TRUNCATE visitors, links, sends, campaigns CASCADE`);
   await db.exec(`DELETE FROM events`);
   invalidateOutreach(db);
   invalidateSites(db);

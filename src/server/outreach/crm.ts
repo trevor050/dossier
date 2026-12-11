@@ -1,7 +1,8 @@
+import { attioEnabled, reconcileAttio } from './crm-reconcile.js';
 import type { Db } from '../db.js';
 import type { Site } from '../sites.js';
 import { invalidateOutreach, outreachModel } from './model.js';
-import { upsertSends, type ImportResult, type SendInput } from './sends.js';
+import { type ImportResult, type SendInput } from './sends.js';
 import { sendAnalytics, type SendAnalytics } from './views.js';
 
 /**
@@ -24,6 +25,13 @@ import { sendAnalytics, type SendAnalytics } from './views.js';
 export type CrmSendRecord = Omit<SendInput, 'line' | 'token' | 'outcomes'> & {
   /** The CRM's id for the record (e.g. an Attio list entry id). */
   externalId: string;
+  leadNumber?:string;
+  touch2Due?:Date|null;
+  fieldTimes?:Record<string,string|undefined>;
+  importHistory?:Record<string,unknown>;
+  importKey?:string;
+  importAt?:string;
+  importActor?:string;
 };
 
 export interface CrmSync {
@@ -42,8 +50,9 @@ export interface CrmSync {
 
 /** Pull from the CRM and upsert its records as sends (outcomes sticky). */
 export async function syncFromCrm(db: Db, siteId: string, crm: CrmSync): Promise<ImportResult> {
+  if(crm.source.startsWith('attio:')&&!attioEnabled())return {rows:0,created:0,updated:0,unchanged:0,skipped:[],warnings:[],campaigns:[],links:[]};
   const records = await crm.pull();
-  const result = await upsertSends(db, siteId, crm.source, records.map((r, i) => ({ ...r, line: i + 1 })), { outcomes: 'sticky', links: crm.links ?? 'mint' });
+  const result = await reconcileAttio(db,siteId,crm.source,records,crm.links??'mint',row=>console.warn(JSON.stringify({event:'crm_drift',site:siteId,...row})));
   invalidateOutreach(db, siteId);
   return result;
 }
@@ -56,6 +65,7 @@ export async function crmAnalytics(db: Db, site: Site, source: string): Promise<
 
 /** Push per-send analytics (visits, last visit, engaged time, score, hot, sender check, own-domain scan, confidence). */
 export async function pushToCrm(db: Db, site: Site, crm: CrmSync) {
+  if(crm.source.startsWith('attio:')&&!attioEnabled())return {updated:0,failed:[],disabled:true};
   if (!crm.push) throw new Error(`${crm.source} does not accept analytics`);
   return crm.push(await crmAnalytics(db, site, crm.source));
 }

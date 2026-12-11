@@ -1,3 +1,4 @@
+import {truncateFixture} from '../reset-prospect-events.js';
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'vitest';
 import { Book, staffNetworks } from '../../src/outreach/index.js';
 import type { Attribution, OutreachEvent, OutreachMap } from '../../src/outreach/index.js';
@@ -27,7 +28,7 @@ beforeAll(async () => {
 afterAll(() => db.close());
 
 beforeEach(async () => {
-  await db.exec(`TRUNCATE visitors, links, sends, campaigns CASCADE`);
+  await truncateFixture(db,`TRUNCATE visitors, links, sends, campaigns CASCADE`);
   await db.exec(`DELETE FROM events`);
   invalidateOutreach(db);
 });
@@ -249,6 +250,21 @@ describe('admin API', () => {
         headers: { authorization: `Bearer ${TOKEN}`, origin: 'https://dash.example', host: 'dash.example', 'content-type': 'application/json', ...init.headers },
       }),
     );
+
+  test('native prospect API is authenticated, site-scoped, CSRF-checked and audits the trusted actor',async()=>{
+    const body={email:'api@example.test',wave:'Native wave',stage:'Replied'};
+    const post=(route:string,value:unknown,headers:Record<string,string>={})=>call(`?api=${route}&site=acme`,{method:'POST',body:JSON.stringify(value),headers});
+    expect((await post('prospect.upsert',body,{authorization:'Bearer wrong'})).status).toBe(401);
+    expect((await post('prospect.upsert',body,{origin:'https://evil.example'})).status).toBe(403);
+    const response=await post('prospect.upsert',body);expect(response.status).toBe(200);
+    const result=await response.json() as {send_id:number};
+    expect((await post('prospect.set',{send_id:result.send_id,waiting_on:'Prospect',next_step:'Wait for signature'})).status).toBe(200);
+    expect((await post('prospect.note',{send_id:result.send_id,text:'Private dated API note',at:'2026-12-01T10:00:00Z'})).status).toBe(200);
+    expect((await post('prospect.set',{send_id:result.send_id,stage:'Bogus'})).status).toBe(400);
+    expect((await call('?api=prospect.set&site=other',{method:'POST',body:JSON.stringify({send_id:result.send_id,stage:'Won'})})).status).toBe(404);
+    const events=(await db.query('SELECT actor,source FROM prospect_events WHERE site_id=$1 AND send_id=$2',['acme',result.send_id])).rows;
+    expect(events.length).toBeGreaterThan(0);expect(events.every(e=>e.actor==='token'&&e.source==='api')).toBe(true);
+  });
 
   test('import, list, views and send updates are site scoped', async () => {
     const res = await call('?api=outreach_import&site=acme', { method: 'POST', body: JSON.stringify({ filename: manifestName, csv: fixture(manifestName) }) });

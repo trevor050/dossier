@@ -849,6 +849,36 @@ export const MIGRATIONS: Migration[] = [
     ALTER TABLE network_sources ADD COLUMN IF NOT EXISTS good_at TIMESTAMPTZ;
   `},
 
+  {id:19,name:'native-prospect-events',sql:`
+    ALTER TABLE sends ADD COLUMN IF NOT EXISTS lead_number TEXT NOT NULL DEFAULT '';
+    ALTER TABLE sends ADD COLUMN IF NOT EXISTS touch_2_due TIMESTAMPTZ;
+    UPDATE sends SET lead_number=send_order WHERE lead_number='';
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_sends_site_id ON sends(site_id,id);
+    CREATE TABLE IF NOT EXISTS prospect_events (
+      id BIGSERIAL PRIMARY KEY,
+      site_id TEXT NOT NULL REFERENCES sites(id),
+      send_id BIGINT,
+      person_key TEXT,
+      at TIMESTAMPTZ NOT NULL,
+      actor TEXT NOT NULL,
+      kind TEXT NOT NULL CHECK (kind IN ('stage','next_step','waiting_on','note','reply','sent','bounce','import')),
+      value JSONB NOT NULL DEFAULT '{}'::jsonb,
+      text TEXT,
+      source TEXT NOT NULL CHECK (source IN ('attio-import','cli','api','m365')),
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      dedupe_key TEXT,
+      FOREIGN KEY (site_id,send_id) REFERENCES sends(site_id,id),
+      UNIQUE (site_id,dedupe_key),
+      CHECK (send_id IS NOT NULL OR person_key IS NOT NULL)
+    );
+    CREATE INDEX IF NOT EXISTS idx_prospect_events_send ON prospect_events(site_id,send_id,at DESC,id DESC);
+    CREATE FUNCTION dossier_immutable_prospect_event() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+      BEGIN RAISE EXCEPTION 'prospect_events is append-only'; END;
+    $$;
+    CREATE TRIGGER prospect_events_immutable BEFORE UPDATE OR DELETE OR TRUNCATE ON prospect_events
+      FOR EACH STATEMENT EXECUTE FUNCTION dossier_immutable_prospect_event();
+  `},
+
 ];
 
 export const LATEST_MIGRATION = MIGRATIONS[MIGRATIONS.length - 1]!.id;
