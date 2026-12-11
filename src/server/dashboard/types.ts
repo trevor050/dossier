@@ -40,6 +40,7 @@ export type Send = {
   waiting_since?:string|null;
   created_at?:string|null;
   waiting_task_epoch?:string|null;
+  native_updated_at?:string|null;
   replied_at?: string | null;
 };
 

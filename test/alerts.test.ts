@@ -1,3 +1,4 @@
+import {truncateFixture} from './reset-prospect-events.js';
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'vitest';
 import { createAdminHandler } from '../src/server/admin/handler.js';
 import { buildPayload, redact, secretParts, sendPayload, type FetchFn } from '../src/server/alerts/channels.js';
@@ -36,7 +37,7 @@ beforeAll(async () => {
 afterAll(() => db.close());
 
 beforeEach(async () => {
-  await db.exec(`TRUNCATE visitors, links, sends, campaigns CASCADE`);
+  await truncateFixture(db,`TRUNCATE visitors, links, sends, campaigns CASCADE`);
   await db.exec(`DELETE FROM events; DELETE FROM sessions; DELETE FROM messages; DELETE FROM message_threads;
     DELETE FROM alert_rules; DELETE FROM alert_moments; DELETE FROM alert_subjects; DELETE FROM alert_deliveries`);
   invalidateOutreach(db);

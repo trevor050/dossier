@@ -1,7 +1,8 @@
+import { writeProspect, type CrmContext } from './prospect-state.js';
 import type { Db } from '../db.js';
 import type { Site } from '../sites.js';
 import { invalidateOutreach, outreachModel } from './model.js';
-import { importSends, listSends, updateSend } from './sends.js';
+import { importSends, listSends } from './sends.js';
 import { accountDetail, accounts, campaigns, hot, prospectDetail, prospects, sendAnalytics, type Range } from './views.js';
 
 /**
@@ -20,7 +21,7 @@ import { accountDetail, accounts, campaigns, hot, prospectDetail, prospects, sen
  */
 
 export const OUTREACH_GET_ROUTES = ['prospects', 'prospect', 'campaigns', 'accounts', 'account', 'hot', 'sends', 'send_analytics'];
-export const OUTREACH_POST_ROUTES = ['outreach_import', 'send'];
+export const OUTREACH_POST_ROUTES = ['outreach_import', 'send', 'prospect.upsert', 'prospect.set', 'prospect.note'];
 /** Manifests are CSV text in a JSON body. */
 export const IMPORT_BODY_BYTES = 4 * 1024 * 1024;
 
@@ -98,7 +99,7 @@ export async function outreachGet(db: Db, site: Site, route: string, url: URL): 
   }
 }
 
-export async function outreachPost(db: Db, site: Site, route: string, body: Record<string, unknown>): Promise<unknown> {
+export async function outreachPost(db: Db, site: Site, route: string, body: Record<string, unknown>, context:CrmContext={actor:'token',source:'api'}): Promise<unknown> {
   if (route === 'outreach_import') {
     if (typeof body.csv !== 'string' || !body.csv.trim()) throw new OutreachInputError('csv is required');
     const filename = typeof body.filename === 'string' && body.filename.trim() ? body.filename.trim().slice(0, 200) : 'import.csv';
@@ -113,16 +114,9 @@ export async function outreachPost(db: Db, site: Site, route: string, body: Reco
     return result;
   }
   if (route === 'send') {
-    const id = Number(body.id);
-    if (!Number.isInteger(id) || id <= 0) throw new OutreachInputError('missing id');
-    let ok: boolean;
-    try {
-      ok = await updateSend(db, site.id, id, body as Parameters<typeof updateSend>[3]);
-    } catch (err) {
-      throw new OutreachInputError(err instanceof Error ? err.message : 'invalid send');
-    }
-    invalidateOutreach(db, site.id);
-    return ok ? { ok: true } : null;
+    const {id,...patch}=body;
+    return writeProspect(db,site,'set',{...patch,send_id:id},context);
   }
+  if(route.startsWith('prospect.'))return writeProspect(db,site,route.slice(9) as 'upsert'|'set'|'note',body,context);
   return null;
 }

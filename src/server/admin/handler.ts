@@ -1,3 +1,4 @@
+import { ProspectInputError } from '../outreach/prospect-state.js';
 import { dataVersion } from '../data-version.js';
 import { NEXT_ASSETS, NEXT_HTML } from '../../generated/next-assets.js';
 import { graphReport, wavesReport, orgReport } from '../dashboard/graph.js';
@@ -303,6 +304,7 @@ export function createAdminHandler(options: AdminOptions = {}): Handler {
           const data = await outreachGet(db, site, route, url);
           return data ? json(data) : json({ error: 'not_found' }, { status: 404 });
         } catch (err) {
+          if (err instanceof ProspectInputError) return json({error:err.message},{status:err.status});
           if (err instanceof OutreachInputError) return json({ error: err.message }, { status: 400 });
           throw err;
         }
@@ -465,7 +467,7 @@ export function createAdminHandler(options: AdminOptions = {}): Handler {
 
       if (req.method !== 'POST') return text('Method not allowed', 405);
       if (!sameOrigin(req)) return text('Forbidden', 403);
-      if (demo && ['delete', 'prune', 'settings', 'inbox_delete', 'outreach_import', 'task'].includes(route)) {
+      if (demo && ['delete', 'prune', 'settings', 'inbox_delete', 'outreach_import', 'task', 'send', 'prospect.upsert', 'prospect.set', 'prospect.note'].includes(route)) {
         return json({ error: 'Disabled in demo mode' }, { status: 403 });
       }
       const body = await readJsonObject(req, route === 'outreach_import' ? IMPORT_BODY_BYTES : 16_384);
@@ -482,9 +484,10 @@ export function createAdminHandler(options: AdminOptions = {}): Handler {
       }
       if (OUTREACH_POST_ROUTES.includes(route)) {
         try {
-          const data = await outreachPost(db, site, route, body);
+          const data = await outreachPost(db, site, route, body,{actor:auth.email??'token',source:'api'});
           return data ? json(data) : json({ error: 'not_found' }, { status: 404 });
         } catch (err) {
+          if (err instanceof ProspectInputError) return json({error:err.message},{status:err.status});
           if (err instanceof OutreachInputError) return json({ error: err.message }, { status: 400 });
           throw err;
         }

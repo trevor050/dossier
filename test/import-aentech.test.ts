@@ -1,3 +1,4 @@
+import {truncateFixture} from './reset-prospect-events.js';
 import { readFileSync } from 'node:fs';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import * as analytics from '../src/server/analytics/report.js';
@@ -37,7 +38,7 @@ afterAll(async () => {
 });
 
 beforeEach(async () => {
-  await db.exec(`TRUNCATE visitors, links, identity_edges, session_ips, dossier_salts, dossier_site_salts, team_networks, messages, message_threads CASCADE`);
+  await truncateFixture(db,`TRUNCATE visitors, links, identity_edges, session_ips, dossier_salts, dossier_site_salts, team_networks, messages, message_threads CASCADE`);
   await db.exec(`DELETE FROM events`);
   clearSaltCache();
   clearTeamMemo();
@@ -173,7 +174,7 @@ describe('aentech importer: runs', () => {
   it('is incremental: a growing file ends up exactly like one import, team networks found later included', async () => {
     const once = await run(VISITS + LATER, null);
     const want = await snapshot();
-    await db.exec(`TRUNCATE visitors, team_networks, messages, message_threads CASCADE`);
+    await truncateFixture(db,`TRUNCATE visitors, team_networks, messages, message_threads CASCADE`);
     await db.exec(`DELETE FROM events`);
 
     // Half of a session first, then the rest of the file (the team host visit arrives later).

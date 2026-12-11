@@ -1,3 +1,4 @@
+import {truncateFixture} from './reset-prospect-events.js';
 import { createSign, generateKeyPairSync } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createAdminHandler } from '../src/server/admin/handler.js';
@@ -41,7 +42,7 @@ afterAll(async () => {
 });
 
 beforeEach(async () => {
-  await db.exec(`TRUNCATE visitors, links, identity_edges, session_ips, dossier_salts, dossier_site_salts, team_networks CASCADE`);
+  await truncateFixture(db,`TRUNCATE visitors, links, identity_edges, session_ips, dossier_salts, dossier_site_salts, team_networks CASCADE`);
   await db.exec(`DELETE FROM events`);
   clearSaltCache();
   clearTeamMemo();

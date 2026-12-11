@@ -1,3 +1,4 @@
+import {truncateFixture} from './reset-prospect-events.js';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { dbInboxBackend, runInbox } from '../src/cli/inbox-command.js';
 import { createAdminHandler } from '../src/server/admin/handler.js';
@@ -43,7 +44,7 @@ afterAll(async () => {
 });
 
 beforeEach(async () => {
-  await db.exec(`TRUNCATE visitors, links, identity_edges, session_ips, dossier_salts, team_networks CASCADE`);
+  await truncateFixture(db,`TRUNCATE visitors, links, identity_edges, session_ips, dossier_salts, team_networks CASCADE`);
   await db.exec(`DELETE FROM events; DELETE FROM sessions; DELETE FROM messages; DELETE FROM message_threads`);
   clearSaltCache();
   clearTeamMemo();

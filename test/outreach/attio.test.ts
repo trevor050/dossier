@@ -1,3 +1,4 @@
+import {truncateFixture} from '../reset-prospect-events.js';
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'vitest';
 import { parseWhen } from '../../src/outreach/manifest.js';
 import { createPgliteDb, type Db } from '../../src/server/db.js';
@@ -113,7 +114,7 @@ beforeAll(async () => {
 afterAll(() => db.close());
 
 beforeEach(async () => {
-  await db.exec(`TRUNCATE visitors, links, sends, campaigns CASCADE`);
+  await truncateFixture(db,`TRUNCATE visitors, links, sends, campaigns CASCADE`);
   await db.exec(`DELETE FROM events`);
   invalidateOutreach(db);
 });
@@ -517,7 +518,7 @@ describe('re-check fixes (#13 @9d2c67d)', () => {
     await importSends(db, 'acme', { filename: 'm2.csv', csv: m2 });
     await crm(crossed);
     const manifestFirst = await links();
-    await db.exec(`TRUNCATE visitors, links, sends, campaigns CASCADE`);
+    await truncateFixture(db,`TRUNCATE visitors, links, sends, campaigns CASCADE`);
     await crm(crossed);
     await importSends(db, 'acme', { filename: 'm1.csv', csv: m1 });
     await importSends(db, 'acme', { filename: 'm2.csv', csv: m2 });

@@ -82,7 +82,7 @@ export function stageOutcomes(stage: string | null | undefined): Partial<SendOut
 }
 
 /** A comment on the send's CRM record: context for people, never an outcome. */
-export type CrmNote = { id: string; at: string | null; author: string; text: string; resolved: boolean };
+export type CrmNote = { id: string; at: string | null; author: string; text: string; resolved: boolean; source_id?:string };
 
 const MAX_CRM_NOTES = 50;
 
@@ -158,6 +158,9 @@ export type SendRow = SendOutcomes & {
   next_step_updated_at?:string|null;
   waiting_period_at?:string|null;
   waiting_since?:string|null;
+  native_updated_at?:string|null;
+  lead_number?:string;
+  touch_2_due?:string|null;
   created_at?:string|null;
   waiting_task_epoch?:string|null;
 };
@@ -727,7 +730,7 @@ export async function listSends(db: Db, siteId: string, opts: { campaign?: strin
   const { rows } = await db.query<SendRow & { id: string | number }>(
     `SELECT s.id, s.site_id, c.name AS campaign, s.link_id, s.manifest, s.send_order, s.email, s.name, s.title, s.org, s.county,
             s.segment, s.towns, s.domains, s.cc, s.arm, s.sender, s.planned_at, s.sent_at, s.bounced, s.replied, s.reply_type,
-            s.call_booked, s.notes, s.door1, s.door2, s.opted_out, s.excluded, s.stage, s.hook, s.external_id, s.crm_notes, s.crm_url, s.replied_at,s.next_step,s.waiting_on,s.next_step_updated_at,s.waiting_period_at,s.waiting_task_epoch,s.created_at
+            s.call_booked, s.notes, s.door1, s.door2, s.opted_out, s.excluded, s.stage, s.hook, s.external_id, s.crm_notes, s.crm_url, s.replied_at,s.next_step,s.waiting_on,s.next_step_updated_at,s.waiting_period_at,s.waiting_task_epoch,s.created_at,s.lead_number,s.touch_2_due,s.native_updated_at
        FROM sends s LEFT JOIN campaigns c ON c.id = s.campaign_id
       WHERE s.site_id = $1 AND ($2::text IS NULL OR c.name = $2) AND s.superseded_by IS NULL
       ORDER BY s.manifest, s.send_order, s.id LIMIT 100001`,
@@ -744,6 +747,7 @@ export async function listSends(db: Db, siteId: string, opts: { campaign?: strin
     cc: r.cc ?? [],
     crm_notes: r.crm_notes ?? [],
     next_step_updated_at:r.next_step_updated_at?new Date(r.next_step_updated_at).toISOString():null,
+    touch_2_due:r.touch_2_due?new Date(r.touch_2_due).toISOString():null,
     waiting_since:r.waiting_period_at?new Date(r.waiting_period_at).toISOString():null,
     created_at:r.created_at?new Date(r.created_at).toISOString():null,
     waiting_period_at:r.waiting_period_at?new Date(r.waiting_period_at).toISOString():null,
