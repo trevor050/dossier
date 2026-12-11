@@ -1,3 +1,4 @@
+import {truncateFixture} from '../reset-prospect-events.js';
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'vitest';
 import type { OutreachEvent } from '../../src/outreach/index.js';
 import { createPgliteDb, type Db } from '../../src/server/db.js';
@@ -25,7 +26,7 @@ beforeAll(async () => {
 });
 afterAll(() => db.close());
 beforeEach(async () => {
-  await db.exec(`TRUNCATE visitors, links, sends, campaigns CASCADE`);
+  await truncateFixture(db,`TRUNCATE visitors, links, sends, campaigns CASCADE`);
   await db.exec(`DELETE FROM events`);
   invalidateOutreach(db);
 });

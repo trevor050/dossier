@@ -1,3 +1,4 @@
+import {truncateFixture} from './reset-prospect-events.js';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createAdminHandler } from '../src/server/admin/handler.js';
 import { createCollectHandler } from '../src/server/collect.js';
@@ -28,7 +29,7 @@ afterAll(async () => {
 });
 
 beforeEach(async () => {
-  await db.exec(`TRUNCATE visitors, links, identity_edges, session_ips, dossier_salts, ptr_cache CASCADE`);
+  await truncateFixture(db,`TRUNCATE visitors, links, identity_edges, session_ips, dossier_salts, ptr_cache CASCADE`);
   clearSaltCache();
   delete process.env.DOSSIER_IP_STORAGE;
 });

@@ -1,3 +1,4 @@
+import {truncateFixture} from './reset-prospect-events.js';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { importAentech } from '../src/import/aentech.js';
 import { quality, sourceLabels, type ReportOpts } from '../src/server/analytics/report.js';
@@ -337,7 +338,7 @@ describe('networks refresh and read-time classification (PGlite)', () => {
   });
   afterAll(async () => db.close());
   beforeEach(async () => {
-    await db.exec(`TRUNCATE visitors, team_networks, dossier_salts, dossier_site_salts, network_types, network_sources CASCADE`);
+    await truncateFixture(db,`TRUNCATE visitors, team_networks, dossier_salts, dossier_site_salts, network_types, network_sources CASCADE`);
     await db.exec(`DELETE FROM events`);
     clearSaltCache();
     clearTeamMemo();

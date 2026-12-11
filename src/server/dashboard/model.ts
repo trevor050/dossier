@@ -310,7 +310,7 @@ export function deriveTasks(x: TaskInput): { tasks: Task[]; upcoming: Upcoming[]
   for (const p of graph.people.values()) {
     const s = p.sends.find((s) => s.replied || s.door1 || s.door2);
     const latest=(send:Send)=>t(send.sent_at??send.planned_at??send.created_at)||0;
-    const current=p.sends.filter(send=>!!send.external_id).sort((a,b)=>latest(b)-latest(a)||b.id-a.id)[0]??s;
+    const current=p.sends.filter(send=>!!send.external_id||!!send.native_updated_at||send.manifest==='native').sort((a,b)=>latest(b)-latest(a)||b.id-a.id)[0]??s;
     if (!s || !current || p.stage >= 5 || p.status === 'out' || current.waiting_on==='Nobody') continue;
     const waiting=current.waiting_on==='Prospect';
     const waitingAt=t(current.waiting_period_at??current.waiting_since??current.next_step_updated_at)||ref;

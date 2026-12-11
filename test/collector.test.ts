@@ -1,3 +1,4 @@
+import {truncateFixture} from './reset-prospect-events.js';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createAdminHandler } from '../src/server/admin/handler.js';
 import { createCollectHandler } from '../src/server/collect.js';
@@ -85,7 +86,7 @@ describe('migrations', () => {
 
 describe('collector', () => {
   beforeEach(async () => {
-    await db.exec(`TRUNCATE visitors, links, identity_edges, session_ips CASCADE`);
+    await truncateFixture(db,`TRUNCATE visitors, links, identity_edges, session_ips CASCADE`);
   });
 
   it('stores a visit, its events and the session summary', async () => {
@@ -168,7 +169,7 @@ describe('collector', () => {
 
 describe('named links', () => {
   beforeEach(async () => {
-    await db.exec(`TRUNCATE visitors, links, identity_edges, session_ips CASCADE`);
+    await truncateFixture(db,`TRUNCATE visitors, links, identity_edges, session_ips CASCADE`);
   });
 
   it('attributes visits by slug or private code, including visits that arrived before the link existed', async () => {
@@ -203,7 +204,7 @@ describe('named links', () => {
 
 describe('admin API', () => {
   beforeEach(async () => {
-    await db.exec(`TRUNCATE visitors, links, identity_edges, session_ips CASCADE`);
+    await truncateFixture(db,`TRUNCATE visitors, links, identity_edges, session_ips CASCADE`);
   });
 
   it('requires authentication', async () => {
@@ -258,7 +259,7 @@ describe('admin API', () => {
 
 describe('retention and deletion', () => {
   beforeEach(async () => {
-    await db.exec(`TRUNCATE visitors, links, identity_edges, session_ips, ipinfo_cache, ptr_cache CASCADE`);
+    await truncateFixture(db,`TRUNCATE visitors, links, identity_edges, session_ips, ipinfo_cache, ptr_cache CASCADE`);
   });
 
   it('deletes a visitor and everything derived from them', async () => {
