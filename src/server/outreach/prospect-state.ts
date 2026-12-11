@@ -95,6 +95,8 @@ export function validatePatch(body: State): State {
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(patch.email))) throw new ProspectInputError('email is invalid');
   }
   if ('wave' in patch && !patch.wave) throw new ProspectInputError('wave is required');
+  if ('external_id' in patch && !patch.external_id)
+    throw new ProspectInputError('external_id must be nonempty when supplied');
   if ('stage' in patch && !Object.hasOwn(STAGE_OUTCOMES, stageKey(patch.stage)))
     throw new ProspectInputError(`Unknown stage. Allowed: ${Object.keys(STAGE_OUTCOMES).join(', ')}`);
   return patch;
@@ -221,7 +223,7 @@ export async function writeProspect(
       created = false;
     if (!row && body.send_id === undefined && body.id === undefined && body.external_id && body.email && body.wave)
       row = await findSend(tx, site.id, { email: body.email, wave: body.wave }, true);
-    if (row && patch.external_id && row.external_id && patch.external_id !== row.external_id)
+    if (row && 'external_id' in patch && row.external_id && patch.external_id !== row.external_id)
       throw new ProspectInputError('This send already has a different external_id', 409);
     if (!row) {
       if (command !== 'upsert') throw new ProspectInputError('Prospect not found', 404);
@@ -260,6 +262,18 @@ export async function writeProspect(
         changed_fields: id ? ['note'] : [],
         event_ids: id ? [id] : [],
       };
+    }
+    if (
+      ('email' in patch || 'wave' in patch) &&
+      ((patch.email !== undefined && patch.email !== row.email) ||
+        (patch.wave !== undefined && patch.wave !== row.wave))
+    ) {
+      const { rows: others } = await tx.query(
+        `SELECT s.id FROM sends s JOIN campaigns c ON c.id=s.campaign_id AND c.site_id=s.site_id
+        WHERE s.site_id=$1 AND s.superseded_by IS NULL AND s.id<>$2 AND lower(s.email)=lower($3) AND lower(c.name)=lower($4) LIMIT 1`,
+        [site.id, row.id, patch.email ?? row.email, patch.wave ?? row.wave],
+      );
+      if (others.length) throw new ProspectInputError('Another prospect already uses this email + wave', 409);
     }
     // Historical flags stay sticky unless explicitly corrected; a stage implies its matching flags.
     const wanted: State = { ...patch, ...stageOutcomes(patch.stage as string | undefined) };

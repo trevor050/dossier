@@ -112,6 +112,27 @@ for (const engine of ['pglite', ...(process.env.DOSSIER_TEST_PG ? ['postgres'] :
       expect(after.waiting_period_at).toEqual(nativePeriod);
     });
 
+    test('email + wave stays unique when attaching or moving external identities', async () => {
+      const site = (await getSite(db, `native-${engine}`))!;
+      const first = (await outreachPost(db, site, 'prospect.upsert', {
+        email: 'one@example.test',
+        wave: 'Identity',
+        external_id: 'one',
+        stage: 'Replied',
+      })) as { send_id: number };
+      await outreachPost(db, site, 'prospect.upsert', {
+        email: 'two@example.test',
+        wave: 'Identity',
+        external_id: 'two',
+        stage: 'Sent',
+      });
+      await expect(
+        outreachPost(db, site, 'prospect.upsert', { external_id: 'one', email: 'two@example.test', wave: 'Identity' }),
+      ).rejects.toThrow(/already uses/);
+      await expect(
+        outreachPost(db, site, 'prospect.set', { send_id: first.send_id, external_id: null }),
+      ).rejects.toThrow(/external_id/);
+    });
     test('audit insert failure rolls back current state, and repeated native upserts preserve the tracked link', async () => {
       const { upsertSends } = await import('../../src/server/outreach/sends.js');
       const site = (await getSite(db, `native-${engine}`))!;
