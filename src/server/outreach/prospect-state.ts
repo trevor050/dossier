@@ -155,6 +155,7 @@ export async function patchSend(db: Db, siteId: string, id: number, patch: State
     'waiting_period_at',
     'waiting_task_epoch',
     'crm_notes',
+    'native_updated_at',
   ]);
   if (entries.some(([k]) => !allowed.has(k) || k === 'wave')) throw new Error('Invalid internal prospect field');
   await db.query(
@@ -255,6 +256,7 @@ export async function writeProspect(
       const key =
         typeof body.request_id === 'string' ? `native-note:${context.source}:${row.id}:${body.request_id}` : null;
       const id = await addNote(tx, site.id, row, context, String(body.text).trim(), at, key);
+      if (id) await patchSend(tx, site.id, Number(row.id), { native_updated_at: new Date().toISOString() });
       return {
         ok: true,
         send_id: Number(row.id),
@@ -317,7 +319,7 @@ export async function writeProspect(
         const id = await appendEvent(tx, site.id, Number(row.id), context, k, at, v);
         if (id) ids.push(id);
       }
-      const sqlPatch = { ...changes };
+      const sqlPatch:State = { ...changes, native_updated_at: new Date().toISOString() };
       if ('wave' in sqlPatch) {
         const { rows } = await tx.query<{ id: number }>(
           `INSERT INTO campaigns(site_id,name) VALUES($1,$2) ON CONFLICT(site_id,name) DO UPDATE SET name=EXCLUDED.name RETURNING id`,

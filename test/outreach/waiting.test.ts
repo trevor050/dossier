@@ -80,7 +80,7 @@ describe('reply waiting transitions',()=>{
  });
  it('uses native current state without requiring an Attio entry id',()=>{
   const older={id:1,email:'pat@buyer.test',org:'Buyer Schools',campaign:'Old',manifest:'attio:test',external_id:'old',sent_at:'2026-12-01T15:00:00Z',replied:true,door2:true,stage:'Door 2',waiting_on:'Us'};
-  const current={...older,id:2,external_id:null,manifest:'native',sent_at:'2026-12-03T15:00:00Z',waiting_on:'Nobody'};
+  const current={...older,id:2,external_id:null,manifest:'legacy.csv',native_updated_at:'2026-12-10T15:00:00Z',sent_at:'2026-12-03T15:00:00Z',waiting_on:'Nobody'};
   const sends=[older,current] as any;
   expect(deriveTasks({graph:buildGraph(sends,[],[]),sends,signals:[],prospects:[],inbox:[],campaigns:null,content:null,overview:null,quality:null,siteHosts:[]}).tasks).toEqual([]);
  });

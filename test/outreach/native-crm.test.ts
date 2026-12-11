@@ -156,6 +156,10 @@ for (const engine of ['pglite', ...(process.env.DOSSIER_TEST_PG ? ['postgres'] :
       );
       expect(result.send_id).toBe(Number(before.id));
       expect(
+        (await db.query('SELECT native_updated_at FROM sends WHERE site_id=$1 AND id=$2', [site.id, result.send_id]))
+          .rows[0]!.native_updated_at,
+      ).toBeTruthy();
+      expect(
         (await db.query('SELECT link_id FROM sends WHERE site_id=$1 AND id=$2', [site.id, result.send_id])).rows[0]!
           .link_id,
       ).toBe(before.link_id);

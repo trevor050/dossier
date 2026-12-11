@@ -850,6 +850,7 @@ export const MIGRATIONS: Migration[] = [
   `},
 
   {id:19,name:'native-prospect-events',sql:`
+    ALTER TABLE sends ADD COLUMN IF NOT EXISTS native_updated_at TIMESTAMPTZ;
     ALTER TABLE sends ADD COLUMN IF NOT EXISTS lead_number TEXT NOT NULL DEFAULT '';
     ALTER TABLE sends ADD COLUMN IF NOT EXISTS touch_2_due TIMESTAMPTZ;
     UPDATE sends SET lead_number=send_order WHERE lead_number='';
