@@ -689,6 +689,197 @@ export const MIGRATIONS: Migration[] = [
       );
     `,
   },
+  {
+    id: 12,
+    name: 'dashboard-tasks-deploys',
+    sql: `
+      CREATE TABLE IF NOT EXISTS task_state (
+        site_id TEXT NOT NULL REFERENCES sites(id),
+        task_id TEXT NOT NULL,
+        state TEXT CHECK (state IN ('done','dismissed','snoozed')),
+        until TIMESTAMPTZ,
+        owner TEXT CHECK (owner IN ('Trevor','Damien','Gavin')),
+        updated_by TEXT NOT NULL,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        task JSONB NOT NULL,
+        PRIMARY KEY (site_id, task_id),
+        CHECK (state IS DISTINCT FROM 'snoozed' OR until IS NOT NULL)
+      );
+      CREATE INDEX IF NOT EXISTS idx_task_state_recent ON task_state(site_id, updated_at DESC);
+      CREATE TABLE IF NOT EXISTS deploys (
+        site_id TEXT NOT NULL REFERENCES sites(id),
+        sha TEXT NOT NULL,
+        at TIMESTAMPTZ NOT NULL,
+        title TEXT NOT NULL,
+        exact BOOLEAN NOT NULL DEFAULT false,
+        pages JSONB NOT NULL DEFAULT '[]'::jsonb,
+        commits INTEGER NOT NULL DEFAULT 1,
+        PRIMARY KEY (site_id, sha, at)
+      );
+      CREATE INDEX IF NOT EXISTS idx_deploys_site_at ON deploys(site_id, at DESC);
+      ALTER TABLE sends ADD COLUMN IF NOT EXISTS crm_url TEXT;
+      ALTER TABLE sends ADD COLUMN IF NOT EXISTS replied_at TIMESTAMPTZ;
+    `,
+  },
+
+  {
+    id:13,name:'dashboard-state-lifecycle',sql:`
+      ALTER TABLE task_state DROP CONSTRAINT IF EXISTS task_state_owner_check;
+      ALTER TABLE task_state ADD COLUMN IF NOT EXISTS last_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
+      ALTER TABLE task_state ADD COLUMN IF NOT EXISTS source_vids TEXT[] NOT NULL DEFAULT '{}';
+      ALTER TABLE task_state ADD COLUMN IF NOT EXISTS source_messages TEXT[] NOT NULL DEFAULT '{}';
+      CREATE INDEX IF NOT EXISTS idx_task_state_seen ON task_state(site_id,last_seen_at);
+      CREATE OR REPLACE FUNCTION dossier_task_source_deleted() RETURNS TRIGGER AS $$
+      BEGIN
+        IF TG_TABLE_NAME='visitors' THEN
+          DELETE FROM task_state WHERE site_id=OLD.site_id AND source_vids @> ARRAY[OLD.vid];
+        ELSE
+          DELETE FROM task_state WHERE site_id=OLD.site_id AND source_messages @> ARRAY[OLD.id];
+        END IF;
+        RETURN OLD;
+      END; $$ LANGUAGE plpgsql;
+      DROP TRIGGER IF EXISTS dossier_task_visitor_deleted ON visitors;
+      CREATE TRIGGER dossier_task_visitor_deleted BEFORE DELETE ON visitors FOR EACH ROW EXECUTE FUNCTION dossier_task_source_deleted();
+      DROP TRIGGER IF EXISTS dossier_task_message_deleted ON messages;
+      CREATE TRIGGER dossier_task_message_deleted BEFORE DELETE ON messages FOR EACH ROW EXECUTE FUNCTION dossier_task_source_deleted();
+    `,
+  },
+
+  {id:14,name:'outreach-waiting',sql:`
+    ALTER TABLE sends ADD COLUMN IF NOT EXISTS next_step TEXT;
+    ALTER TABLE sends ADD COLUMN IF NOT EXISTS waiting_on TEXT CHECK (waiting_on IN ('Us','Prospect','Nobody'));
+    ALTER TABLE sends ADD COLUMN IF NOT EXISTS next_step_updated_at TIMESTAMPTZ;
+    ALTER TABLE sends ADD COLUMN IF NOT EXISTS waiting_period_at TIMESTAMPTZ;
+    ALTER TABLE sends ADD COLUMN IF NOT EXISTS waiting_task_epoch TIMESTAMPTZ;
+  `},
+
+  {id:15,name:'site-data-version',sql:`
+    ALTER TABLE sites ADD COLUMN IF NOT EXISTS data_version BIGINT NOT NULL DEFAULT 0;
+    CREATE OR REPLACE FUNCTION dossier_touch_site_data() RETURNS TRIGGER AS $$
+    BEGIN
+      IF TG_OP='TRUNCATE' THEN
+        UPDATE sites SET data_version=data_version+1;
+      ELSIF TG_OP='INSERT' THEN
+        UPDATE sites SET data_version=data_version+1 WHERE id IN (SELECT DISTINCT site_id FROM new_rows);
+      ELSIF TG_OP='DELETE' THEN
+        UPDATE sites SET data_version=data_version+1 WHERE id IN (SELECT DISTINCT site_id FROM old_rows);
+      ELSE
+        UPDATE sites SET data_version=data_version+1 WHERE id IN (SELECT site_id FROM new_rows UNION SELECT site_id FROM old_rows);
+      END IF;
+      RETURN NULL;
+    END; $$ LANGUAGE plpgsql;
+    CREATE OR REPLACE FUNCTION dossier_touch_site_settings() RETURNS TRIGGER AS $$
+    BEGIN NEW.data_version=OLD.data_version+1; RETURN NEW; END; $$ LANGUAGE plpgsql;
+    CREATE TRIGGER dossier_site_settings_version BEFORE UPDATE OF name,hosts,settings ON sites FOR EACH ROW EXECUTE FUNCTION dossier_touch_site_settings();
+  `+['sends','campaigns','sessions','session_pages','events','messages','deploys','links','visitors'].map(table=>`
+    CREATE TRIGGER dossier_${table}_truncate_version AFTER TRUNCATE ON ${table} FOR EACH STATEMENT EXECUTE FUNCTION dossier_touch_site_data();
+    CREATE TRIGGER dossier_${table}_insert_version AFTER INSERT ON ${table} REFERENCING NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION dossier_touch_site_data();
+    CREATE TRIGGER dossier_${table}_update_version AFTER UPDATE ON ${table} REFERENCING NEW TABLE AS new_rows OLD TABLE AS old_rows FOR EACH STATEMENT EXECUTE FUNCTION dossier_touch_site_data();
+    CREATE TRIGGER dossier_${table}_delete_version AFTER DELETE ON ${table} REFERENCING OLD TABLE AS old_rows FOR EACH STATEMENT EXECUTE FUNCTION dossier_touch_site_data();
+  `).join('')},
+
+  {id:16,name:'quiet-data-versions',sql:
+    ['sends','campaigns','sessions','session_pages','events','messages','deploys','links','visitors'].map(table=>
+      ['truncate','insert','update','delete'].map(op=>`DROP TRIGGER IF EXISTS dossier_${table}_${op}_version ON ${table};`).join('')
+    ).join('')+`
+    DROP TRIGGER IF EXISTS dossier_site_settings_version ON sites;
+    CREATE TABLE IF NOT EXISTS site_data_versions (
+      site_id TEXT PRIMARY KEY REFERENCES sites(id) ON DELETE CASCADE,
+      version BIGINT NOT NULL DEFAULT 0
+    );
+    INSERT INTO site_data_versions(site_id,version) SELECT id,data_version FROM sites ON CONFLICT DO NOTHING;
+    -- Version 15 used this column for period renewal; it now denotes a response owed to us.
+    UPDATE sends SET waiting_task_epoch=NULL;
+    CREATE OR REPLACE FUNCTION dossier_touch_site_data() RETURNS TRIGGER AS $$
+    BEGIN
+      IF TG_OP='TRUNCATE' THEN
+        UPDATE site_data_versions SET version=version+1;
+      ELSIF TG_OP='INSERT' THEN
+        UPDATE site_data_versions SET version=version+1 WHERE site_id IN (SELECT DISTINCT site_id FROM new_rows);
+      ELSIF TG_OP='DELETE' THEN
+        UPDATE site_data_versions SET version=version+1 WHERE site_id IN (SELECT DISTINCT site_id FROM old_rows);
+      ELSE
+        UPDATE site_data_versions SET version=version+1 WHERE site_id IN (SELECT site_id FROM new_rows UNION SELECT site_id FROM old_rows);
+      END IF;
+      RETURN NULL;
+    END; $$ LANGUAGE plpgsql;
+    CREATE OR REPLACE FUNCTION dossier_touch_global_data() RETURNS TRIGGER AS $$
+    BEGIN UPDATE site_data_versions SET version=version+1; RETURN NULL; END; $$ LANGUAGE plpgsql;
+    CREATE OR REPLACE FUNCTION dossier_touch_site_settings() RETURNS TRIGGER AS $$
+    BEGIN
+      INSERT INTO site_data_versions(site_id,version) VALUES(NEW.id,1)
+      ON CONFLICT(site_id) DO UPDATE SET version=site_data_versions.version+1;
+      RETURN NEW;
+    END; $$ LANGUAGE plpgsql;
+    CREATE TRIGGER dossier_site_settings_version AFTER UPDATE OF name,hosts,settings ON sites FOR EACH ROW EXECUTE FUNCTION dossier_touch_site_settings();
+    CREATE TRIGGER dossier_site_created_version AFTER INSERT ON sites FOR EACH ROW EXECUTE FUNCTION dossier_touch_site_settings();
+  `+['sends','campaigns','messages','message_threads','deploys','links','send_manifest_rows'].map(table=>`
+    CREATE TRIGGER dossier_${table}_truncate_version AFTER TRUNCATE ON ${table} FOR EACH STATEMENT EXECUTE FUNCTION dossier_touch_site_data();
+    CREATE TRIGGER dossier_${table}_insert_version AFTER INSERT ON ${table} REFERENCING NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION dossier_touch_site_data();
+    CREATE TRIGGER dossier_${table}_update_version AFTER UPDATE ON ${table} REFERENCING NEW TABLE AS new_rows OLD TABLE AS old_rows FOR EACH STATEMENT EXECUTE FUNCTION dossier_touch_site_data();
+    CREATE TRIGGER dossier_${table}_delete_version AFTER DELETE ON ${table} REFERENCING OLD TABLE AS old_rows FOR EACH STATEMENT EXECUTE FUNCTION dossier_touch_site_data();
+  `).join('')+['team_networks','visitor_groups'].map(table=>`
+    CREATE TRIGGER dossier_${table}_version AFTER INSERT OR UPDATE OR DELETE OR TRUNCATE ON ${table} FOR EACH STATEMENT EXECUTE FUNCTION dossier_touch_global_data();
+  `).join('')},
+
+  // Network intelligence (src/server/networks.ts): ASN -> hosting | vpn | relay | gateway, refreshed
+  // from public lists by `dossier networks refresh`. Read at query time by the quality tiers, so a
+  // refresh bumps every site's data version.
+  {id:17,name:'network-types',sql:`
+    CREATE TABLE IF NOT EXISTS network_types (
+      asn BIGINT PRIMARY KEY,
+      kind TEXT NOT NULL CHECK (kind IN ('hosting','vpn','relay','gateway')),
+      sources TEXT[] NOT NULL DEFAULT '{}',
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE TABLE IF NOT EXISTS network_sources (
+      source TEXT PRIMARY KEY,
+      ok BOOLEAN NOT NULL,
+      rows INTEGER NOT NULL DEFAULT 0,
+      error TEXT,
+      fetched_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE TRIGGER dossier_network_types_version AFTER INSERT OR UPDATE OR DELETE OR TRUNCATE ON network_types FOR EACH STATEMENT EXECUTE FUNCTION dossier_touch_global_data();
+  `},
+
+  // Last good payload per network feed: a failed or truncated download keeps using it.
+  {id:18,name:'network-sources-last-good',sql:`
+    ALTER TABLE network_sources ADD COLUMN IF NOT EXISTS data JSONB;
+    ALTER TABLE network_sources ADD COLUMN IF NOT EXISTS good_rows INTEGER;
+    ALTER TABLE network_sources ADD COLUMN IF NOT EXISTS good_at TIMESTAMPTZ;
+  `},
+
+  {id:19,name:'native-prospect-events',sql:`
+    ALTER TABLE sends ADD COLUMN IF NOT EXISTS native_updated_at TIMESTAMPTZ;
+    ALTER TABLE sends ADD COLUMN IF NOT EXISTS lead_number TEXT NOT NULL DEFAULT '';
+    ALTER TABLE sends ADD COLUMN IF NOT EXISTS touch_2_due TIMESTAMPTZ;
+    UPDATE sends SET lead_number=send_order WHERE lead_number='';
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_sends_site_id ON sends(site_id,id);
+    CREATE TABLE IF NOT EXISTS prospect_events (
+      id BIGSERIAL PRIMARY KEY,
+      site_id TEXT NOT NULL REFERENCES sites(id),
+      send_id BIGINT,
+      person_key TEXT,
+      at TIMESTAMPTZ NOT NULL,
+      actor TEXT NOT NULL,
+      kind TEXT NOT NULL CHECK (kind IN ('stage','next_step','waiting_on','note','reply','sent','bounce','import')),
+      value JSONB NOT NULL DEFAULT '{}'::jsonb,
+      text TEXT,
+      source TEXT NOT NULL CHECK (source IN ('attio-import','cli','api','m365')),
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      dedupe_key TEXT,
+      FOREIGN KEY (site_id,send_id) REFERENCES sends(site_id,id),
+      UNIQUE (site_id,dedupe_key),
+      CHECK (send_id IS NOT NULL OR person_key IS NOT NULL)
+    );
+    CREATE INDEX IF NOT EXISTS idx_prospect_events_send ON prospect_events(site_id,send_id,at DESC,id DESC);
+    CREATE FUNCTION dossier_immutable_prospect_event() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+      BEGIN RAISE EXCEPTION 'prospect_events is append-only'; END;
+    $$;
+    CREATE TRIGGER prospect_events_immutable BEFORE UPDATE OR DELETE OR TRUNCATE ON prospect_events
+      FOR EACH STATEMENT EXECUTE FUNCTION dossier_immutable_prospect_event();
+  `},
+
 ];
 
 export const LATEST_MIGRATION = MIGRATIONS[MIGRATIONS.length - 1]!.id;

@@ -1,8 +1,11 @@
+import { pageCatalog, pageKey, paths } from '../dashboard/site.js';
+import { resolvedSource } from '../dashboard/source.js';
 import type { Db } from '../db.js';
 import { normPath } from './channel.js';
 import { kpis, loadSegment, pageStats, sectionData, type Kpis, type ReportOpts } from './report.js';
 import { resolveWindow, type Window } from './range.js';
-import { HOW_LABELS, humanize, labeler, lc, segmentCatalog, targetSegments, WHO_LABELS, whoSegment, type Labeler } from './segments.js';
+import { HOW_LABELS, humanize, labeler, lc, segmentCatalog, segmentFacts, targetSegments, WHO_LABELS, whoSegment, type Labeler } from './segments.js';
+import { prospectLens } from './prospects.js';
 import { groupBy, median, ratio } from './stats.js';
 import { CONTACT_CONVERSIONS, firstSessionAt, HUMAN_TIERS, trackingSince, unattachedGoals, type Tier, type Visit, type VisitQuery } from './visits.js';
 
@@ -147,7 +150,10 @@ export function story(v: Visit, L: Labeler) {
     last: new Date(Math.max(v.last, ...v.views.map((p) => p.ts))).toISOString(),
     engaged: v.engaged,
     who: {
-      name: v.linkLabel ?? v.name,
+      // A link or send names the person; outreach names the organization; a source label (an email
+      // signature) names neither.
+      name: (v.sourceLabelled ? null : v.linkLabel) ?? v.prospect?.label ?? v.name,
+      prospect: v.prospect?.label ?? null,
       org: v.org,
       segment: v.who,
       segment_label: WHO_LABELS[v.who],
@@ -155,9 +161,10 @@ export function story(v: Visit, L: Labeler) {
       device: [v.device.type, [v.device.browser, v.device.os].filter((x) => x && x !== 'Other').join(' on ')].filter(Boolean).join(' · '),
       returning: v.returning,
       bot: v.isBot,
+      tier:v.tier, tier_reason:v.tierReason,
       staff: v.staff,
     },
-    source: { channel: v.attribution.channel, source: v.attribution.source, label: sourceLabel(v) },
+    source: { channel: v.attribution.channel, source: v.attribution.source, label: resolvedSource(sourceLabel(v),v.linkCode??null,v.linkLabel), link_id:v.linkId, link_label:v.linkLabel },
     steps: merged,
     conversions: [...v.conversions.keys()].map((t) => L.event(t)),
   };
@@ -171,7 +178,7 @@ async function customTypesFor(db: Db, siteId: string, w: Window, goals: string[]
 
 export async function visits(
   db: Db,
-  o: ReportOpts & { q?: string | null; org?: string | null; page?: string | null; channel?: string | null; group?: string | null; offset?: number; sid?: string | null },
+  o: ReportOpts & { q?: string | null; org?: string | null; page?: string | null; channel?: string | null; group?: string | null; offset?: number; sid?: string | null; pageGroup?:string|null; pathId?:string|null; mode?:string|null },
 ) {
   const { w, first, base, L } = await setup(db, o);
   const custom = await customTypesFor(db, o.siteId, w, o.config.goals.map((g) => g.name));
@@ -182,6 +189,15 @@ export async function visits(
     const p = normPath(o.page);
     list = list.filter((v) => v.views.some((pv) => pv.path === p));
   }
+  const catalog=pageCatalog(o.site.settings.page_groups);
+  if(o.sid)list=list.filter(v=>v.sid===o.sid);
+  if(o.pageGroup)list=list.filter(v=>v.views.some(p=>pageKey(p.path,catalog)===o.pageGroup));
+  if(o.pathId)list=list.filter(v=>{
+    const p=paths([story(v,L)],catalog);
+    return [...p.converting,...p.leaving].some(r=>r.id===o.pathId);
+  });
+  if(o.mode==='deep')list=list.filter(v=>v.views.length>1||(v.engaged??0)>=30);
+  if(o.mode==='converted')list=list.filter(v=>v.conversions.size>0);
   if (o.channel) list = list.filter((v) => v.attribution.channel === o.channel || v.attribution.source === o.channel);
   if (o.q) {
     const q = o.q.toLowerCase();
@@ -191,7 +207,7 @@ export async function visits(
         .some((x) => String(x).toLowerCase().includes(q)),
     );
   }
-  const newest = [...list].sort((a, b) => b.start - a.start);
+  const newest = [...list].sort((a, b) => b.start - a.start || a.sid.localeCompare(b.sid));
   const stat = (vs: Visit[]) => ({
     visits: vs.length,
     people: new Set(vs.map((v) => v.vid)).size,
@@ -264,7 +280,7 @@ export async function segments(db: Db, o: ReportOpts & { focus?: string | null }
   // Segment comparison always starts from everyone; the global segment filter picks the focus instead.
   const { visits: all, truncated } = await loadSegment(db, { ...o, segment: null }, { ...base, from: w.from, to: w.to });
   const catalog = segmentCatalog(targets);
-  const facts = (v: Visit) => ({ who: v.who, how: v.how, returning: v.returning, converted: v.conversions.size > 0 });
+  const facts = segmentFacts;
   const rows = catalog
     .map((s) => {
       const vs = all.filter((v) => s.test(facts(v)));
@@ -537,19 +553,25 @@ async function collectActions(
   if (o.host || o.quality === 'engaged') return set;
   const seg = o.segment ? segmentCatalog(targets).find((x) => x.key === o.segment) : null;
   if (seg && seg.family !== 'who') return set;
-  const keepOrg = (org: string | null) => !seg || seg.test({ who: whoSegment(org), how: 'direct', returning: false, converted: false });
-  const { rows: counts } = await db.query<{ type: string; net_org: string | null; n: number }>(
-    `SELECT type, net_org, COUNT(*)::int AS n FROM events
+  // Unattached server events have no visit, so they are judged by their network: its name, or
+  // (for the target lens) an unattached outreach unit the model credited to a prospect.
+  const lens = seg ? await prospectLens(db, o.site) : null;
+  const keep = (org: string | null, net: string | null) =>
+    !seg || seg.test({ who: whoSegment(org), how: 'direct', returning: false, converted: false, prospect: !!net && !!lens?.nets.has(net) });
+  const { rows: counts } = await db.query<{ type: string; net_org: string | null; net_hash: string | null; n: number }>(
+    `SELECT type, net_org, net_hash, COUNT(*)::int AS n FROM events
       WHERE site_id = $1 AND sid IS NULL AND type = ANY($2::text[]) AND ts > $3::timestamptz AND ts <= $4::timestamptz
         AND ($5::boolean OR staff = false)
-      GROUP BY type, net_org`,
+      GROUP BY type, net_org, net_hash`,
     [o.siteId, types, w.from.toISOString(), w.to.toISOString(), o.includeStaff],
   );
   const orgsKept = new Set<string>();
+  const netsKept = new Set<string>();
   for (const r of counts) {
     const org = r.net_org || null;
-    if (!keepOrg(org)) continue;
-    orgsKept.add(org ?? '');
+    if (!keep(org, r.net_hash)) continue;
+    if (seg && !seg.test({ who: whoSegment(org), how: 'direct', returning: false, converted: false })) netsKept.add(r.net_hash!);
+    else orgsKept.add(org ?? '');
     const x = set.get(r.type)!;
     x.unattachedCount += Number(r.n);
     x.unattachedByOrg.set(org, (x.unattachedByOrg.get(org) ?? 0) + Number(r.n));
@@ -560,9 +582,9 @@ async function collectActions(
       `SELECT ts, type, data, page, source, net_org FROM events
         WHERE site_id = $1 AND sid IS NULL AND type = $2 AND ts > $3::timestamptz AND ts <= $4::timestamptz
           AND ($5::boolean OR staff = false)
-          AND ($6::text[] IS NULL OR COALESCE(net_org, '') = ANY($6::text[]))
+          AND ($6::text[] IS NULL OR COALESCE(net_org, '') = ANY($6::text[]) OR net_hash = ANY($7::text[]))
         ORDER BY ts DESC LIMIT ${UNATTACHED_PREVIEW}`,
-      [o.siteId, type, w.from.toISOString(), w.to.toISOString(), o.includeStaff, seg ? [...orgsKept] : null],
+      [o.siteId, type, w.from.toISOString(), w.to.toISOString(), o.includeStaff, seg ? [...orgsKept] : null, [...netsKept]],
     );
     const list = set.get(type)!.unattached;
     for (const r of rows) {
@@ -896,7 +918,7 @@ export async function brief(db: Db, o: ReportOpts) {
   // 6. What changed: segments that moved most (only with real samples on both sides).
   if (prev && pk) {
     const catalog = segmentCatalog(targets).filter((s) => s.family === 'who' || s.family === 'how');
-    const facts = (v: Visit) => ({ who: v.who, how: v.how, returning: v.returning, converted: v.conversions.size > 0 });
+    const facts = segmentFacts;
     const moves = catalog
       .map((s) => ({ s, a: all.filter((v) => s.test(facts(v))).length, b: prev!.filter((v) => s.test(facts(v))).length }))
       .filter((m) => m.a + m.b >= 15 && Math.max(m.a, m.b) >= 10)
@@ -973,7 +995,9 @@ const now = (o: ReportOpts) => o.now ?? new Date();
 
 const TIER_PHRASES: Record<Tier, string> = {
   bot: 'flagged as bots',
-  datacenter: 'from hosting or VPN networks that never clicked or typed',
+  automated: 'from automated browsers',
+  'email-scanner': 'that matched the likely email-scanner pattern',
+  datacenter: 'from cloud or hosting networks with no real interaction',
   foreign: 'from outside the home countries that never clicked or typed',
   'no-signal': 'that reported no time and no interaction',
   bounced: 'bounced in under 3 seconds',

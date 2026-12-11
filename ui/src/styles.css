@@ -1,0 +1,265 @@
+/* Dossier UI. Crisp neutrals (zinc-like light, near-black dark), one blue accent, a small status set.
+   Chart colors come from the dataviz reference palette and were checked with its validator in both modes:
+   outcome bars magenta / yellow / blue / aqua (adjacent CVD and normal-vision floors pass). */
+@import 'tailwindcss';
+@import '@fontsource-variable/geist';
+@import '@fontsource-variable/geist-mono';
+
+@custom-variant dark (&:where([data-theme='dark'], [data-theme='dark'] *));
+
+:root {
+  --color-paper: #f9f9fb;
+  --color-paper-2: #f2f2f5;
+  --color-paper-3: #e9e9ec;
+  --color-cotton: #ffffff;
+  --color-ink: #18181b;
+  --color-ink-2: #3f3f46;
+  --color-muted: #6b6b74;
+  --color-faint: #71717a;
+  --color-rule: #e8e8ec;
+  --color-rule-2: #dcdce1;
+  --color-accent: #257de0;
+  --color-accent-2: #1b64be;
+  --color-accent-wash: #eaf2fd;
+  --color-focus: #257de0;
+  --color-primary: #18181b;
+  --color-primary-ink: #ffffff;
+  --color-good: #0f7a2a;
+  --color-warn: #a35c00;
+  --color-bad: #c9302c;
+  --color-bar: #3b82f6;
+  --color-bar-soft: #e4e4e8;
+  --color-viz-quick: #d95b7a;
+  --color-viz-read: #b4b4bc;
+  --color-viz-onward: #3b82f6;
+  --color-viz-converted: #0f9f6e;
+  --color-viz-conv: #0f9f6e;
+  --color-header: rgb(249 249 251 / 0.8);
+  --color-badge: #1b64be;
+
+  --font-sans: 'Geist Variable', ui-sans-serif, system-ui, sans-serif;
+  --font-mono: 'Geist Mono Variable', ui-monospace, monospace;
+
+  --radius-card: 10px;
+  --radius-input: 7px;
+  --shadow-pop: 0 0 0 1px rgb(0 0 0 / 0.04), 0 4px 8px -2px rgb(0 0 0 / 0.06), 0 16px 32px -8px rgb(0 0 0 / 0.14);
+  --shadow-seg: 0 0 0 1px rgb(0 0 0 / 0.06), 0 1px 2px rgb(0 0 0 / 0.06);
+  --color-scrim: rgb(9 9 11 / 0.35);
+  --dur-micro: 120ms;
+  --dur-short: 180ms;
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    --color-paper: #0b0b0c;
+    --color-paper-2: #141416;
+    --color-paper-3: #222226;
+    --color-cotton: #1d1d21;
+    --color-ink: #ededef;
+    --color-ink-2: #c8c8ce;
+    --color-muted: #9b9ba4;
+    --color-faint: #858590;
+    --color-rule: #222225;
+    --color-rule-2: #303036;
+    --color-accent: #338ced;
+    --color-accent-2: #6aabf1;
+    --color-accent-wash: rgb(51 140 237 / 0.14);
+    --color-focus: #519ced;
+    --color-primary: #ededef;
+    --color-primary-ink: #0b0b0c;
+    --color-good: #53c556;
+    --color-warn: #f2b33a;
+    --color-bad: #f07474;
+    --color-bar: #3b82f6;
+    --color-bar-soft: #2a2a2f;
+    --color-viz-quick: #c94f6e;
+    --color-viz-read: #4a4a52;
+    --color-viz-onward: #3b82f6;
+    --color-viz-converted: #10b981;
+    --color-viz-conv: #10b981;
+    --color-header: rgb(11 11 12 / 0.75);
+    --color-badge: #1d6ec9;
+    --shadow-pop: 0 0 0 1px rgb(255 255 255 / 0.06), 0 16px 32px -8px rgb(0 0 0 / 0.6);
+    --shadow-seg: 0 0 0 1px rgb(255 255 255 / 0.06), 0 1px 2px rgb(0 0 0 / 0.4);
+    --color-scrim: rgb(0 0 0 / 0.55);
+    color-scheme: dark;
+  }
+}
+:root[data-theme='dark'] {
+  --color-paper: #0b0b0c;
+  --color-paper-2: #141416;
+  --color-paper-3: #222226;
+  --color-cotton: #1d1d21;
+  --color-ink: #ededef;
+  --color-ink-2: #c8c8ce;
+  --color-muted: #9b9ba4;
+  --color-faint: #858590;
+  --color-rule: #222225;
+  --color-rule-2: #303036;
+  --color-accent: #338ced;
+  --color-accent-2: #6aabf1;
+  --color-accent-wash: rgb(51 140 237 / 0.14);
+  --color-focus: #519ced;
+  --color-primary: #ededef;
+  --color-primary-ink: #0b0b0c;
+  --color-good: #53c556;
+  --color-warn: #f2b33a;
+  --color-bad: #f07474;
+  --color-bar: #3b82f6;
+  --color-bar-soft: #2a2a2f;
+  --color-viz-quick: #c94f6e;
+  --color-viz-read: #4a4a52;
+  --color-viz-onward: #3b82f6;
+  --color-viz-converted: #10b981;
+  --color-viz-conv: #10b981;
+  --color-header: rgb(11 11 12 / 0.75);
+  --color-badge: #1d6ec9;
+  --shadow-pop: 0 0 0 1px rgb(255 255 255 / 0.06), 0 16px 32px -8px rgb(0 0 0 / 0.6);
+  --shadow-seg: 0 0 0 1px rgb(255 255 255 / 0.06), 0 1px 2px rgb(0 0 0 / 0.4);
+  --color-scrim: rgb(0 0 0 / 0.55);
+  color-scheme: dark;
+}
+
+@theme inline {
+  --color-paper: var(--color-paper);
+  --color-paper-2: var(--color-paper-2);
+  --color-paper-3: var(--color-paper-3);
+  --color-cotton: var(--color-cotton);
+  --color-ink: var(--color-ink);
+  --color-ink-2: var(--color-ink-2);
+  --color-muted: var(--color-muted);
+  --color-faint: var(--color-faint);
+  --color-rule: var(--color-rule);
+  --color-rule-2: var(--color-rule-2);
+  --color-accent: var(--color-accent);
+  --color-accent-2: var(--color-accent-2);
+  --color-accent-wash: var(--color-accent-wash);
+  --color-primary: var(--color-primary);
+  --color-primary-ink: var(--color-primary-ink);
+  --color-good: var(--color-good);
+  --color-warn: var(--color-warn);
+  --color-bad: var(--color-bad);
+  --color-bar: var(--color-bar);
+  --color-bar-soft: var(--color-bar-soft);
+  --color-viz-quick: var(--color-viz-quick);
+  --color-viz-read: var(--color-viz-read);
+  --color-viz-onward: var(--color-viz-onward);
+  --color-viz-converted: var(--color-viz-converted);
+  --color-viz-conv: var(--color-viz-conv);
+  --color-header: var(--color-header);
+  --color-badge: var(--color-badge);
+  --font-sans: var(--font-sans);
+  --font-mono: var(--font-mono);
+  --text-xs: 0.75rem;
+  --text-xs--line-height: 1rem;
+  --text-sm: 0.8125rem;
+  --text-sm--line-height: 1.25rem;
+  --text-base: 0.875rem;
+  --text-base--line-height: 1.375rem;
+  --text-md: 1rem;
+  --text-md--line-height: 1.5rem;
+  --text-lg: 1.1875rem;
+  --text-lg--line-height: 1.6rem;
+  --text-xl: 1.4375rem;
+  --text-xl--line-height: 1.9rem;
+}
+
+html,
+body {
+  overflow-x: clip;
+}
+html {
+  -webkit-text-size-adjust: 100%;
+  scroll-padding-top: 4.5rem;
+}
+body {
+  margin: 0;
+  background: var(--color-paper);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  font-size: var(--text-base);
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+  font-feature-settings: 'ss01' on;
+  font-variant-numeric: tabular-nums;
+  text-rendering: optimizeLegibility;
+}
+::selection {
+  background: var(--color-accent-wash);
+  color: var(--color-ink);
+}
+:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+  transition: none;
+}
+a {
+  color: inherit;
+  text-decoration: none;
+}
+h1,
+h2,
+h3 {
+  overflow-wrap: break-word;
+  min-width: 0;
+  text-wrap: balance;
+}
+html {
+  scrollbar-color: var(--color-rule-2) transparent;
+}
+.num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+}
+.link {
+  text-decoration: underline;
+  text-decoration-color: var(--color-rule-2);
+  text-underline-offset: 3px;
+  text-decoration-thickness: 1px;
+  transition: text-decoration-color var(--dur-micro) var(--ease-out);
+}
+.link:hover {
+  text-decoration-color: var(--color-accent-2);
+}
+.hatch {
+  background: repeating-linear-gradient(135deg, var(--color-ink-2) 0 1.5px, transparent 1.5px 4px);
+  opacity: 0.55;
+}
+.skeleton {
+  background: linear-gradient(90deg, var(--color-paper-2), var(--color-paper-3), var(--color-paper-2));
+  background-size: 200% 100%;
+  animation: shimmer 1.4s linear infinite;
+  border-radius: 4px;
+}
+@keyframes shimmer {
+  to {
+    background-position: -200% 0;
+  }
+}
+.task-leave {
+  animation: leave var(--dur-short) var(--ease-out) forwards;
+}
+@keyframes pop {
+  from {
+    opacity: 0;
+    transform: scale(0.97);
+  }
+}
+@keyframes leave {
+  to {
+    opacity: 0;
+    transform: translateX(12px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .skeleton,
+  .task-leave {
+    animation: none;
+  }
+  [class*='transition'] {
+    transition-duration: 0ms !important;
+  }
+}

@@ -89,12 +89,15 @@ function cloudflareGeo(req: Request) {
   const h = (name: string) => req.headers.get(name) || null;
   const lat = Number(h('cf-iplatitude'));
   const lon = Number(h('cf-iplongitude'));
+  const tz = h('cf-timezone')?.slice(0, 64) ?? null;
   return {
     city: h('cf-ipcity'),
     region: h('cf-region'),
     country,
     lat: h('cf-iplatitude') && Number.isFinite(lat) ? lat : null,
     lon: h('cf-iplongitude') && Number.isFinite(lon) ? lon : null,
+    // The IP's time zone, compared with the browser's own by the quality tiers.
+    ...(tz ? { tz } : {}),
     source: 'cloudflare',
   };
 }

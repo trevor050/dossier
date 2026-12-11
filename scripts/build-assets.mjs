@@ -2,6 +2,7 @@
 //   src/generated/client-assets.ts  tracker script + lazy recorder/fingerprint chunks (served by /api/collect)
 //   src/generated/admin-assets.ts   dashboard app, styles and replay player (served by /api/admin)
 // Usage: node scripts/build-assets.mjs [--if-missing]
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -15,7 +16,7 @@ const out = join(root, 'src/generated');
 const clientOut = join(out, 'client-assets.ts');
 const adminOut = join(out, 'admin-assets.ts');
 
-if (process.argv.includes('--if-missing') && existsSync(clientOut) && existsSync(adminOut) && existsSync(join(root, 'dashboard/world.gen.ts'))) process.exit(0);
+if (process.argv.includes('--if-missing') && existsSync(clientOut) && existsSync(adminOut) && existsSync(join(root, 'dashboard/world.gen.ts')) && existsSync(join(out, 'next-assets.ts'))) process.exit(0);
 mkdirSync(out, { recursive: true });
 
 // World land outline, projected once at build time (equirectangular, 1000x500).
@@ -90,3 +91,5 @@ console.log(
   `assets: tracker ${kb(tracker.text)}, recorder ${kb(recorder.text)}, fingerprint ${kb(fingerprint.text)}, ` +
     `dashboard ${kb(pick(app, '.js'))} + ${kb(pick(app, '.css'))} css, player ${kb(pick(player, '.js'))}`,
 );
+
+execFileSync(process.execPath, [join(root, 'scripts/build-next-assets.mjs')], { cwd: root, stdio: 'inherit' });

@@ -43,6 +43,15 @@ export type SiteSettings = {
   brand_accent_2?: string;
   /** IANA time zone for day boundaries and times in the dashboard (default: UTC). */
   timezone?: string;
+  /** Suggested task assignee by task kind or group. */
+  task_owners?: Record<string, string>;
+  team_members?: string;
+  /** Sign-in email (Cloudflare Access) to teammate name, when the name can't be read off the email. */
+  team_emails?: Record<string, string>;
+  attio_next_step_attribute?: string;
+  attio_waiting_on_attribute?: string;
+  outreach_wait_business_days?: number;
+  deploy_mapping?: {ignore_titles?:string[];ignore_files?:string[];file_pages?:Array<{prefix:string;page:string}>};
   /** Configured funnels for the Funnels view. */
   funnels?: FunnelDef[];
   /** Outreach: the page recipients open to check that an email really came from you (e.g. `/contacted`). */
@@ -61,7 +70,7 @@ export type SiteSettings = {
   target_words?: string;
   /** Outreach: event names (browser or server) that count as a contact conversion, comma separated. */
   conversion_events?: string;
-  /** Human labels for codes shown in the dashboard: `page:/path`, `event:type`, `section:key`, `value:raw`. */
+  /** Human labels for codes shown in the dashboard: `page:/path`, `event:type`, `section:key`, `value:raw`, `source:<link or utm_campaign code>`. */
   labels?: Record<string, string>;
   /** Content groups: pages matching `match` (exact path, or a prefix ending in `*`) count as `label`. */
   page_groups?: Array<{ label: string; match: string }>;
@@ -69,6 +78,8 @@ export type SiteSettings = {
   target_segments?: string;
   /** ISO country codes the site serves (`US,CA`). Visits from elsewhere with no interaction are not counted as likely humans. */
   home_countries?: string;
+  /** ASNs of the site's own audience networks (`64500,AS64501`), e.g. a district's or town's egress that public lists call hosting. Never excluded for their network. */
+  network_allow?: string;
   /** Store chat text and pre-chat form fields sent by the tracker's `chatCapture` (`?kind=chat`) in the inbox. Default off. */
   chat_capture?: boolean;
 };
@@ -206,6 +217,11 @@ const SETTING_PARSERS: { [K in keyof SiteSettings]-?: (v: unknown) => SiteSettin
     const codes = v.split(',').map((x) => x.trim().toUpperCase()).filter(Boolean);
     return codes.length && codes.length <= 50 && codes.every((c) => /^[A-Z]{2}$/.test(c)) ? codes.join(',') : undefined;
   },
+  network_allow: (v) => {
+    if (typeof v !== 'string') return undefined;
+    const asns = v.split(',').map((x) => x.trim().replace(/^AS/i, '')).filter(Boolean);
+    return asns.length && asns.length <= 200 && asns.every((a) => /^\d{1,10}$/.test(a) && Number(a) > 0 && Number(a) <= 0xffffffff) ? asns.join(',') : undefined;
+  },
   target_segments: (v) => {
     if (typeof v !== 'string') return undefined;
     const keys = v.split(',').map((x) => x.trim()).filter(Boolean);
@@ -216,6 +232,33 @@ const SETTING_PARSERS: { [K in keyof SiteSettings]-?: (v: unknown) => SiteSettin
   intent_pages: (v) =>
     typeof v === 'string' && v.length <= 1000 && /^\s*\/[^,=\s]*(=\d{1,3})?(\s*,\s*\/[^,=\s]*(=\d{1,3})?)*\s*$/.test(v) ? v.trim() : undefined,
   campaign_pages: (v) => (typeof v === 'string' && v.length <= 1000 && /^\s*\/[^,\s]*(\s*,\s*\/[^,\s]*)*\s*$/.test(v) ? v.trim() : undefined),
+  attio_next_step_attribute:(v)=>typeof v==='string'&&/^[a-zA-Z][a-zA-Z0-9_]{0,99}$/.test(v)?v:undefined,
+  attio_waiting_on_attribute:(v)=>typeof v==='string'&&/^[a-zA-Z][a-zA-Z0-9_]{0,99}$/.test(v)?v:undefined,
+  outreach_wait_business_days:(v)=>{const n=numberIn(v,1,60);return n!==undefined&&Number.isInteger(n)?n:undefined;},
+  team_members: (v) => typeof v==='string'&&v.length<=1000&&v.split(',').every(x=>x.trim()&&x.trim().length<=80)?v:undefined,
+  deploy_mapping:(v)=>{
+    const raw=parseJson(v) as SiteSettings['deploy_mapping'];
+    if(!raw||typeof raw!=='object')return undefined;
+    if(raw.ignore_titles&&(!Array.isArray(raw.ignore_titles)||raw.ignore_titles.length>100||raw.ignore_titles.some(x=>typeof x!=='string'||x.length>100)))return undefined;
+    if(raw.ignore_files&&(!Array.isArray(raw.ignore_files)||raw.ignore_files.length>100||raw.ignore_files.some(x=>typeof x!=='string'||x.length>200)))return undefined;
+    if(raw.file_pages&&(!Array.isArray(raw.file_pages)||raw.file_pages.length>100||raw.file_pages.some(x=>typeof x.prefix!=='string'||x.prefix.length>200||typeof x.page!=='string'||!/^\/|^site-wide$/.test(x.page))))return undefined;
+    return raw;
+  },
+  team_emails: (v) => {
+    const raw = parseJson(v);
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+    const entries = Object.entries(raw);
+    if (!entries.length || entries.length > 50 || entries.some(([e, n]) => !e.includes('@') || e.length > 254 || typeof n !== 'string' || !n.trim() || n.length > 80)) return undefined;
+    return Object.fromEntries(entries.map(([e, n]) => [e.toLowerCase(), (n as string).trim()]));
+  },
+  task_owners: (v) => {
+    const raw = parseJson(v);
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+    const entries = Object.entries(raw);
+    const keys = ['outreach','inbox','site','reply','scan','came_back','org_cluster','send_due','sender_check','site_fix','opportunity'];
+    if (!entries.length || entries.some(([k, o]) => !keys.includes(k) || typeof o!=='string' || !o.trim() || o.length>80)) return undefined;
+    return Object.fromEntries(entries) as Record<string, string>;
+  },
   non_cold_arms: (v) => (typeof v === 'string' && v.trim() && v.length <= 1000 && !/[\n\r]/.test(v) ? v.trim() : undefined),
   own_domains: (v) => (typeof v === 'string' && v.length <= 1000 && /^[a-z0-9.,\s-]+$/i.test(v) && v.trim() ? v.trim().toLowerCase() : undefined),
   home_region: (v) => (typeof v === 'string' && /^[A-Za-z]{2}(:[^:,]{1,60}(\|[^:|,]{1,60})*)?$/.test(v.trim()) ? v.trim() : undefined),

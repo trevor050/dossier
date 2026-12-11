@@ -1,3 +1,4 @@
+import {truncateFixture} from './reset-prospect-events.js';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createAdminHandler } from '../src/server/admin/handler.js';
 import { createCollectHandler } from '../src/server/collect.js';
@@ -47,7 +48,7 @@ afterAll(async () => {
 });
 
 beforeEach(async () => {
-  await db.exec(`TRUNCATE visitors, links, identity_edges, session_ips, dossier_salts, team_networks CASCADE`);
+  await truncateFixture(db,`TRUNCATE visitors, links, identity_edges, session_ips, dossier_salts, team_networks CASCADE`);
   clearSaltCache();
 });
 
@@ -302,7 +303,7 @@ describe('upgrading a 0.3 database', () => {
         INSERT INTO identity_edges (a, b, kind, weight, decay_lambda) VALUES ('scid:x', 'vid:old-visitor-1', 'vid_scid', 0.95, 0);
         INSERT INTO dossier_salts (day, salt) VALUES (CURRENT_DATE, 'salt-from-0-3');
       `);
-      expect(await migrate(old)).toEqual(['5_sites-team-server-events', '6_site-analytics', '7_inbox-messages', '8_outreach-campaigns-sends', '9_alert-rules', '10_send-crm-notes', '11_send-manifest-rows']);
+      expect(await migrate(old)).toEqual(['5_sites-team-server-events', '6_site-analytics', '7_inbox-messages', '8_outreach-campaigns-sends', '9_alert-rules', '10_send-crm-notes', '11_send-manifest-rows','12_dashboard-tasks-deploys','13_dashboard-state-lifecycle','14_outreach-waiting','15_site-data-version','16_quiet-data-versions','17_network-types','18_network-sources-last-good','19_native-prospect-events']);
       const { rows } = await old.query<{ t: string; site_id: string }>(`
         SELECT 'visitors' AS t, site_id FROM visitors UNION ALL SELECT 'sessions', site_id FROM sessions
         UNION ALL SELECT 'events', site_id FROM events UNION ALL SELECT 'links', site_id FROM links

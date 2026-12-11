@@ -1,3 +1,4 @@
+import {truncateFixture} from './reset-prospect-events.js';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createAdminHandler } from '../src/server/admin/handler.js';
 import { createCollectHandler } from '../src/server/collect.js';
@@ -26,7 +27,7 @@ beforeAll(async () => {
   admin = createAdminHandler({ db });
 });
 afterAll(() => db.close());
-beforeEach(() => db.exec(`TRUNCATE visitors, links, identity_edges, session_ips CASCADE`));
+beforeEach(() => truncateFixture(db,`TRUNCATE visitors, links, identity_edges, session_ips CASCADE`));
 
 async function post(body: Record<string, unknown>) {
   const res = await collect(
@@ -197,7 +198,7 @@ describe('migration 3 (per-page summaries)', () => {
                 '[{"key":"projects","seconds":30}]', '[{"key":"resume","seconds":9}]', '["/"]', 70),
                ('session-nosummary', 'visitor-old', NOW() - INTERVAL '2 days', '/', NULL, NULL, NULL, NULL, NULL, NULL, NULL);
       `);
-      expect(await migrate(old)).toEqual(['3_per-page-summaries', '4_cookieless-and-notifications', '5_sites-team-server-events', '6_site-analytics', '7_inbox-messages', '8_outreach-campaigns-sends', '9_alert-rules', '10_send-crm-notes', '11_send-manifest-rows']);
+      expect(await migrate(old)).toEqual(['3_per-page-summaries', '4_cookieless-and-notifications', '5_sites-team-server-events', '6_site-analytics', '7_inbox-messages', '8_outreach-campaigns-sends', '9_alert-rules', '10_send-crm-notes', '11_send-manifest-rows','12_dashboard-tasks-deploys','13_dashboard-state-lifecycle','14_outreach-waiting','15_site-data-version','16_quiet-data-versions','17_network-types','18_network-sources-last-good','19_native-prospect-events']);
 
       const { rows } = await old.query<{ sid: string; pvid: string }>(`SELECT sid, pvid FROM session_pages`);
       expect(rows).toEqual([{ sid: 'session-old', pvid: '_legacy' }]);

@@ -1,11 +1,18 @@
-import { renameSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { writeProspect } from '../server/outreach/prospect-state.js';
+import { importAttioSnapshot } from '../server/outreach/attio-snapshot.js';
+import { attioEnabled, diffAttio } from '../server/outreach/crm-reconcile.js';
+import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { createPgDb, databaseUrl, type Db } from '../server/db.js';
 import { assertSchemaReady } from '../server/migrations.js';
 import { AttioClient, AttioListSync, type PushPlan } from '../server/outreach/attio.js';
 import { crmAnalytics, syncFromCrm } from '../server/outreach/crm.js';
 import { getSite, type Site } from '../server/sites.js';
 
-const HELP = `Usage: dossier crm <sync|push> attio --site <id> --list <slug>[,<slug>...] [options]
+const HELP = `Usage: dossier crm <upsert|set|note> --site <id> [--actor <name>] [--file <json>]
+       dossier crm import-attio-snapshot <dir> --site <id> [--list <slug>]
+       dossier crm diff-attio --site <id> --list <slug> [--out <private-json>]
+       dossier crm <sync|push> attio --site <id> --list <slug>[,<slug>...] [options]
 
   sync attio   Pull every entry of the lists (and their people and companies) into sends of
                source attio:<slug>. Stages fill outcome columns (sticky), "Sent at (actual)"
@@ -52,32 +59,113 @@ export async function crmCommand(argv: string[]): Promise<void> {
     console.log(HELP);
     return;
   }
-  if (command !== 'sync' && command !== 'push') fail(`Unknown crm command: ${command}\n\n${HELP}`);
-  if (crm !== 'attio') fail(`Unknown CRM: ${crm ?? '(none)'}. Supported: attio`);
+  const native = ['upsert', 'set', 'note', 'import-attio-snapshot'].includes(command);
+  if (!native && !['sync', 'push', 'diff-attio'].includes(command)) fail(`Unknown crm command: ${command}\n\n${HELP}`);
+  if (!native && !attioEnabled()) {
+    console.log(JSON.stringify({ disabled: true, reason: 'DOSSIER_ATTIO=off' }));
+    return;
+  }
+  if (!native && command !== 'diff-attio' && crm !== 'attio') fail('Supported CRM: attio');
   const siteId = str('site') ?? fail('--site is required');
-  const lists = (str('list') ?? fail('--list is required')).split(',').map((s) => s.trim()).filter(Boolean);
+  const lists = native
+    ? []
+    : (str('list') ?? fail('--list is required'))
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
   const tokenEnv = str('token-env') ?? 'ATTIO_API_KEY';
-  const token = process.env[tokenEnv] ?? '';
-  if (!token) fail(`${tokenEnv} is not set`);
+  const token = native ? '' : (process.env[tokenEnv] ?? '');
+  if (!native && !token) fail(`${tokenEnv} is not set`);
   const url = databaseUrl() ?? fail('DATABASE_URL is not set');
 
   const db = createPgDb(url);
   try {
     await assertSchemaReady(db);
     const site = (await getSite(db, siteId)) ?? fail(`Unknown site: ${siteId}`);
+    if (native) {
+      if (command === 'import-attio-snapshot') {
+        if (!crm) throw new Error('Snapshot directory is required');
+        console.log(JSON.stringify(await importAttioSnapshot(db, site.id, crm, { listSlug: str('list') })));
+      } else {
+        const file = str('file');
+        const raw = file ? readFileSync(file, 'utf8') : await readStdin();
+        if (Buffer.byteLength(raw) > 64 * 1024) throw new Error('CRM JSON exceeds 64 KB');
+        let body: unknown;
+        try {
+          body = JSON.parse(raw);
+        } catch {
+          throw new Error('CRM input must be valid JSON');
+        }
+        if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error('Expected a JSON object');
+        console.log(
+          JSON.stringify(
+            await writeProspect(db, site, command as 'upsert' | 'set' | 'note', body as Record<string, unknown>, {
+              actor: str('actor') ?? 'cli',
+              source: 'cli',
+            }),
+          ),
+        );
+      }
+      return;
+    }
     const client = new AttioClient({ token });
-    if (command === 'sync') await sync(db, site, lists, client, { campaign: str('campaign'), campaignAttribute: str('campaign-attr') }, opts.json === true);
+    if (command === 'diff-attio') {
+      const reports = [];
+      for (const list of lists) {
+        const crm = new AttioListSync({
+          client,
+          listSlug: list,
+          nextStepAttribute: site.settings.attio_next_step_attribute,
+          waitingOnAttribute: site.settings.attio_waiting_on_attribute,
+          notes: false,
+        });
+        reports.push({ list, ...(await diffAttio(db, site.id, await crm.pull())) });
+      }
+      if (str('out')) privateJson(str('out')!, { site: site.id, reports });
+      console.log(
+        JSON.stringify({
+          site: site.id,
+          reports: reports.map((r) => ({
+            ...r,
+            rows: r.rows.map(({ send_id, external_id, fields }) => ({ send_id, external_id, fields })),
+          })),
+        }),
+      );
+      return;
+    }
+    if (command === 'sync')
+      await sync(
+        db,
+        site,
+        lists,
+        client,
+        { campaign: str('campaign'), campaignAttribute: str('campaign-attr') },
+        opts.json === true,
+      );
     else await push(db, site, lists, client, opts.apply === true, str('out'));
   } finally {
     await db.close();
   }
 }
 
-async function sync(db: Db, site: Site, lists: string[], client: AttioClient, map: { campaign?: string; campaignAttribute?: string }, json: boolean) {
+async function sync(
+  db: Db,
+  site: Site,
+  lists: string[],
+  client: AttioClient,
+  map: { campaign?: string; campaignAttribute?: string },
+  json: boolean,
+) {
   const out = [];
   let failed = false;
   for (const list of lists) {
-    const crm = new AttioListSync({ client, listSlug: list, ...map });
+    const crm = new AttioListSync({
+      client,
+      listSlug: list,
+      ...map,
+      nextStepAttribute: site.settings.attio_next_step_attribute,
+      waitingOnAttribute: site.settings.attio_waiting_on_attribute,
+    });
     try {
       const result = await syncFromCrm(db, site.id, crm);
       const summary = {
@@ -89,16 +177,21 @@ async function sync(db: Db, site: Site, lists: string[], client: AttioClient, ma
         updated: result.updated,
         unchanged: result.unchanged,
         adopted: result.adopted ?? 0,
-        skipped: result.skipped,
-        warnings: result.warnings,
-        problems: crm.report.problems,
+        skipped: result.skipped.length,
+        warnings: result.warnings.length,
+        problems: crm.report.problems.length,
         requests: client.requests,
         retries: client.retries,
       };
       out.push(summary);
     } catch (err) {
       failed = true;
-      out.push({ at: new Date().toISOString(), site: site.id, source: crm.source, error: err instanceof Error ? err.message : String(err) });
+      out.push({
+        at: new Date().toISOString(),
+        site: site.id,
+        source: crm.source,
+        error: err instanceof Error ? err.name : 'sync_failed',
+      });
     }
   }
   if (json) console.log(JSON.stringify(out.length === 1 ? out[0] : out));
@@ -107,18 +200,26 @@ async function sync(db: Db, site: Site, lists: string[], client: AttioClient, ma
 }
 
 function printPlan(plan: PushPlan) {
-  console.log(`${plan.source}: ${plan.entries} entries, ${plan.with_signal} with credited visits, ${plan.changes.length} to update`);
+  console.log(
+    `${plan.source}: ${plan.entries} entries, ${plan.with_signal} with credited visits, ${plan.changes.length} to update`,
+  );
   if (plan.missing_attributes.length) console.log(`  attributes to create: ${plan.missing_attributes.join(', ')}`);
-  if (plan.conflicting_attributes.length) console.log(`  CONFLICT (same slug, other type): ${plan.conflicting_attributes.join(', ')}`);
+  if (plan.conflicting_attributes.length)
+    console.log(`  CONFLICT (same slug, other type): ${plan.conflicting_attributes.join(', ')}`);
   if (plan.orphaned) console.log(`  ${plan.orphaned} sends whose entry is gone from the list`);
-  if (plan.cleared_unlinked) console.log(`  ${plan.cleared_unlinked} entries without a live send: their Dossier values are cleared`);
-  for (const c of plan.changes) {
-    const parts = Object.entries(c.changes).map(([k, v]) => `${k.replace(/^dossier_/, '')}: ${JSON.stringify(v.from)} -> ${JSON.stringify(v.to)}`);
-    console.log(`  #${c.lead_number || '?'} ${c.org || c.entry_id}: ${parts.join('; ')}`);
-  }
+  if (plan.cleared_unlinked)
+    console.log(`  ${plan.cleared_unlinked} entries without a live send: their Dossier values are cleared`);
+  for (const c of plan.changes) console.log(JSON.stringify({ entry_id: c.entry_id, fields: Object.keys(c.changes) }));
 }
 
-async function push(db: Db, site: Site, lists: string[], client: AttioClient, apply: boolean, outFile: string | undefined) {
+async function push(
+  db: Db,
+  site: Site,
+  lists: string[],
+  client: AttioClient,
+  apply: boolean,
+  outFile: string | undefined,
+) {
   const plans: PushPlan[] = [];
   for (const list of lists) {
     const crm = new AttioListSync({ client, listSlug: list });
@@ -127,7 +228,15 @@ async function push(db: Db, site: Site, lists: string[], client: AttioClient, ap
     if (apply) {
       const res = await crm.push(rows);
       plans.push(res.plan);
-      console.log(JSON.stringify({ source: crm.source, applied: true, created: res.created, updated: res.updated, failed: res.failed }));
+      console.log(
+        JSON.stringify({
+          source: crm.source,
+          applied: true,
+          created: res.created,
+          updated: res.updated,
+          failed: res.failed.map((f) => ({ externalId: f.externalId })),
+        }),
+      );
       if (res.failed.length) process.exitCode = 1;
     } else {
       const plan = await crm.plan(rows);
@@ -136,9 +245,23 @@ async function push(db: Db, site: Site, lists: string[], client: AttioClient, ap
     }
   }
   if (outFile) {
-    const body = JSON.stringify({ dry_run: !apply, site: site.id, plans }, null, 2) + '\n';
-    const tmp = `${outFile}.tmp`;
-    writeFileSync(tmp, body, { mode: 0o600 });
-    renameSync(tmp, outFile);
+    privateJson(outFile, { dry_run: !apply, site: site.id, plans });
   }
+}
+
+function privateJson(file: string, value: unknown) {
+  const tmp = `${file}.${randomUUID()}.tmp`;
+  writeFileSync(tmp, JSON.stringify(value, null, 2) + '\n', { mode: 0o600, flag: 'wx' });
+  renameSync(tmp, file);
+}
+async function readStdin(): Promise<string> {
+  let size = 0;
+  const chunks: Buffer[] = [];
+  for await (const chunk of process.stdin) {
+    const b = Buffer.from(chunk);
+    size += b.length;
+    if (size > 64 * 1024) throw new Error('CRM JSON exceeds 64 KB');
+    chunks.push(b);
+  }
+  return Buffer.concat(chunks).toString('utf8');
 }

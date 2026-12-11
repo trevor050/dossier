@@ -1,3 +1,11 @@
+import { ProspectInputError } from '../outreach/prospect-state.js';
+import { dataVersion } from '../data-version.js';
+import { NEXT_ASSETS, NEXT_HTML } from '../../generated/next-assets.js';
+import { graphReport, wavesReport, orgReport } from '../dashboard/graph.js';
+import { listTasks, teammateFor, updateTask } from '../dashboard/tasks.js';
+import { listDeploys } from '../dashboard/deploys.js';
+import { compareReport, siteReport } from '../dashboard/site-report.js';
+
 import { ADMIN_ASSETS } from '../../generated/admin-assets.js';
 import { getConfig, MIN_ADMIN_TOKEN_LENGTH, type DossierConfig } from '../config.js';
 import { getDb, type Db } from '../db.js';
@@ -194,10 +202,32 @@ export function createAdminHandler(options: AdminOptions = {}): Handler {
   const jwks = options.jwks ?? defaultJwks;
   return async (req: Request, ctx?: RequestContext) => {
     const url = new URL(req.url, 'http://localhost');
+    const nextAsset = url.searchParams.get('next_asset');
+    if (nextAsset) {
+      const a = NEXT_ASSETS[nextAsset];
+      if(!a)return text('Not found',404);
+      let body=Buffer.from(a.body,'base64');
+      if(/javascript|css/.test(a.type)) {
+        // './?' is a valid module specifier, but drops the final admin path segment.
+        // Resolve it at the serving mount so chunks and CSS fonts stay on this handler.
+        let mount:string;
+        try{mount=url.pathname.split('/').map(p=>encodeURIComponent(decodeURIComponent(p))).join('/');}
+        catch{return text('Invalid asset mount',400);}
+        body=Buffer.from(body.toString().replaceAll('./?next_asset=',mount+'?next_asset='));
+      }
+      return new Response(body,{headers:{'content-type':a.type,'cache-control':'private, max-age=31536000, immutable','x-content-type-options':'nosniff'}});
+    }
     const assetName = url.searchParams.get('asset');
     if (assetName) return asset(assetName);
     const route = url.searchParams.get('api');
-    if (!route) return req.method === 'GET' ? page(demo) : text('Method not allowed', 405);
+    if (!route) {
+      if (req.method !== 'GET') return text('Method not allowed',405);
+      // The React dashboard is the default; `?ui=classic` keeps the previous one reachable.
+      // Signed-out requests get the classic page, which carries the sign-in form.
+      if (url.searchParams.get('ui') === 'classic') return page(demo);
+      const auth = await authenticate(req,getConfig(),demo,jwks);
+      return auth.ok ? new Response(NEXT_HTML.replace('<head>','<head><meta name="dossier-default-site" content="'+(process.env.DOSSIER_DEFAULT_SITE??'default').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';')+'">'),{headers:{...PAGE_HEADERS,'content-type':'text/html; charset=utf-8'}}) : page(demo);
+    }
 
     const base = getConfig();
     const db = options.db ?? getDb();
@@ -263,6 +293,7 @@ export function createAdminHandler(options: AdminOptions = {}): Handler {
 
       // Every data route is scoped to one site (`?site=`, default `default`).
       const siteId = q(url, 'site') ?? DEFAULT_SITE;
+      await dataVersion(db,siteId);
       const site = (await loadSites(db)).find((s) => s.id === siteId);
       if (!site) return json({ error: 'unknown_site' }, { status: 404 });
       const config = siteConfig(base, site);
@@ -273,6 +304,7 @@ export function createAdminHandler(options: AdminOptions = {}): Handler {
           const data = await outreachGet(db, site, route, url);
           return data ? json(data) : json({ error: 'not_found' }, { status: 404 });
         } catch (err) {
+          if (err instanceof ProspectInputError) return json({error:err.message},{status:err.status});
           if (err instanceof OutreachInputError) return json({ error: err.message }, { status: 400 });
           throw err;
         }
@@ -299,6 +331,16 @@ export function createAdminHandler(options: AdminOptions = {}): Handler {
             quality: (['all', 'engaged'] as const).find((x) => x === url.searchParams.get('qt')) ?? 'humans',
           };
           switch (route) {
+            case 'analytics.site': return json(await siteReport(db,opts));
+            case 'analytics.compare': {
+              const at = Date.parse(url.searchParams.get('at') ?? '');
+              const span = Number(url.searchParams.get('days') ?? 14);
+              const path = q(url,'path');
+              if (!Number.isFinite(at) || ![7,14,30].includes(span) || at>Date.now()) return json({error:'invalid comparison window'},{status:400});
+              const known=(await siteReport(db,opts)).pages.map(p=>p.key);
+              if(path&&!known.includes(path))return json({error:'unknown comparison page'},{status:400});
+              return json(await compareReport(db,opts,at,span,path ? [path] : known));
+            }
             case 'analytics.brief':
               return json(await explore.brief(db, opts));
             case 'analytics.visits':
@@ -311,7 +353,7 @@ export function createAdminHandler(options: AdminOptions = {}): Handler {
                   channel: q(url, 'src'),
                   group: q(url, 'group'),
                   offset: Number(url.searchParams.get('offset') ?? 0) || 0,
-                  sid: q(url, 'sid'),
+                  sid: q(url, 'sid'), pageGroup:q(url,'page_group'),pathId:q(url,'path_id'),mode:q(url,'mode'),
                 }),
               );
             case 'analytics.segments':
@@ -348,6 +390,16 @@ export function createAdminHandler(options: AdminOptions = {}): Handler {
           }
         }
         switch (route) {
+          case 'outreach.graph': return json({ ...(await graphReport(db, site)), me: teammateFor(site, auth.email) });
+          case 'waves': return json(await wavesReport(db,site));
+          case 'org': {
+            const key=q(url,'key');
+            if (!key) return json({error:'missing key'},{status:400});
+            const data=await orgReport(db,site,key);
+            return data?json(data):json({error:'not_found'},{status:404});
+          }
+          case 'tasks': return json(await listTasks(db,site));
+          case 'deploys': return json(await listDeploys(db,siteId));
           case 'overview':
             return json(await api.overview(db, config, { ...scope, days: days(url), includeBots }));
           case 'person': {
@@ -415,10 +467,11 @@ export function createAdminHandler(options: AdminOptions = {}): Handler {
 
       if (req.method !== 'POST') return text('Method not allowed', 405);
       if (!sameOrigin(req)) return text('Forbidden', 403);
-      if (demo && ['delete', 'prune', 'settings', 'inbox_delete', 'outreach_import'].includes(route)) {
+      if (demo && ['delete', 'prune', 'settings', 'inbox_delete', 'outreach_import', 'task', 'send', 'prospect.upsert', 'prospect.set', 'prospect.note'].includes(route)) {
         return json({ error: 'Disabled in demo mode' }, { status: 403 });
       }
       const body = await readJsonObject(req, route === 'outreach_import' ? IMPORT_BODY_BYTES : 16_384);
+      if (route === 'task') return json(await updateTask(db,site,body,auth.email ?? (auth.via === 'demo' ? 'demo' : 'token')));
       if (ALERT_POST_ROUTES.includes(route)) {
         if (demo && ALERT_WRITE_ROUTES.includes(route)) return json({ error: 'Disabled in demo mode' }, { status: 403 });
         try {
@@ -431,9 +484,10 @@ export function createAdminHandler(options: AdminOptions = {}): Handler {
       }
       if (OUTREACH_POST_ROUTES.includes(route)) {
         try {
-          const data = await outreachPost(db, site, route, body);
+          const data = await outreachPost(db, site, route, body,{actor:auth.email??'token',source:'api'});
           return data ? json(data) : json({ error: 'not_found' }, { status: 404 });
         } catch (err) {
+          if (err instanceof ProspectInputError) return json({error:err.message},{status:err.status});
           if (err instanceof OutreachInputError) return json({ error: err.message }, { status: 400 });
           throw err;
         }

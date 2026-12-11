@@ -1,6 +1,8 @@
+import { attioEnabled } from './crm-reconcile.js';
+import { normalizeWaitingOn } from './waiting.js';
 import { parseWhen } from '../../outreach/manifest.js';
 import type { CrmSendRecord, CrmSync } from './crm.js';
-import type { CrmNote } from './sends.js';
+import { stageOutcomes, type CrmNote } from './sends.js';
 import type { Tier } from './resolve.js';
 import type { SendAnalytics } from './views.js';
 
@@ -168,6 +170,7 @@ export function retryAfterMs(value: string | null, now: number): number {
 // ---- Attio shapes ----------------------------------------------------------------
 
 type AttioValue = {
+  active_from?: string;
   active_until?: string | null;
   attribute_type?: string;
   value?: unknown;
@@ -185,8 +188,9 @@ export type AttioEntry = {
   parent_record_id: string;
   parent_object?: string;
   entry_values: Values;
+  created_at?:string;
 };
-export type AttioRecord = { id: { record_id: string }; values: Values };
+export type AttioRecord = { web_url?: string; id: { record_id: string }; values: Values };
 export type AttioAttribute = { api_slug: string; title: string; type: string; is_archived?: boolean };
 export type AttioComment = {
   id: { comment_id: string };
@@ -248,6 +252,8 @@ export type AttioMapOptions = {
    * without it falls back to its arm, then the list slug.
    */
   campaignAttribute?: string;
+  nextStepAttribute?: string;
+  waitingOnAttribute?: string;
 };
 
 export type MappedEntry = { record: CrmSendRecord; problems: string[] };
@@ -269,11 +275,29 @@ export function mapEntry(entry: AttioEntry, person: AttioRecord | undefined, com
   const sentRaw = plainValue(ev, 'sent_at');
   const sent = time(sentRaw);
   if (sentRaw !== null && !sent) problems.push(`unreadable sent_at: ${String(sentRaw)}`);
+  const nextSlug=opts.nextStepAttribute??'next_step',waitingSlug=opts.waitingOnAttribute??'waiting_on';
+  const waiting:Partial<CrmSendRecord>={};
+  if(Object.hasOwn(ev,nextSlug))waiting.nextStep=text(plainValue(ev,nextSlug))||null;
+  if(Object.hasOwn(ev,waitingSlug))waiting.waitingOn=normalizeWaitingOn(plainValue(ev,waitingSlug));
+  const nextAt=time(current(ev,nextSlug)?.active_from),waitingAt=time(current(ev,waitingSlug)?.active_from);
+  if(nextAt&&waiting.nextStep!==undefined)waiting.nextStepUpdatedAt=nextAt;
+  if(waitingAt&&waiting.waitingOn!==undefined)waiting.waitingOnUpdatedAt=waitingAt;
   const cv = company?.values ?? {};
+  const fieldTimes:Record<string,string|undefined>={};
+  const clocks:Record<string,string>={stage:'stage',wave:opts.campaignAttribute??'wave',arm:'arm',sender:'sender',lead_number:'lead_number',hook:'hook',planned_at:'scheduled_send',sent_at:'sent_at',replied_at:'replied_at',touch_2_due:'touch_2_due',next_step:nextSlug,waiting_on:waitingSlug};
+  for(const [field,slug]of Object.entries(clocks))fieldTimes[field]=current(ev,slug)?.active_from;
+  for(const field of Object.keys(stageOutcomes(text(plainValue(ev,'stage')))))fieldTimes[field]=fieldTimes.stage;
+  fieldTimes.email=current(pv,'email_addresses')?.active_from;fieldTimes.name=current(pv,'name')?.active_from;fieldTimes.title=current(pv,'job_title')?.active_from;fieldTimes.org=current(cv,'name')?.active_from;
   const domains = currentAll(cv, 'domains').map((d) => text(d.domain)).filter(Boolean);
   return {
     record: {
+      ...waiting,
       externalId: entry.id.entry_id,
+      fieldTimes,
+      leadNumber:lead===null?'':String(lead),
+      touch2Due:Object.hasOwn(ev,'touch_2_due')?time(plainValue(ev,'touch_2_due')):undefined,
+      crmUrl: person?.web_url ?? null,
+      repliedAt: time(plainValue(ev, 'replied_at')),
       email,
       name: text(plainValue(pv, 'name')),
       title: text(plainValue(pv, 'job_title')),
@@ -522,11 +546,13 @@ export class AttioListSync implements CrmSync {
   }
 
   async fetchEntries(): Promise<AttioEntry[]> {
+    if(!attioEnabled())return [];
     this.entries = await this.client.queryAll<AttioEntry>(`/v2/lists/${encodeURIComponent(this.list)}/entries/query`);
     return this.entries;
   }
 
   async pull(): Promise<CrmSendRecord[]> {
+    if(!attioEnabled())return [];
     const entries = await this.fetchEntries();
     const people = await this.records('people', entries.map((e) => e.parent_record_id));
     const companyIds = [...people.values()].flatMap((p) => currentAll(p.values, 'company').map((c) => c.target_record_id ?? '')).filter(Boolean);
@@ -565,12 +591,14 @@ export class AttioListSync implements CrmSync {
   }
 
   async attributes(): Promise<AttioAttribute[]> {
+    if(!attioEnabled())return [];
     const res = await this.client.request<{ data: AttioAttribute[] }>('GET', `/v2/lists/${encodeURIComponent(this.list)}/attributes`);
     return res.data;
   }
 
   /** The diff push would write, without writing. Uses the entries of the last pull when there was one. */
   async plan(rows: readonly SendAnalytics[], now?: Date): Promise<PushPlan> {
+    if(!attioEnabled())return planPush({source:this.source,list:this.list,rows:[],entries:[],attributes:[],now});
     const entries = this.entries.length ? this.entries : await this.fetchEntries();
     const plan = planPush({ source: this.source, list: this.list, rows, entries, attributes: await this.attributes(), now });
     for (const c of plan.changes) c.org = this.orgOf.get(c.entry_id) ?? '';
@@ -580,6 +608,7 @@ export class AttioListSync implements CrmSync {
   /** Create missing Dossier attributes and write the plan. Only ever touches `dossier_*` attributes. */
   async push(rows: SendAnalytics[]): Promise<{ updated: number; failed: Array<{ externalId: string | null; error: string }>; created: string[]; plan: PushPlan }> {
     const plan = await this.plan(rows);
+    if(!attioEnabled())return {updated:0,failed:[],created:[],plan};
     if (plan.conflicting_attributes.length) {
       throw new Error(`attributes ${plan.conflicting_attributes.join(', ')} exist on ${this.list} with another type; rename them in Attio first`);
     }
