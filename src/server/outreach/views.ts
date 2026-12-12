@@ -210,7 +210,7 @@ export type CampaignRow = {
   small_n: boolean;
 };
 
-/** Rollup dimensions. `campaign_arm` = each arm within its campaign (for AenTech, arm within wave). */
+/** Rollup dimensions. `campaign_arm` = each arm within its campaign (arm within wave when waves are campaigns). */
 export type CampaignDimension = RollupBy | 'campaign_arm';
 export const ROLLUP_DIMENSIONS: CampaignDimension[] = ['arm', 'sender', 'sender_domain', 'campaign', 'campaign_arm', 'segment'];
 

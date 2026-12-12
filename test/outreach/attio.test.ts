@@ -96,7 +96,7 @@ async function site(id = 'acme'): Promise<Site> {
 
 const byEmail = async (email: string): Promise<SendRow> => (await listSends(db, 'acme')).find((s) => s.email === email)!;
 
-/** A send manifest for the same people (campaign = arm, like the AenTech wave-1 manifest). */
+/** A send manifest for the same people (campaign = arm, as in a CSV manifest). */
 const manifestCsv = (rows: string[]) => ['token,email,name,org,arm,planned_at,sent_at,towns,domains', ...rows].join('\n');
 const WAVE1 = manifestCsv([
   'patlink1,pat@brindle.example,Pat Doe,Brindle SD,ARM-A,2026-12-09T13:00:00Z,2026-12-09T13:00:00Z,Brindle,brindle-k12.example',
@@ -108,7 +108,7 @@ const WAVE1 = manifestCsv([
 beforeAll(async () => {
   db = await createPgliteDb();
   await migrate(db);
-  await createSite(db, { id: 'acme', hosts: ['acme.example'] });
+  await createSite(db, { id: 'acme', hosts: ['acme.example'], settings: { non_cold_arms: 'RFP-SPEC-REQUEST' } });
 });
 
 afterAll(() => db.close());
@@ -254,7 +254,7 @@ describe('Campaign rollups', () => {
 
   test('per wave and per arm within wave; non-cold arms are shown and matched but out of the rates', async () => {
     const attio = fakeAttio();
-    // Readington-style spec request: sent, replied, arm RFP-SPEC-REQUEST.
+    // A spec request to a buyer: sent, replied, arm RFP-SPEC-REQUEST.
     const sam = attio.entries[3]!;
     (sam.entry_values.arm![0] as any).option.title = 'RFP-SPEC-REQUEST';
     sam.entry_values.sent_at = [{ active_until: null, value: '2026-12-08T21:41:16.000000000Z', attribute_type: 'timestamp' }];
@@ -279,7 +279,7 @@ describe('Campaign rollups', () => {
     await updateSite(db, 'acme', { settings: { non_cold_arms: '-' } });
     const all = campaigns(await buildOutreachModel({ db, site: await site(), now: Date.UTC(2026, 11, 10, 12) }), ALL);
     expect(all.rollups.campaign.find((r) => r.key === 'Wave 1 (Dec 9)')).toMatchObject({ non_cold: 0, rate_base: 5, reply_rate: 0.6 });
-    await updateSite(db, 'acme', { settings: { non_cold_arms: null } as any });
+    await updateSite(db, 'acme', { settings: { non_cold_arms: 'RFP-SPEC-REQUEST' } });
   });
 
   test('without non-cold arms the rollup equals the reference Book.rollup', async () => {
@@ -301,7 +301,7 @@ describe('Campaign rollups', () => {
       expect(mine).toEqual(ref);
     }
     expect(rollupSends(model, attribution, 'campaign').find((r) => r.key === 'Wave 1 (Dec 9)')!.inferred_link_opens).toBe(1);
-    await updateSite(db, 'acme', { settings: { non_cold_arms: null } as any });
+    await updateSite(db, 'acme', { settings: { non_cold_arms: 'RFP-SPEC-REQUEST' } });
   });
 
   test('a visit through a ?o= code takes wave, arm, sender and recipient from its send (no UTMs needed)', async () => {

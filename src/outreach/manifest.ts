@@ -1,6 +1,5 @@
 import { basename, extname } from "node:path";
 
-export const OUR_DOMAINS = new Set(["example.com", "example.net", "example.org"]);
 const FREEMAIL = new Set([
   "gmail.com", "googlemail.com", "yahoo.com", "outlook.com", "hotmail.com", "live.com", "aol.com", "icloud.com",
   "me.com", "msn.com", "comcast.net", "verizon.net", "optonline.net", "protonmail.com", "proton.me",
@@ -23,11 +22,26 @@ export function orgPlaces(org: string): Set<string> {
   return new Set([org, ...org.split("-")].map(orgCore).filter(Boolean));
 }
 
-export function inferSegment(arm = "", org = ""): "school" | "town" | "business" {
+export type Segment = "school" | "town" | "business";
+
+/** Arm-name prefixes that decide a prospect's segment before its organization name, checked in order. */
+export type ArmSegments = ReadonlyArray<readonly [prefix: string, segment: Segment]>;
+
+/** Parse `PREFIX:segment` pairs (comma separated), e.g. `K12:school,TOWN:town`. Invalid pairs are dropped. */
+export function parseArmSegments(value: string | null | undefined): ArmSegments {
+  const out: Array<[string, Segment]> = [];
+  for (const pair of (value ?? "").split(",")) {
+    const [prefix = "", segment = ""] = pair.split(":").map(x => x.trim());
+    const seg = segment.toLowerCase();
+    if (prefix && (seg === "school" || seg === "town" || seg === "business")) out.push([prefix.toUpperCase(), seg]);
+  }
+  return out;
+}
+
+/** A prospect's segment: the first matching arm prefix, else words in the organization name. */
+export function inferSegment(arm = "", org = "", armSegments: ArmSegments = []): Segment {
   const a = arm.toUpperCase();
-  if (a.startsWith("K12")) return "school";
-  if (a.startsWith("TOWN")) return "town";
-  if (a.startsWith("SMB") || a.startsWith("PARTNER")) return "business";
+  for (const [prefix, segment] of armSegments) if (a.startsWith(prefix)) return segment;
   const w = words(org);
   if (w.some(x => SCHOOL_SEGMENT.has(x))) return "school";
   if (w.some(x => TOWN_WORDS.has(x))) return "town";
@@ -42,7 +56,8 @@ export function domainOf(email: string | undefined): string {
 
 export const splitList = (s = "") => s.split(/[;,\s]+/).filter(Boolean);
 export const notesDomains = (s = "") => s.toLowerCase().match(DOMAIN_RE) ?? [];
-export const allowedDomain = (d: string) => Boolean(d) && !OUR_DOMAINS.has(d) && !FREEMAIL.has(d);
+/** A domain that can identify a prospect: not empty, not free mail, not one of the sender's own domains. */
+export const allowedDomain = (d: string, own?: ReadonlySet<string>) => Boolean(d) && !FREEMAIL.has(d) && !own?.has(d);
 export const isChecked = (s = "") => TRUE.has(s.toLowerCase());
 
 const easternOffset = new Intl.DateTimeFormat("en-US", {

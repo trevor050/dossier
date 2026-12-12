@@ -62,10 +62,14 @@ export type SiteSettings = {
   campaign_pages?: string;
   /** Outreach: the sender's own domains, never matched to a prospect, comma separated. */
   own_domains?: string;
-  /** Outreach: arms that are not cold outreach (e.g. a spec request to a buyer), comma separated; `-` = none. Default `RFP-SPEC-REQUEST`. */
+  /** Outreach: arms that are not cold outreach (e.g. a spec request to a buyer), comma separated; `-` = none. Default none. */
   non_cold_arms?: string;
-  /** Outreach: home region for the city signal and forward detection, `US:NJ|New Jersey` (country:regions). */
+  /** Outreach: home region for the city signal and forward detection, `US:VT|Vermont` (country:regions). */
   home_region?: string;
+  /** Outreach: arm-name prefixes that set a prospect's segment, `K12:school,TOWN:town,SMB:business` (checked in order). */
+  arm_segments?: string;
+  /** Outreach: names of shared K-12 networks (e.g. a state research and education network), comma separated. */
+  k12_networks?: string;
   /** Outreach: extra words that mark a network organization as a target account, comma separated. */
   target_words?: string;
   /** Outreach: event names (browser or server) that count as a contact conversion, comma separated. */
@@ -74,7 +78,7 @@ export type SiteSettings = {
   labels?: Record<string, string>;
   /** Content groups: pages matching `match` (exact path, or a prefix ending in `*`) count as `label`. */
   page_groups?: Array<{ label: string; match: string }>;
-  /** Which network segments count as target organizations (default `k12,gov`). */
+  /** Which network segments count as target organizations, e.g. `k12,gov` (default none: only outreach prospects). */
   target_segments?: string;
   /** ISO country codes the site serves (`US,CA`). Visits from elsewhere with no interaction are not counted as likely humans. */
   home_countries?: string;
@@ -82,6 +86,10 @@ export type SiteSettings = {
   network_allow?: string;
   /** Store chat text and pre-chat form fields sent by the tracker's `chatCapture` (`?kind=chat`) in the inbox. Default off. */
   chat_capture?: boolean;
+  /** Hosts only the team opens (a staff or demo copy of the site), comma separated. Alert presets tag or drop their traffic; the beacon-log importer marks networks that open them as team. */
+  staff_hosts?: string;
+  /** Extra words the dashboard writes in capitals when it turns paths and codes into labels (`faq,crm`), comma separated. */
+  acronyms?: string;
 };
 
 export const WHO_SEGMENT_KEYS = ['k12', 'gov', 'higher-ed', 'business', 'isp', 'mobile', 'hosting', 'unknown'] as const;
@@ -262,8 +270,12 @@ const SETTING_PARSERS: { [K in keyof SiteSettings]-?: (v: unknown) => SiteSettin
   non_cold_arms: (v) => (typeof v === 'string' && v.trim() && v.length <= 1000 && !/[\n\r]/.test(v) ? v.trim() : undefined),
   own_domains: (v) => (typeof v === 'string' && v.length <= 1000 && /^[a-z0-9.,\s-]+$/i.test(v) && v.trim() ? v.trim().toLowerCase() : undefined),
   home_region: (v) => (typeof v === 'string' && /^[A-Za-z]{2}(:[^:,]{1,60}(\|[^:|,]{1,60})*)?$/.test(v.trim()) ? v.trim() : undefined),
+  arm_segments: (v) => (typeof v === 'string' && v.length <= 1000 && /^\s*[^:,\s]+\s*:\s*(school|town|business)\s*(,\s*[^:,\s]+\s*:\s*(school|town|business)\s*)*$/i.test(v) ? v.trim() : undefined),
+  k12_networks: (v) => (typeof v === 'string' && v.length <= 1000 && v.trim() && !/[\n\r]/.test(v) ? v.trim() : undefined),
   target_words: (v) => (typeof v === 'string' && v.length <= 1000 && v.trim() ? v.trim() : undefined),
   conversion_events: (v) => (typeof v === 'string' && /^[A-Za-z0-9_:.,\s-]{1,500}$/.test(v) && v.trim() ? v.trim() : undefined),
+  staff_hosts: (v) => (typeof v === 'string' && v.length <= 1000 && /^[a-z0-9.:,\s-]+$/i.test(v) && v.trim() ? v.trim().toLowerCase() : undefined),
+  acronyms: (v) => (typeof v === 'string' && v.length <= 1000 && /^[a-z0-9,\s-]+$/i.test(v) && v.trim() ? v.trim().toLowerCase() : undefined),
 };
 
 function numberIn(v: unknown, min: number, max: number): number | undefined {
@@ -272,6 +284,11 @@ function numberIn(v: unknown, min: number, max: number): number | undefined {
 }
 
 export const SITE_SETTING_KEYS = Object.keys(SETTING_PARSERS) as Array<keyof SiteSettings>;
+
+/** The site's `staff_hosts`, normalized (empty when unset). */
+export function staffHosts(settings: SiteSettings): string[] {
+  return (settings.staff_hosts ?? '').split(',').map((h) => h.trim().toLowerCase()).filter(Boolean);
+}
 
 /** Keep only known keys with valid values. Unknown or invalid keys are dropped (stored JSON is never trusted blindly). */
 export function parseSiteSettings(raw: unknown): SiteSettings {

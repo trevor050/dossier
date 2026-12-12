@@ -3,12 +3,12 @@ import { createPgDb, databaseUrl } from '../server/db.js';
 import { assertSchemaReady } from '../server/migrations.js';
 import { invalidateOutreach } from '../server/outreach/model.js';
 import { getSite } from '../server/sites.js';
-import { AENTECH_TEAM_HOSTS, importAentech, type ImportState } from '../import/aentech.js';
+import { importBeaconLog, type ImportState } from '../import/beacon-log.js';
 
-const HELP = `Usage: dossier import aentech <visits.jsonl> [--inbox <inbox.jsonl>] --site <id> [--state <file>] [--full]
-                                [--team-host <host,...>]
+const HELP = `Usage: dossier import beacon-log <visits.jsonl> [--inbox <inbox.jsonl>] --site <id> [--state <file>] [--full]
+                                   [--team-host <host,...>]
 
-Imports the archive of AenTech's homegrown pipeline (visits-report.py): every [visit] line
+Imports the JSONL archive of a homegrown beacon pipeline: every [visit] line
 (views, leaves, clicks, sections, vitals, chat, scans, scanner lookups, contacts) and every
 [inbox] line (forms, chat messages). Safe to re-run and to run on a schedule: lines are keyed
 by their exact text, and only sessions with new lines are rebuilt.
@@ -18,8 +18,8 @@ by their exact text, and only sessions with new lines are rebuilt.
   --state <file>     Where the read offsets are kept between runs (default: <visits.jsonl>.dossier.json).
                      Without it every run re-reads from the start (still idempotent, just slower).
   --full             Ignore the saved offsets and rebuild every session.
-  --team-host <h>    Hosts only the team can open (default ${AENTECH_TEAM_HOSTS.join(',')}). A network that
-                     opened one on a UTC day is a team network that day.
+  --team-host <h>    Hosts only the team can open (default: the site's staff_hosts setting). A
+                     network that opened one on a UTC day is a team network that day.
 
 Needs DATABASE_URL.`;
 
@@ -29,11 +29,15 @@ function opt(argv: string[], name: string): string | undefined {
   return v === undefined || v.startsWith('--') ? undefined : v;
 }
 
+/** Source names: `beacon-log`, plus the earlier name of the same format (kept so existing schedules keep working). */
+const SOURCES = new Set(['beacon-log', 'aentech']);
+
 export async function importCommand(argv: string[]): Promise<void> {
   const [source, visitsPath] = argv;
-  if (source !== 'aentech' || !visitsPath || argv.includes('--help') || argv.includes('-h')) {
+  const known = source !== undefined && SOURCES.has(source);
+  if (!known || !visitsPath || argv.includes('--help') || argv.includes('-h')) {
     console.log(HELP);
-    if (source !== 'aentech' && source !== undefined && source !== '--help' && source !== '-h') process.exitCode = 1;
+    if (!known && source !== undefined && source !== '--help' && source !== '-h') process.exitCode = 1;
     return;
   }
   const siteId = opt(argv, 'site');
@@ -60,7 +64,7 @@ export async function importCommand(argv: string[]): Promise<void> {
     const visits = readFileSync(visitsPath, 'utf8');
     const inbox = inboxPath ? (existsSync(inboxPath) ? readFileSync(inboxPath, 'utf8') : '') : null;
     const started = Date.now();
-    const { state, stats } = await importAentech(db, site, { visits, inbox }, prev, {
+    const { state, stats } = await importBeaconLog(db, site, { visits, inbox }, prev, {
       full: argv.includes('--full'),
       teamHosts,
       log: (m) => console.error(m),

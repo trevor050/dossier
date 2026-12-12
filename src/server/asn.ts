@@ -108,7 +108,7 @@ function softenCaps(name: string) {
  * Turns a registry AS description into a readable organization name.
  *   "CLOUDFLARENET - Cloudflare, Inc."          -> "Cloudflare, Inc."
  *   "HALLHOST-AS Warren Hall"  (RIPE style)     -> "Warren Hall"
- *   "FERNBROOK-PUBLIC-SCHOOLS - Fernbrook Board of Education, US" -> "Fernbrook Board of Education"
+ *   "EXAMPLE-PUBLIC-SCHOOLS - Example Board of Education, US" -> "Example Board of Education"
  *   "WILPATERSON - WILLIAM PATERSON UNIVERSITY" -> "William Paterson University"
  */
 export function normalizeOrgName(raw: string, country?: string): string | undefined {

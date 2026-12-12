@@ -335,21 +335,21 @@ describe('link and opt-out parameters', () => {
   it('keeps the opt-out in a first-party cookie the site server can read, and honors it', async () => {
     setUrl('/?isteam');
     const writes = await writesDuring(() => {
-      expect(start({ persist: 'none', optOutParams: ['isteam'], optOutCookie: 'aen_staff' }).enabled).toBe(false);
+      expect(start({ persist: 'none', optOutParams: ['isteam'], optOutCookie: 'team_staff' }).enabled).toBe(false);
       handle = null;
     });
-    expect(writes).toEqual(['cookie:aen_staff']); // the one write, and not to localStorage
-    expect(document.cookie).toContain('aen_staff=1');
+    expect(writes).toEqual(['cookie:team_staff']); // the one write, and not to localStorage
+    expect(document.cookie).toContain('team_staff=1');
     expect(localStorage.length).toBe(0);
 
     // Set by the site itself (e.g. its staff login): the tracker stays off.
     setUrl('/');
-    expect(start({ optOutCookie: 'aen_staff' }).enabled).toBe(false);
+    expect(start({ optOutCookie: 'team_staff' }).enabled).toBe(false);
     handle = null;
 
     setUrl('/?isteam=off');
-    expect(start({ persist: 'none', optOutParams: ['isteam'], optOutCookie: 'aen_staff' }).enabled).toBe(true);
-    expect(document.cookie).not.toContain('aen_staff=1');
+    expect(start({ persist: 'none', optOutParams: ['isteam'], optOutCookie: 'team_staff' }).enabled).toBe(true);
+    expect(document.cookie).not.toContain('team_staff=1');
   });
 });
 
@@ -364,7 +364,7 @@ describe('anonymous modes write nothing with every new feature on', () => {
       document.body.innerHTML = '<form id="f"><input name="a"></form>';
       setUrl('/missing');
       const writes = await writesDuring(async () => {
-        start({ persist, vitals: true, forms: true, chatCapture: true, optOutParams: ['isteam'], optOutCookie: 'aen_staff' });
+        start({ persist, vitals: true, forms: true, chatCapture: true, optOutParams: ['isteam'], optOutCookie: 'team_staff' });
         document.querySelector('input')!.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
         document.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true }));
         window.dispatchEvent(new ErrorEvent('error', { message: 'boom', filename: '/a.js', lineno: 1 }));

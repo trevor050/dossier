@@ -216,9 +216,9 @@ for (const engine of ['PGlite',...(process.env.DOSSIER_TEST_PG?['Postgres']:[])]
     const updated=await updateSite(db,other.id,{settings:{task_owners:{reply:'Alex'},team_members:'Alex,Sam',page_groups:[{label:'Products',match:'/products/*'}],deploy_mapping:{ignore_titles:['Internal only'],file_pages:[{prefix:'src/catalog',page:'/products/*'}]}}});
     expect(updated.settings.task_owners?.reply).toBe('Alex');
     await db.query(`INSERT INTO task_state(site_id,task_id,owner,updated_by,task) VALUES($1,'arbitrary-team','Alex','test','{}')`,[other.id]);
-    process.env.DOSSIER_DEFAULT_SITE='aentech</script>';
+    process.env.DOSSIER_DEFAULT_SITE='acme</script>';
     const response=await admin(new Request('https://next.example/api/admin?ui=next',{headers:{authorization:`Bearer ${TOKEN}`}}));
-    const html=await response.text();expect(html).toContain('aentech&#60;/script&#62;');expect(html).toContain('name="dossier-default-site"');expect(html).not.toContain('<script>window.');expect(html).not.toContain('aentech</script>');
+    const html=await response.text();expect(html).toContain('acme&#60;/script&#62;');expect(html).toContain('name="dossier-default-site"');expect(html).not.toContain('<script>window.');expect(html).not.toContain('acme</script>');
     delete process.env.DOSSIER_DEFAULT_SITE;
   });
   it('returns 400 for malformed asset mounts without throwing',async()=>{
@@ -270,6 +270,15 @@ describe('reference rule boundaries',()=>{
     expect(dayKey(addBusinessDays(Date.parse('2026-03-06T23:00:00Z'),1,'America/New_York'),'America/New_York')).toBe('2026-03-09');
     const graph=buildGraph([],[],[]);
     expect(deriveTasks({graph,sends:[],signals:[],prospects:[],inbox:[],campaigns:null,content:null,overview:null,quality:null,siteHosts:[],timezone:'Pacific/Auckland'})).toEqual({tasks:[],upcoming:[]});
+  });
+  it('signs inbox reply drafts with the configured inbox owner, unsigned without one',()=>{
+    const ref=Date.parse('2026-12-09T15:00:00Z');
+    const msg={key:'m:1',kind:'form',at:new Date(ref-3_600_000).toISOString(),name:'Pat Doe',email:'pat@example.test',org:null,network_org:null,phone:null,topic_label:'Contact',subject:null,preview:'Hello',delivery:'sent',staff:false,page:'/contact',host:'www.example.test'};
+    const input=(signer:string|null)=>({graph:buildGraph([],[],[]),sends:[],signals:[],prospects:[],inbox:[msg],campaigns:null,content:null,overview:null,quality:null,siteHosts:['www.example.test'],siteName:'Example Co',timezone:'America/New_York',ref,inboxSigner:signer}) as unknown as Parameters<typeof deriveTasks>[0];
+    const draft=(signer:string|null)=>deriveTasks(input(signer)).tasks.find(t=>t.kind==='inbox')!.draft!;
+    expect(draft('Blake').body.endsWith('\n\nBest,\nBlake')).toBe(true);
+    expect(draft(null).body.endsWith('\n\nBest,')).toBe(true);
+    expect(draft(null).subject).toBe('Re: your message to Example Co');
   });
   it('distinguishes insight subjects while normalizing volatile error counters and addresses',()=>{
     const input={graph:buildGraph([],[],[]),sends:[],signals:[],prospects:[],inbox:[],campaigns:null,content:null,quality:null,siteHosts:[],overview:{insights:[

@@ -7,7 +7,7 @@ import { alertsMode, runAlerts } from './engine.js';
 
 export { alertsMode, runAlerts, loadRules, saveRule, deleteRule, testRule, listDeliveries } from './engine.js';
 export type { AlertsMode, RuleRow, DeliveryRow, RunSummary } from './engine.js';
-export { installPreset, presetRules, PRESETS } from './defaults.js';
+export { installPreset, presetFor, presetRules, PRESETS } from './defaults.js';
 export { detectMoments } from './detect.js';
 export type { Moment } from './detect.js';
 export { parseSpec, SpecError, TRIGGER_TYPES, TRIGGER_LABELS } from './spec.js';

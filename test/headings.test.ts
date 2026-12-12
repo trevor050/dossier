@@ -7,15 +7,15 @@ import { createHeadingTracker, headingKey, locateSection, sectionAt, slugifyHead
 const mark = (top: number, level: number, key: string): HeadingMark => ({ top, level, key, label: key });
 
 describe('splitSections', () => {
-  const page = [mark(0, 1, 'title'), mark(100, 2, 'work'), mark(300, 3, 'honorly'), mark(500, 3, 'ulmcode'), mark(800, 2, 'about'), mark(1000, 3, 'photo')];
+  const page = [mark(0, 1, 'title'), mark(100, 2, 'work'), mark(300, 3, 'acme'), mark(500, 3, 'widgets'), mark(800, 2, 'about'), mark(1000, 3, 'photo')];
   const sections = splitSections(page, 1400);
   const end = (key: string) => sections.find((s) => s.key === key)!.end;
 
   it('ends each section at the next heading of the same or higher level', () => {
     expect(end('title')).toBe(1400); // nothing at level 1 follows
     expect(end('work')).toBe(800); // the next h2
-    expect(end('honorly')).toBe(500); // the next h3
-    expect(end('ulmcode')).toBe(800); // an h2 ends an h3 too
+    expect(end('acme')).toBe(500); // the next h3
+    expect(end('widgets')).toBe(800); // an h2 ends an h3 too
     expect(end('photo')).toBe(1400); // the last one runs to the bottom of the content
   });
 
@@ -28,8 +28,8 @@ describe('splitSections', () => {
     expect(at(-10)).toBeNull(); // above the first heading
     expect(at(50)).toBe('title');
     expect(at(150)).toBe('work'); // inside work, before its first h3
-    expect(at(300)).toBe('honorly'); // a heading's own line belongs to it
-    expect(at(799)).toBe('ulmcode');
+    expect(at(300)).toBe('acme'); // a heading's own line belongs to it
+    expect(at(799)).toBe('widgets');
     expect(at(800)).toBe('about');
     expect(at(1399)).toBe('photo');
     expect(at(1400)).toBeNull(); // past the end of the content (footer)
@@ -104,9 +104,9 @@ function scrollTo(y: number) {
 const PAGE = `
   <header><h2 data-top="0">Site name</h2></header>
   <main data-top="0" data-height="3000">
-    <h1 data-top="100" id="hero">Trevor Rosato</h1>
+    <h1 data-top="100" id="hero">Jordan Example</h1>
     <h2 data-top="1000">What I am working on</h2>
-    <h3 data-top="1400">HonorlyAI</h3>
+    <h3 data-top="1400">Acme Labs</h3>
     <h2 data-top="2000" data-dossier-ignore>Ignored heading</h2>
     <div data-dossier-ignore><h2 data-top="2100">Also ignored</h2></div>
     <h2 data-top="2400">About</h2>
@@ -125,14 +125,14 @@ describe('heading tracker', () => {
 
   it('reads headings inside main, skips ignored ones, and follows the reading line (40% down)', () => {
     const t = createHeadingTracker(window);
-    expect(t.count()).toBe(4); // hero, working on, honorly, about
-    expect(t.current()).toEqual({ key: 'hero', label: 'Trevor Rosato' }); // line at 400
+    expect(t.count()).toBe(4); // hero, working on, acme, about
+    expect(t.current()).toEqual({ key: 'hero', label: 'Jordan Example' }); // line at 400
     scrollTo(700); // line at 1100
     expect(t.current()).toEqual({ key: 'what-i-am-working-on', label: 'What I am working on' });
     scrollTo(1100); // line at 1500
-    expect(t.current()).toEqual({ key: 'honorlyai', label: 'HonorlyAI' });
+    expect(t.current()).toEqual({ key: 'acme-labs', label: 'Acme Labs' });
     scrollTo(1700); // line at 2100: ignored headings do not start sections
-    expect(t.current()?.key).toBe('honorlyai');
+    expect(t.current()?.key).toBe('acme-labs');
     scrollTo(2700); // line at 3100: below main, in the footer, still counts for the last section
     expect(t.current()).toEqual({ key: 'about', label: 'About' });
     t.stop();
@@ -210,10 +210,10 @@ describe('initDossier sections fallback', () => {
     await handle.flush();
     expect(lastSummary().sections).toEqual([
       { key: 'what-i-am-working-on', seconds: 20, label: 'What I am working on' },
-      { key: 'hero', seconds: 10, label: 'Trevor Rosato' },
+      { key: 'hero', seconds: 10, label: 'Jordan Example' },
     ]);
     const views = sent.flatMap((b) => (b.events as Array<{ type: string; data: Record<string, unknown> }>) ?? []).filter((e) => e.type === 'section_view');
-    expect(views[0]!.data).toEqual({ section: 'hero', label: 'Trevor Rosato' });
+    expect(views[0]!.data).toEqual({ section: 'hero', label: 'Jordan Example' });
   });
 
   /** happy-dom never calls IntersectionObserver back: report every observed element as on screen. */
@@ -255,7 +255,7 @@ describe('initDossier sections fallback', () => {
     handle = initDossier({ persist: 'none' }); // default selector matches only section#links
     present(10); // line at 400: the hero heading, since #links is not on the reading line
     await handle.flush();
-    expect(lastSummary().sections).toEqual([{ key: 'hero', seconds: 10, label: 'Trevor Rosato' }]);
+    expect(lastSummary().sections).toEqual([{ key: 'hero', seconds: 10, label: 'Jordan Example' }]);
     expect(warn).toHaveBeenCalledTimes(1);
     expect(String(warn.mock.calls[0]![0])).toContain('section[id]');
     warn.mockRestore();

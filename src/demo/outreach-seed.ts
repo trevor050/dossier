@@ -34,7 +34,7 @@ const TOWNS = [
 ];
 const FIRST = ['Avery', 'Rowan', 'Sam', 'Jamie', 'Morgan', 'Dana', 'Casey', 'Riley', 'Lee', 'Pat', 'Jo', 'Kim', 'Quinn', 'Reese', 'Drew', 'Sky', 'Taylor', 'Jordan', 'Alex', 'Robin'];
 const LAST = ['Quinn', 'Pike', 'Ortiz', 'Reyes', 'Lee', 'Quill', 'Holt', 'Fenn', 'Marsh', 'Dorn', 'Arden', 'Vale', 'Okafor', 'Novak', 'Brandt', 'Sato', 'Lindqvist', 'Moreau', 'Haddad', 'Kowal'];
-const COUNTIES = ['Morris', 'Sussex', 'Warren', 'Essex', 'Union', 'Hunterdon', 'Bergen'];
+const COUNTIES = ['Ashby', 'Brookline', 'Calloway', 'Dunford', 'Eastmere', 'Fairhaven', 'Glenrock'];
 
 type DemoSend = SendInput & { town: string; key: string };
 
@@ -45,7 +45,7 @@ function buildSends(now: number): DemoSend[] {
   const plan: Array<{ campaign: string; arms: string[]; segment: string; org: (t: string) => string; title: string; page: string }> = [
     { campaign: 'dec-k12', arms: ['K12-A-Dollar', 'K12-B-Signal'], segment: 'school', org: (t) => `${t} Valley Regional Schools`, title: 'Business Administrator', page: '/k12-offer' },
     { campaign: 'dec-towns', arms: ['TOWN-A-Pilot', 'TOWN-B-Checklist'], segment: 'town', org: (t) => `Township of ${t}`, title: 'Municipal Clerk', page: '/towns-offer' },
-    { campaign: 'dec-biz', arms: ['SMB-A-DMARC'], segment: 'business', org: (t) => `${t} Dental Group`, title: 'Practice Manager', page: '/' },
+    { campaign: 'dec-biz', arms: ['SMB-A-Email'], segment: 'business', org: (t) => `${t} Dental Group`, title: 'Practice Manager', page: '/' },
   ];
   const senders = ['alex@northwind-mail.example', 'sam@northwind-mail.example', 'alex@northwindsec.example'];
   let n = 0;

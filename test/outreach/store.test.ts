@@ -9,7 +9,7 @@ import { buildOutreachModel, invalidateOutreach } from '../../src/server/outreac
 import { bookFromSends, importSends, listSends } from '../../src/server/outreach/sends.js';
 import { accountDetail, accounts, campaigns, hot, prospectDetail, prospects } from '../../src/server/outreach/views.js';
 import { createSite, getSite, invalidateSites, updateSite, type Site } from '../../src/server/sites.js';
-import { at, ev, fixture, manifest, manifestName } from './helpers.js';
+import { ARM_SEGMENTS, at, BOOK_OPTIONS, ev, fixture, manifest, manifestName, OWN_DOMAINS, STAFF_HOST } from './helpers.js';
 import { storeEvents } from './store-helpers.js';
 
 const TOKEN = 'test-admin-token-0123456789';
@@ -77,7 +77,7 @@ describe('import', () => {
     const { m, o } = await importFixtures();
     expect(m).toMatchObject({ rows: 13, created: 12, updated: 0, unchanged: 0 });
     expect(m.skipped).toEqual([{ row: 10, reason: 'no email and no token' }]);
-    expect(m.campaigns.sort()).toEqual(['TOWN-PILOT', 'K12-A-Dollar', 'K12-B-LiveSignal', 'SMB-A-DMARC', 'DIRECT-1A']);
+    expect(m.campaigns.sort()).toEqual(['DIRECT-1A', 'K12-A-Offer', 'K12-B-Signal', 'SMB-A-Email', 'TOWN-PILOT']);
     expect(o.created).toBe(7);
     expect(o.links.map((l) => l.token).sort()).toEqual(Object.keys(fixtureMap()).sort());
 
@@ -121,8 +121,8 @@ describe('import', () => {
 
   test('stored sends build the same prospects as the reference loader', async () => {
     await importSends(db, 'acme', { filename: manifestName, csv: fixture(manifestName) });
-    const mine = bookFromSends(await listSends(db, 'acme'), { ownDomains: ['example.com', 'example.net', 'example.org'] });
-    const ref = Book.load({}, [manifest()]);
+    const mine = bookFromSends(await listSends(db, 'acme'), { ownDomains: OWN_DOMAINS, armSegments: ARM_SEGMENTS });
+    const ref = Book.load({}, [manifest()], { ownDomains: OWN_DOMAINS, armSegments: ARM_SEGMENTS });
     const strip = (b: Book) =>
       b.prospects
         .map((p) => {
@@ -137,19 +137,21 @@ describe('import', () => {
 describe('attribution on stored events', () => {
   test('matches the matcher run directly on the same events (fixture log)', async () => {
     await importFixtures();
-    // The reference's built-in AenTech defaults, as site settings.
+    // Outreach settings a sender like this would configure.
     await updateSite(db, 'acme', {
       settings: {
-        campaign_pages: '/k12-deductible,/towns-deductible,/contacted,/scan,/packages,/procurement',
-        own_domains: 'example.com,example.net,example.org',
+        campaign_pages: '/k12-offer,/towns-offer,/contacted,/scan,/packages,/procurement',
+        own_domains: 'ourco.example,ourco-mail.example,ourco-tech.example',
         home_region: 'US:NJ|New Jersey',
+        arm_segments: 'K12:school,TOWN:town,SMB:business,PARTNER:business',
+        k12_networks: 'EduNet',
       },
     });
     const events = fixtureEvents();
-    const staff = staffNetworks(events);
+    const staff = staffNetworks(events, [STAFF_HOST]);
     await storeEvents(db, 'acme', events, { staffKeys: staff, links: new Set(Object.keys(fixtureMap())) });
 
-    const ref = Book.load(fixtureMap(), [manifest()]);
+    const ref = Book.load(fixtureMap(), [manifest()], BOOK_OPTIONS);
     const expected = byEmail(ref, ref.attributeAll(events));
     const model = await buildOutreachModel({ db, site: await site(), now: NOW });
     const mine = byEmail(model.book, model.book.attributeAll(await reloadEvents(model)));
@@ -166,7 +168,7 @@ describe('attribution on stored events', () => {
       'acme',
       [
         // A tokened visit to the contact page, then a contact form sent by the backend.
-        ev(at(9, 15), { s: 'sess-token', n: 'nh_a', p: '/towns-deductible', q: `o=h7t2pq4c`, city: 'Hamilton', rg: 'NJ' }),
+        ev(at(9, 15), { s: 'sess-token', n: 'nh_a', p: '/towns-offer', q: `o=h7t2pq4c`, city: 'Larkspur', rg: 'NJ' }),
         ev(at(9, 15, 2), { s: 'sess-token', n: 'nh_a', p: '/contact' }),
         ev(at(9, 15, 5), { k: 'contact', s: 'sess-token', n: 'nh_a', p: '/contact', e: 'general' }),
         // A scan of Fernbrook's own domain from an unattached server event, after the send.
@@ -190,22 +192,22 @@ describe('attribution on stored events', () => {
 
     const p = prospects(model, ALL);
     const byOrg = Object.fromEntries(p.prospects.map((r) => [r.org, r]));
-    expect(byOrg['Township of Halden']!.confidence).toBeGreaterThanOrEqual(0.99);
-    expect(byOrg['Township of Halden']).toMatchObject({ link_opened: true, conv: ['contact'], intent: 3 });
-    expect(byOrg['Township of Halden']!.reasons[0]).toContain('their link was opened');
+    expect(byOrg['Township of Larkspur']!.confidence).toBeGreaterThanOrEqual(0.99);
+    expect(byOrg['Township of Larkspur']).toMatchObject({ link_opened: true, conv: ['contact'], intent: 3 });
+    expect(byOrg['Township of Larkspur']!.reasons[0]).toContain('their link was opened');
     expect(byOrg['Fernbrook School District']?.confidence).toBeGreaterThanOrEqual(0.95);
     expect(byOrg['Harlow Twp']).toMatchObject({ confidence: 0.85, sender_check: true, link_opened: false });
-    expect(byOrg['Fernbrook Public Schools']).toBeUndefined();
+    expect(byOrg['Glenhurst Public Schools']).toBeUndefined();
     expect(byOrg['Ruiz Law LLC']).toBeUndefined();
     expect(p.not_counted).toEqual([
       expect.objectContaining({ why: 'unconfirmed', candidates: [expect.objectContaining({ label: 'Lee Marsh, Tarrow Borough School District' })] }),
     ]);
 
-    // Lead score: /towns-deductible (+1 other), /contact (+10), contact (+40), engaged 30 s (+1).
-    expect(byOrg['Township of Halden']!.score).toBe(52);
+    // Lead score: /towns-offer (+1 other), /contact (+10), contact (+40), engaged 30 s (+1).
+    expect(byOrg['Township of Larkspur']!.score).toBe(52);
 
-    const detail = prospectDetail(model, byOrg['Township of Halden']!.pid)!;
-    expect(detail.visits[0]!.timeline.map((t) => t.text)).toEqual(['Viewed /towns-deductible', 'Viewed /contact', 'Contact: contact from /contact']);
+    const detail = prospectDetail(model, byOrg['Township of Larkspur']!.pid)!;
+    expect(detail.visits[0]!.timeline.map((t) => t.text)).toEqual(['Viewed /towns-offer', 'Viewed /contact', 'Contact: contact from /contact']);
     expect(detail.sends).toHaveLength(1);
 
     const c = campaigns(model, ALL);

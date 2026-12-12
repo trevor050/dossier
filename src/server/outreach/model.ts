@@ -1,7 +1,7 @@
 import { dataVersion } from '../data-version.js';
 import { invalidateDashboard } from '../dashboard/cache.js';
 import type { HomeRegion, Prospect, RollupBy, Send } from '../../outreach/index.js';
-import { sendKey, units } from '../../outreach/index.js';
+import { parseArmSegments, sendKey, units } from '../../outreach/index.js';
 import type { Db } from '../db.js';
 import type { Site } from '../sites.js';
 import { DEFAULT_CONVERSION_EVENTS, loadOutreachEvents, loadSessions, type DossierEvent, type SessionInfo } from './adapter.js';
@@ -97,11 +97,9 @@ export type OutreachModel = {
   nonColdArms: ReadonlySet<string>;
 };
 
-/** Arms that are not cold outreach unless the site says otherwise (`non_cold_arms`, `-` for none). */
-export const DEFAULT_NON_COLD_ARMS = 'RFP-SPEC-REQUEST';
-
+/** Arms that are not cold outreach (`non_cold_arms`; unset or `-` = none). */
 export function nonColdArmsOf(setting: string | undefined): Set<string> {
-  const v = setting ?? DEFAULT_NON_COLD_ARMS;
+  const v = setting ?? '';
   return new Set(v.trim() === '-' ? [] : listSetting(v).map((a) => a.toLowerCase()));
 }
 
@@ -164,6 +162,8 @@ export async function buildOutreachModel({ db, site, now = Date.now() }: BuildIn
     campaignPages,
     ownDomains: listSetting(settings.own_domains),
     homeRegion: homeRegionOf(settings.home_region),
+    armSegments: parseArmSegments(settings.arm_segments),
+    k12Networks: listSetting(settings.k12_networks),
   });
   const rowsById = new Map(sends.map((r) => [r.id, r]));
   const sendIndex: OutreachModel['sendIndex'] = new Map();

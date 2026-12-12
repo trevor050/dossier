@@ -52,8 +52,8 @@ export type Visit = {
   /**
    * `width`: screen width, else viewport (display and the email-scanner pattern). `screen` and
    * `viewport` separately (0 or missing = unknown). `iphone`: the stored device class (`class:
-   * 'iphone'`, AenTech's beacon) or the stored user agent says iPhone or
-   * iPod (absent when no user agent is stored, as for AenTech's imported visits).
+   * 'iphone'`, from a tracker that reports a device class) or the stored user agent says iPhone or
+   * iPod (absent when no user agent is stored, as for imported visits without one).
    */
   device: { type: string; browser: string; os: string; width: number | null; screen?: number | null; viewport?: number | null; iphone?: boolean };
   geo: { country: string | null; region: string | null; city: string | null };
@@ -219,10 +219,10 @@ export function deviceMismatch(v: Pick<TierFacts, 'device' | 'signals'>): string
 
 /**
  * Widest window an iPhone can report, with margin, in CSS px (iPhones top out near 932 landscape).
- * Only a user agent that names the iPhone proves the device (the stored UA, or the device class
- * AenTech's beacon derives from it): iPads (13" Pro "More Space" is about 1590 px) and mobile-mode
- * iPad web views also report iOS. AenTech visits before the device class (2026-12-10) carry no
- * proof, so for them the width stays a soft diagnostic (`deviceMismatch`).
+ * Only a user agent that names the iPhone proves the device (the stored UA, or a device class a
+ * beacon derived from it): iPads (13" Pro "More Space" is about 1590 px) and mobile-mode iPad web
+ * views also report iOS. Imported visits with neither carry no proof, so for them the width stays
+ * a soft diagnostic (`deviceMismatch`).
  */
 export const MAX_IOS_WIDTH = 1400;
 

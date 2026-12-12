@@ -39,9 +39,9 @@ import { makeCode } from '../links.js';
 export type SendOutcomes = {
   bounced: boolean;
   replied: boolean;
-  /** Replied asking for the fix or checklist (AenTech "Door 1"). */
+  /** Replied taking the first offer of a two-door email ("Door 1", e.g. a checklist). */
   door1: boolean;
-  /** Replied asking for the free check (AenTech "Door 2"). */
+  /** Replied taking the second offer ("Door 2", e.g. a free check). */
   door2: boolean;
   call_booked: boolean;
   opted_out: boolean;
@@ -804,7 +804,7 @@ export function ambiguousTokens(sends: readonly SendRow[]): Set<string> {
  */
 export function bookFromSends(sends: readonly SendRow[], options: BookOptions & { ownDomains?: Iterable<string> } = {}): Book {
   const own = new Set([...(options.ownDomains ?? [])].map((d) => d.toLowerCase()));
-  const allowed = (d: string) => allowedDomain(d) && !own.has(d);
+  const allowed = (d: string) => allowedDomain(d, own);
   const byEmail = new Map<string, Prospect>();
   const byToken = new Map<string, Prospect>();
   const order: Prospect[] = [];
@@ -829,7 +829,7 @@ export function bookFromSends(sends: readonly SendRow[], options: BookOptions & 
     p.org = r.org || p.org;
     p.arm = r.arm || p.arm;
     p.sender = r.sender || p.sender;
-    p.segment = r.segment || inferSegment(p.arm || r.campaign || '', p.org);
+    p.segment = r.segment || inferSegment(p.arm || r.campaign || '', p.org, options.armSegments);
     p.county = r.county || p.county;
     for (const town of r.towns) {
       const place = placeKey(town);

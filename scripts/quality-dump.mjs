@@ -7,7 +7,11 @@ import { loadSites, siteConfig } from './dist/server/sites.js';
 import { loadVisits } from './dist/server/analytics/visits.js';
 import { homeCountries, networkAllow, sourceLabels } from './dist/server/analytics/report.js';
 
-const siteId = process.argv[2] ?? 'aentech';
+const siteId = process.argv[2];
+if (!siteId) {
+  console.error('usage: node quality-dump.mjs <site id>');
+  process.exit(1);
+}
 const db = createPgDb(process.env.DATABASE_URL);
 const site = (await loadSites(db)).find((s) => s.id === siteId);
 if (!site) throw new Error(`no site ${siteId}`);

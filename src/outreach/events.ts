@@ -45,13 +45,12 @@ export function utcDay(ts: Date | number | string | null | undefined): string {
   return ts && Number.isFinite(date.getTime()) ? date.toISOString().slice(0, 10) : String(ts || "").slice(0, 10);
 }
 
-const defaultStaffHosts = ["staff.example.com"];
 const staffKey = (e: OutreachEvent) => `${utcDay(e._t ?? e.ts)}:${e.n}`;
 
 /** Keys encode the UTC date and network hash, so a hash never excludes another day. */
 export type StaffNetworks = ReadonlySet<string>;
 
-export function staffNetworks(events: readonly OutreachEvent[], hosts: readonly string[] = defaultStaffHosts): StaffNetworks {
+export function staffNetworks(events: readonly OutreachEvent[], hosts: readonly string[] = []): StaffNetworks {
   const staffHosts = new Set(hosts.map(h => h.trim().toLowerCase()).filter(Boolean));
   const networks = new Set<string>();
   for (const e of events) {

@@ -1,8 +1,8 @@
 import { createHmac } from "node:crypto";
 import {
-  easternDate, inferSegment, iso, manifestLocation, normHeader, notesDomains, OUR_DOMAINS, parseWhen, readCsv, splitList,
+  easternDate, inferSegment, iso, manifestLocation, normHeader, notesDomains, parseWhen, readCsv, splitList,
 } from "./manifest.js";
-import type { CsvRow, Manifest } from "./manifest.js";
+import type { ArmSegments, CsvRow, Manifest } from "./manifest.js";
 
 export interface OutreachEntry {
   name?: string;
@@ -27,7 +27,6 @@ export interface OutreachEntry {
 export type OutreachMap = Record<string, OutreachEntry>;
 
 export const TOKEN_ALPHABET = "0123456789abcdefghjkmnpqrstvwxyz";
-const DEFAULT_BASE = "https://example.com";
 type Secret = string | Uint8Array;
 
 /** Legacy Crockford base32 encoding of the first 40 bits of HMAC-SHA256. */
@@ -111,8 +110,19 @@ interface ImportOptions {
   secret: Secret;
   outreach?: OutreachMap;
   campaign?: string;
-  base?: string;
+  /** Site origin the links point at, e.g. `https://www.example.com`. */
+  base: string;
   utm?: boolean;
+}
+
+interface ManifestImportOptions extends ImportOptions {
+  /** Landing page for every row; otherwise the first `armPages` prefix match, else `/`. */
+  page?: string;
+  /** Landing page by arm-name prefix, checked in order, e.g. `[["K12", "/k12-offer"]]`. */
+  armPages?: ReadonlyArray<readonly [prefix: string, page: string]>;
+  armSegments?: ArmSegments;
+  /** The sender's own domains, never recorded as a prospect domain. */
+  ownDomains?: Iterable<string>;
 }
 
 interface ImportStats {
@@ -137,7 +147,8 @@ function setEntry(outreach: OutreachMap, token: string, old: OutreachEntry | und
 const emptyStats = (): ImportStats => ({ rows: 0, new: 0, updated: 0, unchanged: 0, skipped: 0 });
 
 /** Merge manifest contacts into an outreach map and produce their link columns. */
-export function importManifest(manifests: readonly Manifest[], options: ImportOptions & { page?: string }) {
+export function importManifest(manifests: readonly Manifest[], options: ManifestImportOptions) {
+  const own = new Set([...(options.ownDomains ?? [])].map(d => d.toLowerCase()));
   const outreach = { ...options.outreach };
   const stats = emptyStats();
   const rows: CsvRow[] = [];
@@ -154,18 +165,18 @@ export function importManifest(manifests: readonly Manifest[], options: ImportOp
       }
       const [token] = assignToken(options.secret, email, campaign, outreach);
       const upper = arm.toUpperCase();
-      const page = options.page || (upper.startsWith("K12") ? "/k12-deductible" : upper.startsWith("TOWN") ? "/towns-deductible" : "/");
-      rows.push({ ...row, token, link: buildLink(options.base ?? DEFAULT_BASE, page, token, campaign, options.utm ?? false) });
+      const page = options.page || options.armPages?.find(([prefix]) => upper.startsWith(prefix.toUpperCase()))?.[1] || "/";
+      rows.push({ ...row, token, link: buildLink(options.base, page, token, campaign, options.utm ?? false) });
 
       const sent = parseWhen(row.sent_at);
       const planned = parseWhen("", manifest.date, row.send_window_et);
       const { county, towns } = manifestLocation(row);
       const entry: OutreachEntry = {
         name: row.contact_name ?? "", org: row.org_name ?? "", email,
-        title: row.contact_title ?? "", campaign, arm, segment: inferSegment(arm, row.org_name),
+        title: row.contact_title ?? "", campaign, arm, segment: inferSegment(arm, row.org_name, options.armSegments),
         sender: row.sender_mailbox ?? "", county, towns,
         cc: splitList(row.cc_emails).filter(c => c.includes("@")),
-        domains: [...new Set(notesDomains(row.notes).filter(d => !OUR_DOMAINS.has(d)))].sort(),
+        domains: [...new Set(notesDomains(row.notes).filter(d => !own.has(d)))].sort(),
         manifest: manifest.stem, sent_at: iso(sent) ?? "", planned_at: iso(planned) ?? "",
         sent: sent ? easternDate(sent) : "",
       };
@@ -206,7 +217,7 @@ export function importProspects(csv: string, options: ImportOptions & {
     }
     const [token, attempt] = assignToken(options.secret, email, campaign, outreach);
     if (attempt) stats.collisions++;
-    const linkFor = (page: string) => buildLink(options.base ?? DEFAULT_BASE, page, token, campaign, options.utm ?? true);
+    const linkFor = (page: string) => buildLink(options.base, page, token, campaign, options.utm ?? true);
     const entry = { name, org: get(row, "org"), email, title: get(row, "title"), campaign, segment };
     const old = outreach[token];
     const merged = { ...old };

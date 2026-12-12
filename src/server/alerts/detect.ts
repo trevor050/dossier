@@ -20,12 +20,12 @@ import { configKey, pageMatches, type TriggerSpec, type TriggerType } from './sp
  * Rules (engine.ts) pick the moments they care about, filter them by their conditions,
  * group them per subject into messages and remember the keys they handled.
  *
- * Visit moments follow AenTech's visits-alerts.py one to one (kinds, keys, labels,
- * subjects, mail-scanner exclusion, settle time), but read Dossier's stored data:
+ * Visit moments (kinds, keys, labels, subjects, mail-scanner exclusion, settle time) read
+ * Dossier's stored data:
  * visits come from `loadVisits` (pages, clicks, events, quality tier, segment) and
  * prospect matching from the outreach model (Dossier's attribution policy, the same one
  * the Prospects tab shows). Keys use Dossier ids (`verify:<sid>`, `first:<link code>`),
- * so a comparison with the reference only maps session ids.
+ * so they stay stable across passes.
  *
  * Subjects: `p:<pid>` a prospect (their link, their link's network that day, or a match),
  * `org:<name>` a target organization's network, `sess:<sid>` one visit, `net:<hash>` a

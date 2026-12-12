@@ -1,18 +1,18 @@
 {
  "h7t2pq4c": {
   "campaign": "dec-towns",
-  "email": "bsmith@halden-twp.example",
+  "email": "bsmith@larkspurtwp.example",
   "name": "Bob Smith",
-  "org": "Township of Halden",
+  "org": "Township of Larkspur",
   "segment": "town",
   "sent": "2026-12-04",
   "title": "IT Director"
  },
  "k3m9x2ab": {
   "campaign": "dec-k12",
-  "email": "jane.doe@fernbrook.k12.example",
+  "email": "jane.doe@glenhurst-k12.example",
   "name": "Jane Doe",
-  "org": "Fernbrook Public Schools",
+  "org": "Glenhurst Public Schools",
   "segment": "school",
   "sent": "2026-12-08",
   "title": "Business Administrator"

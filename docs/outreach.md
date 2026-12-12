@@ -18,9 +18,11 @@ Outreach works per site. These settings tune it (`dossier site set <site> key=va
 | `intent_pages` | `/pricing=15,/contact=10,/services/*=5` | Lead score weights and the "Deepest intent" steps. `/x/*` matches subpages. Default `/pricing=15,/contact=10`. |
 | `campaign_pages` | `/offer,/contacted,/pricing` | Pages mostly campaign recipients open. They strengthen the town signal (below). |
 | `own_domains` | `example.com,example-mail.com` | Your own domains. A scan of one never points at a prospect, and they never become a prospect's domain. |
-| `home_region` | `US:NJ\|New Jersey` | Country and region codes or names where your prospects are. Adds the region bonus to the town signal and flags a tracked link used from elsewhere as possibly forwarded. Unset: neither applies. |
+| `home_region` | `US:CA\|California` | Country and region codes or names where your prospects are. Adds the region bonus to the town signal and flags a tracked link used from elsewhere as possibly forwarded. Unset: neither applies. |
 | `target_words` | `school,district,township,county` | Words that mark a network organization as a target account. Default: public-sector words (schools, districts, towns, counties, libraries, police, government). `-` turns it off. |
-| `non_cold_arms` | `RFP-SPEC-REQUEST` | Arms that are not cold outreach (a spec request to a buyer, a warm intro). Their sends are shown, matched and counted, but left out of the reply-rate and visit-rate denominators (and numerators). Each send is classified by its own arm; a blank arm is cold. Default `RFP-SPEC-REQUEST`; `-` = every arm is cold. |
+| `non_cold_arms` | `RFP-SPEC-REQUEST` | Arms that are not cold outreach (a spec request to a buyer, a warm intro). Their sends are shown, matched and counted, but left out of the reply-rate and visit-rate denominators (and numerators). Each send is classified by its own arm; a blank arm is cold. Default: none (every arm is cold). |
+| `arm_segments` | `K12:school,TOWN:town,SMB:business` | Arm prefixes that set a prospect's segment when the import does not (`school`, `town` or `business`). Unset: the segment is inferred from the organization name. |
+| `k12_networks` | `EduNet` | Names of shared education networks (a state research and education network). A visit from one on campaign pages shortly after a school send hints at that county's school prospects. Unset: no hint. |
 | `conversion_events` | `contact,form_delivered` | Event names (from the tracker or your backend) that count as a contact conversion. Default `contact,form_delivered,contact_submitted`. |
 
 Network organizations (for Accounts and the organization signal) come from IP enrichment: IPinfo when configured, or the local ASN table (`dossier enrich build-asn`). Without either, prospects can still match through links and domain scans.
@@ -51,6 +53,8 @@ A manifest is the CSV a wave of emails goes out from, one row per email. Column 
 | `reply_type`, `notes`, `hook` | | Kept with the send. |
 | `token` | `code`, `o` | An existing link code to keep (for example tokens you already sent). Otherwise Dossier makes one. |
 | `page` | `landing_page` | Landing path of the person's link. |
+
+Times without an offset (`planned_at`, `sent_at`, `send_window_et`) are read as US Eastern time (America/New_York). Include an offset or `Z` to avoid ambiguity.
 
 **A row without `sent_at` is planned, not sent.** It counts in no denominator and gets no visits until the send time is filled in. The dashboard shows how many sends are still unconfirmed. `--assume-sent` treats planned times as sent; that is a measurement compromise, so say so wherever you quote numbers made with it. Times without an offset are read as US Eastern time (the format of the reference manifests); write ISO times with an offset (`2026-12-09T09:24:00-05:00`) to avoid any doubt.
 
@@ -153,8 +157,8 @@ Outcomes from a CRM are **sticky**: a contact that moves from Door 2 to Call boo
 ### Attio
 
 ```sh
-ATTIO_API_KEY=... dossier crm sync attio --site aentech --list wave_1_outreach_dec_2026[,wave_2_...]
-ATTIO_API_KEY=... dossier crm push attio --site aentech --list wave_1_outreach_dec_2026 [--out plan.json] [--apply]
+ATTIO_API_KEY=... dossier crm sync attio --site my-site --list outreach_wave_1[,outreach_wave_2]
+ATTIO_API_KEY=... dossier crm push attio --site my-site --list outreach_wave_1 [--out plan.json] [--apply]
 ```
 
 `sync` reads every entry of each list (parent object: people, 500 per page), the entries' people (email, name, job title) and their companies (name, domains), and each entry's comment threads (a thread listed with more comments than the list endpoint embeds is read in full from the thread endpoint; the latest 50 notes are kept), then upserts them as source `attio:<list slug>` keyed by entry id. Entry attributes read: `wave` (the campaign; `--campaign-attr` names another attribute, `--campaign` fixes one), `stage` (status), `arm`, `sender`, `lead_number` (shown as the send order, never used to join), `hook`, `scheduled_send` (planned time; else `send_date` at 09:00 New York), `sent_at` ("Sent at (actual)": the only thing that makes a send sent). One list can hold every wave: Campaigns rolls up per campaign (wave) and per arm within campaign. Attio carries no link codes, so a send gets the link its manifest gave the person and none otherwise; outreach links carry only `?o=<code>` (no UTMs), and wave, arm, sender and recipient of a visit all come from the send that owns the code. Entries without a person email are skipped and listed.

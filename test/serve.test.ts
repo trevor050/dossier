@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import type { IncomingMessage } from 'node:http';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createPgliteDb, type Db } from '../src/server/db.js';
@@ -55,7 +56,8 @@ describe('health', () => {
       await migrate(fresh);
       const ok = await createHealthHandler({ db: fresh })(new Request('http://x/api/health'));
       expect(ok.status).toBe(200);
-      expect(await ok.json()).toMatchObject({ ok: true, status: 'ok' });
+      const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string };
+      expect(await ok.json()).toMatchObject({ ok: true, status: 'ok', version: pkg.version });
       expect((await createHealthHandler({ db: null })(new Request('http://x/'))).status).toBe(503);
       expect((await createHealthHandler({ db: fresh, isShuttingDown: () => true })(new Request('http://x/'))).status).toBe(503);
     } finally {

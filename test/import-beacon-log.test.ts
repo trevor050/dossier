@@ -9,11 +9,11 @@ import { createLink } from '../src/server/links.js';
 import { migrate } from '../src/server/migrations.js';
 import { clearTeamMemo } from '../src/server/network.js';
 import { createSite, getSite, siteConfig, type Site } from '../src/server/sites.js';
-import { buildSession, importAentech, normPath, parseLines, planSessions, type ImportState } from '../src/import/aentech.js';
+import { buildSession, importBeaconLog, normPath, parseLines, planSessions, type ImportState } from '../src/import/beacon-log.js';
 
-// Hand-written fixture in the shape of AenTech's archive. Every name, domain, network hash and
+// Hand-written fixture in the shape of a beacon-log archive. Every name, domain, network hash and
 // organization is invented (example domains, private-use ASNs).
-const fixture = (name: string) => readFileSync(new URL(`./fixtures/aentech/${name}`, import.meta.url), 'utf8');
+const fixture = (name: string) => readFileSync(new URL(`./fixtures/beacon-log/${name}`, import.meta.url), 'utf8');
 const VISITS = fixture('visits.jsonl');
 const LATER = fixture('visits-later.jsonl');
 const INBOX = fixture('inbox.jsonl');
@@ -27,9 +27,9 @@ beforeAll(async () => {
   db = await createPgliteDb();
   await migrate(db);
   site = await createSite(db, {
-    id: 'aentech',
+    id: 'beacon',
     hosts: ['example.com', 'staff.example.com'],
-    settings: { timezone: 'America/New_York', goals: 'scan:Domain scan,contact:Contact,chat_start:Chat', link_params: 'o' },
+    settings: { timezone: 'America/New_York', goals: 'scan:Domain scan,contact:Contact,chat_start:Chat', link_params: 'o', staff_hosts: 'staff.example.com' },
   });
 });
 
@@ -47,21 +47,21 @@ beforeEach(async () => {
 async function snapshot() {
   const q = async (sql: string) => (await db.query(sql)).rows;
   return {
-    visitors: await q(`SELECT vid, cookieless, first_seen_at, last_seen_at FROM visitors WHERE site_id = 'aentech' ORDER BY vid`),
+    visitors: await q(`SELECT vid, cookieless, first_seen_at, last_seen_at FROM visitors WHERE site_id = 'beacon' ORDER BY vid`),
     sessions: await q(`SELECT sid, vid, started_at, updated_at, page, referrer, host, device, geo, net_org, net_asn, is_bot, staff, net_hash,
                               link_id, ref_tag, active_seconds, max_scroll_pct, pages, sections, event_count
-                         FROM sessions WHERE site_id = 'aentech' ORDER BY sid`),
-    pages: await q(`SELECT sid, pvid, started_at, page, summary FROM session_pages WHERE site_id = 'aentech' ORDER BY sid, pvid`),
-    events: await q(`SELECT sid, ts, type, data, page, staff, net_hash, source, joined_by FROM events WHERE site_id = 'aentech' ORDER BY ts, type, sid`),
-    messages: await q(`SELECT external_id, kind, thread, sender, session_id, staff, network_org, delivery FROM messages WHERE site_id = 'aentech' ORDER BY external_id`),
+                         FROM sessions WHERE site_id = 'beacon' ORDER BY sid`),
+    pages: await q(`SELECT sid, pvid, started_at, page, summary FROM session_pages WHERE site_id = 'beacon' ORDER BY sid, pvid`),
+    events: await q(`SELECT sid, ts, type, data, page, staff, net_hash, source, joined_by FROM events WHERE site_id = 'beacon' ORDER BY ts, type, sid`),
+    messages: await q(`SELECT external_id, kind, thread, sender, session_id, staff, network_org, delivery FROM messages WHERE site_id = 'beacon' ORDER BY external_id`),
     team: await q(`SELECT day::text, net_hash FROM team_networks ORDER BY day, net_hash`),
   };
 }
 
 const run = (visits: string, prev: ImportState | null, inbox: string | null = INBOX, full = false) =>
-  importAentech(db, site, { visits, inbox }, prev, { full });
+  importBeaconLog(db, site, { visits, inbox }, prev, { full });
 
-describe('aentech importer: mapping', () => {
+describe('beacon-log importer: mapping', () => {
   it('parses lines with stable ids and offsets, and normalizes paths like the reference', () => {
     const { lines, bad } = parseLines(`${VISITS}not json\n`);
     expect(bad).toBe(1);
@@ -134,9 +134,9 @@ describe('aentech importer: mapping', () => {
   });
 });
 
-describe('aentech importer: runs', () => {
+describe('beacon-log importer: runs', () => {
   it('imports everything, links tokens, joins messages, and marks bots and team traffic', async () => {
-    await createLink(db, 'aentech', { label: 'Pat Example', slug: 'tok123abc' });
+    await createLink(db, 'beacon', { label: 'Pat Example', slug: 'tok123abc' });
     const { stats } = await run(VISITS + LATER, null);
     expect(stats).toMatchObject({ lines: 36, sessions: 5, rebuilt: 5, serverEvents: 1, serverAttached: 2, qaSkipped: 2, viewless: 1, removed: 0, teamNets: 1, messages: 3, messagesNew: 3, full: true });
     const snap = await snapshot();
@@ -215,9 +215,9 @@ describe('aentech importer: runs', () => {
 
   it('feeds the site analytics', async () => {
     await run(VISITS + LATER, null);
-    const fresh = (await getSite(db, 'aentech'))!;
+    const fresh = (await getSite(db, 'beacon'))!;
     const opts = (o: Partial<analytics.ReportOpts> = {}): analytics.ReportOpts => ({
-      siteId: 'aentech',
+      siteId: 'beacon',
       site: fresh,
       config: siteConfig(getConfig(), fresh),
       range: 'all',

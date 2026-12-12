@@ -171,7 +171,7 @@ const DELIVERIES: Record<string, Delivery> = {
   sent: 'sent',
   send_failed: 'send_failed',
   not_sent: 'not_sent',
-  // AenTech's inbox log name for "no provider configured, the visitor got a mailto draft".
+  // Inbox-log name (beacon-log import) for "no provider configured, the visitor got a mailto draft".
   mailto_fallback: 'not_sent',
 };
 

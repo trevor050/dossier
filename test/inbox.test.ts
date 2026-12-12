@@ -198,7 +198,7 @@ describe('message validation', () => {
     expect(parseMessage({ kind: 'chat', body: 'hi' })).toMatchObject({ ok: false, error: expect.stringContaining('thread') });
   });
 
-  it("maps AenTech's mailto_fallback to not_sent and ignores delivery on chats", () => {
+  it("maps the inbox log's mailto_fallback to not_sent and ignores delivery on chats", () => {
     expect(parseMessage(form({ delivery: 'mailto_fallback' }))).toMatchObject({ ok: true, value: { delivery: 'not_sent' } });
     expect(parseMessage({ kind: 'chat', thread: 'conv-1', body: 'hi', delivery: 'sent' })).toMatchObject({ ok: true, value: { delivery: null } });
   });

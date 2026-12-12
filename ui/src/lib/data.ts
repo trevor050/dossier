@@ -1,10 +1,12 @@
 import { useMemo } from 'react';
 import { fixtureMode, useServerGraph, useServerTasks, useLinks, useCampaigns, useContent, useInbox, useOverview, useProspects, useQuality, useSendAnalytics, useSends } from './api';
-import { buildGraph, deriveTasks, type Graph, type Task, type Upcoming } from './model';
+import { buildGraph, configureTeam, deriveTasks, type Graph, type Task, type Upcoming } from './model';
 import { useLocal } from './local';
 import type { Send, SendAnalytics, ProspectRow } from './types';
 
-const SITE_HOSTS = ['example.com', 'www.example.com'];
+/** Synthetic team and task owners for `?fixtures=` mode (production gets them from the server). */
+const FIXTURE_OWNERS: Record<string, string> = { outreach: 'Alex', inbox: 'Alex', site: 'Sam' };
+if (fixtureMode !== 'off') configureTeam(['Unassigned', 'Alex', 'Sam'], 'Example Co');
 
 export type GraphState = { graph: Graph | null; sends: Send[]; signals: SendAnalytics[]; prospects: ProspectRow[]; loading: boolean; error: unknown; refetch: () => void };
 
@@ -69,7 +71,8 @@ function usePrototypeTasks(): { tasks: Task[]; upcoming: Upcoming[]; loading: bo
       content: content.data ?? null,
       overview: overview.data ?? null,
       quality: quality.data ?? null,
-      siteHosts: SITE_HOSTS,
+      siteHosts: [],
+      owners: FIXTURE_OWNERS,
     });
   }, [g.graph, g.sends, g.signals, g.prospects, inbox.data, campaigns.data, content.data, overview.data, quality.data]);
   const partial = [

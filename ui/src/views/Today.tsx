@@ -227,7 +227,7 @@ export function TaskRow({ task: t, rank, state, me }: { task: Task; rank: number
             )}
             {t.crm && (
               <LinkButton href={t.crm} external className="max-sm:hidden">
-                Attio
+                CRM
                 <ExternalLink size={13} aria-hidden />
               </LinkButton>
             )}
@@ -268,7 +268,7 @@ export function TaskRow({ task: t, rank, state, me }: { task: Task; rank: number
               items={[
                 { label: <MenuLabel icon={AlarmClock}>Snooze until tomorrow</MenuLabel>, onSelect: () => finish({ state: 'snoozed', until: tomorrow() }) },
                 { label: <MenuLabel icon={CircleSlash}>Not relevant</MenuLabel>, onSelect: () => finish({ state: 'dismissed' }) },
-                ...(t.crm ? [{ label: <MenuLabel icon={ExternalLink}>Open in Attio</MenuLabel>, onSelect: () => window.open(t.crm!, '_blank', 'noopener') }] : []),
+                ...(t.crm ? [{ label: <MenuLabel icon={ExternalLink}>Open in CRM</MenuLabel>, onSelect: () => window.open(t.crm!, '_blank', 'noopener') }] : []),
                 ...t.links.map((l) => ({ label: l.label, onSelect: () => (location.hash = l.href.slice(1)) })),
               ]}
             />

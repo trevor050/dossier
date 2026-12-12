@@ -30,7 +30,7 @@ const ORGS = [
 const FIRST = ['Dana', 'Marcus', 'Priya', 'Tom', 'Elena', 'Jordan', 'Grace', 'Victor', 'Alana', 'Sam', 'Rita', 'Owen', 'Nadia', 'Leo', 'Hannah'];
 const LAST = ['Okafor', 'Lindqvist', 'Brenner', 'Castillo', 'Abernathy', 'Whitlow', 'Sato', 'Delacroix', 'Fenwick', 'Ruiz', 'Marsh', 'Ibsen'];
 const TITLES = ['Business Administrator', 'Director of Technology', 'Superintendent', 'Township Administrator', 'IT Coordinator', 'Municipal Clerk', 'Managing Partner'];
-const COUNTIES = ['Morris', 'Sussex', 'Warren', 'Hunterdon', 'Passaic', 'Somerset'];
+const COUNTIES = ['Alder', 'Birchwood', 'Calder', 'Dunmore', 'Easton', 'Fairhaven'];
 const ARMS = ['PITCH-A-Cost', 'PITCH-B-LiveCheck', 'PITCH-C-Insurance'];
 
 function build(mode: Mode) {
@@ -53,7 +53,7 @@ function build(mode: Mode) {
     const arm = i % 17 === 16 ? 'RFP-SPEC-REQUEST' : ARMS[i % ARMS.length]!;
     const sentDay = waveDay;
     const planned = i >= n * 0.85;
-    const email = mode === 'worst' && i === 3 ? 'averyveryveryverylongaddress.with.many.dots@subdomain.department.example-district.k12.nj.example' : `${first.toLowerCase()}.${last.toLowerCase()}${i}@${org.toLowerCase().replace(/[^a-z]+/g, '').slice(0, 14)}.example`;
+    const email = mode === 'worst' && i === 3 ? 'averyveryveryverylongaddress.with.many.dots@subdomain.department.example-district.k12.example' : `${first.toLowerCase()}.${last.toLowerCase()}${i}@${org.toLowerCase().replace(/[^a-z]+/g, '').slice(0, 14)}.example`;
     const replied = i === 4 || i === 19;
     const door2 = i === 4;
     const call = i === 19;
@@ -69,7 +69,7 @@ function build(mode: Mode) {
       org: mode === 'worst' && i === 6 ? null : org,
       county: pick(COUNTIES),
       segment: null,
-      sender: 'growth@aentech.example',
+      sender: 'alex@example-co.example',
       planned_at: iso(planned ? NOW + (i % 3) * DAY : daysAgo(sentDay, 9)),
       sent_at: planned ? null : iso(daysAgo(sentDay, 9 + (i % 3))),
       bounced: i === 7,
@@ -141,22 +141,22 @@ function build(mode: Mode) {
     {
       key: 'm:1', kind: 'form', at: iso(NOW - 2.5 * 3600_000), first_at: iso(NOW - 2.5 * 3600_000), topic_label: 'Free assessment', subject: 'Assessment for our office',
       name: 'Rachel Imbert', email: 'rimbert@hollinsmeyer.example', org: 'Hollins & Meyer LLP', phone: '(555) 010-2231',
-      preview: 'We are a 14-person firm and our insurer just asked about MFA and backups. Could you take a look at what we have?', delivery: 'sent', staff: false, page: '/assessment', host: 'example.com', network_org: null, place: 'Morristown, NJ', messages: 1, joined: true, new: true,
+      preview: 'We are a 14-person firm and our insurer just asked about MFA and backups. Could you take a look at what we have?', delivery: 'sent', staff: false, page: '/assessment', host: 'www.example.com', network_org: null, place: 'Alder Falls, EX', messages: 1, joined: true, new: true,
     },
     {
       key: 't:2', kind: 'chat', at: iso(NOW - 26 * 3600_000), first_at: iso(NOW - 26 * 3600_000), topic_label: null, subject: null, name: null, email: null, org: null, phone: null,
-      preview: 'Do you work with districts under 1,000 students?', delivery: null, staff: false, page: '/services', host: 'example.com', network_org: 'Example Regional Network', place: 'NJ', messages: 3, joined: true, new: false,
+      preview: 'Do you work with districts under 1,000 students?', delivery: null, staff: false, page: '/services', host: 'www.example.com', network_org: 'Example Regional Network', place: 'EX', messages: 3, joined: true, new: false,
     },
     {
-      key: 'm:3', kind: 'form', at: iso(NOW - 5 * DAY), first_at: iso(NOW - 5 * DAY), topic_label: 'Contact', subject: null, name: 'QA test', email: 'qa@aentech.example', org: null, phone: null,
-      preview: 'Team test, please ignore.', delivery: 'sent', staff: true, page: '/contact', host: 'example.com', network_org: null, place: null, messages: 1, joined: false, new: false,
+      key: 'm:3', kind: 'form', at: iso(NOW - 5 * DAY), first_at: iso(NOW - 5 * DAY), topic_label: 'Contact', subject: null, name: 'QA test', email: 'qa@example-co.example', org: null, phone: null,
+      preview: 'Team test, please ignore.', delivery: 'sent', staff: true, page: '/contact', host: 'www.example.com', network_org: null, place: null, messages: 1, joined: false, new: false,
     },
   ];
   if (mode === 'worst') {
     inbox.unshift({
       key: 'm:w', kind: 'form', at: iso(NOW - 600_000), first_at: iso(NOW - 600_000), topic_label: 'Contact', subject: null,
-      name: 'Wolfeschlegelsteinhausenbergerdorff Montgomery-Abernathy III', email: 'averyveryveryverylongaddress.with.many.dots@subdomain.department.example-district.k12.nj.example', org: null, phone: null,
-      preview: 'Hello!!!\n\n' + 'This is a very long message that keeps going without any punctuation for a while to see how the row wraps '.repeat(6) + 'https://example.com/a/very/long/url/that/does/not/break/naturally/anywhere/at/all/and/keeps/going', delivery: 'send_failed', staff: false, page: '/contact', host: 'example.com', network_org: null, place: null, messages: 1, joined: false, new: true,
+      name: 'Wolfeschlegelsteinhausenbergerdorff Montgomery-Abernathy III', email: 'averyveryveryverylongaddress.with.many.dots@subdomain.department.example-district.k12.example', org: null, phone: null,
+      preview: 'Hello!!!\n\n' + 'This is a very long message that keeps going without any punctuation for a while to see how the row wraps '.repeat(6) + 'https://example.com/a/very/long/url/that/does/not/break/naturally/anywhere/at/all/and/keeps/going', delivery: 'send_failed', staff: false, page: '/contact', host: 'www.example.com', network_org: null, place: null, messages: 1, joined: false, new: true,
     });
   }
   return { sends, sig, prospects, inbox };
@@ -218,7 +218,7 @@ function stories(mode: Mode, sends: Send[]): Story[] {
       start: iso(start),
       last: iso(t),
       engaged: steps.reduce((a, x) => a + (x.kind === 'page' ? (x.seconds ?? 0) : 0), 0),
-      who: { name: target && R(4) === 0 && sx ? sx.name : null, org: target ? (sx?.org ?? 'Example Regional Network') : null, segment: target ? 'target' : 'unknown', segment_label: null, place: pick(['Morristown, NJ', 'Newton, NJ', 'NJ', 'US']), device: mobile ? 'mobile · Safari on iOS' : 'desktop · Chrome on Windows', returning: R(5) === 0 },
+      who: { name: target && R(4) === 0 && sx ? sx.name : null, org: target ? (sx?.org ?? 'Example Regional Network') : null, segment: target ? 'target' : 'unknown', segment_label: null, place: pick(['Alder Falls, EX', 'Birch Hill, EX', 'EX', 'US']), device: mobile ? 'mobile · Safari on iOS' : 'desktop · Chrome on Windows', returning: R(5) === 0 },
       source: { channel: 'Direct', source: null, label: pick(['Direct', 'Google search', 'Email', 'LinkedIn']) },
       steps,
       conversions: converts ? [lastPath === '/scan' ? 'Scanner search' : 'Contact form sent'] : [],
@@ -240,7 +240,7 @@ export function fixture(route: string, params: Record<string, string | number | 
       if (!p) return { pid: params.id, visits: [] };
       return {
         pid: p.pid, name: p.name, org: p.org, email: p.email,
-        visits: [{ sid: 'fx-1', at: p.last, views: p.views, engaged: p.engaged, score: p.score, org: p.org, place: 'NJ', confidence: p.confidence, reasons: p.reasons, link_opened: false, timeline: [{ at: p.last, text: 'Home' }, { at: p.last, text: p.last_text }] }],
+        visits: [{ sid: 'fx-1', at: p.last, views: p.views, engaged: p.engaged, score: p.score, org: p.org, place: 'EX', confidence: p.confidence, reasons: p.reasons, link_opened: false, timeline: [{ at: p.last, text: 'Home' }, { at: p.last, text: p.last_text }] }],
       };
     }
     case 'campaigns':

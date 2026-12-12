@@ -43,7 +43,7 @@ Commands
   networks           Hosting/VPN network lists: refresh | status | sources (dossier networks --help)
   crm                CRM sync: sync | push attio              (dossier crm --help)
   alerts             Alert rules: list | preset | set | run | test | log | detect (dossier alerts help)
-  import aentech     Import AenTech's visits.jsonl / inbox.jsonl history (dossier import --help)
+  import beacon-log  Import a JSONL beacon log and inbox log (dossier import --help)
   prune              Delete data older than your retention settings
   notify-test        Send a sample "link opened" notification to DOSSIER_NOTIFY_URL
   token              Print a random admin token

@@ -1,26 +1,27 @@
 import { describe, expect, test } from "vitest";
 import { Book, importManifest, inferSegment, orgPlaces, parseWhen, placeKey } from "../../src/outreach/index.js";
-import { at, book, byOrg, ev, manifest } from "./helpers.js";
+import { ARM_SEGMENTS, at, book, byOrg, ev, LINK_OPTIONS, manifest } from "./helpers.js";
 
 describe("normalization and manifest loading", () => {
   test("places", () => {
     const cases = {
-      "Elmtree Twp": ["elmtree"], "Larchmont Public School District": ["larchmont"],
-      "Birchfield Borough": ["birchfield"], "Ridgecrest Regional SD": ["ridgecrest"],
-      "Township of Halden": ["hamilton"], "Halden County Vocational Schools": [],
-      "Brookwater-Ravenna Regional School District": ["brookwater", "ravenna", "brookwater ravenna"],
+      "Calder Twp": ["calder"], "Thistle Public School District": ["thistle"],
+      "Redfern Borough": ["redfern"], "Ivy Hills Regional SD": ["ivy hills"],
+      "Township of Larkspur": ["larkspur"], "Dunford County Vocational Technical Schools": [],
+      "Saltmarsh-Vantor Regional School District": ["saltmarsh", "vantor", "saltmarsh vantor"],
     };
     for (const [org, places] of Object.entries(cases)) expect(orgPlaces(org)).toEqual(new Set(places));
-    expect(placeKey("Elmtree Township")).toBe("elmtree");
-    expect(placeKey("Harbor Twp")).toBe("ocean");
+    expect(placeKey("Calder Township")).toBe("calder");
+    expect(placeKey("Harbor Twp")).toBe("harbor");
   });
 
   test("segments and Eastern send times", () => {
-    expect(inferSegment("K12-A-Dollar", "x")).toBe("school");
-    expect(inferSegment("TOWN-PILOT", "x")).toBe("town");
-    expect(inferSegment("DIRECT-1A", "Quarry Township")).toBe("town");
+    expect(inferSegment("K12-A-Offer", "x", ARM_SEGMENTS)).toBe("school");
+    expect(inferSegment("TOWN-PILOT", "x", ARM_SEGMENTS)).toBe("town");
+    expect(inferSegment("K12-A-Offer", "x")).toBe("business");
+    expect(inferSegment("DIRECT-1A", "Whitcombe Township", ARM_SEGMENTS)).toBe("town");
     expect(inferSegment("DIRECT-1A", "Fernbrook School District")).toBe("school");
-    expect(inferSegment("PARTNER-CHANNEL", "Some CPA LLP")).toBe("business");
+    expect(inferSegment("PARTNER-CHANNEL", "Some School CPA LLP", ARM_SEGMENTS)).toBe("business");
     expect(parseWhen("", "2026-12-09", "07:45")).toEqual(at(9, 12, 45));
     expect(parseWhen("2026-12-09T09:24:00-05:00", "2026-12-09", "07:45")).toEqual(at(9, 14, 24));
     expect(parseWhen("2026-12-09 09:30")).toEqual(at(9, 14, 30));
@@ -39,11 +40,11 @@ describe("normalization and manifest loading", () => {
     expect(b.prospects).toHaveLength(12);
     const f = byOrg(b, "Fernbrook School District");
     expect(f.domains).toEqual(new Set(["fernbrook-sd.example", "fernbrookboe.example", "fernbrookpto.example"]));
-    expect([f.segment, f.county, f.places, f.arm, f.senderDomain]).toEqual(["school", "Morris", new Set(["fernbrook"]), "DIRECT-1A", "example.com"]);
+    expect([f.segment, f.county, f.places, f.arm, f.senderDomain]).toEqual(["school", "Ashby", new Set(["fernbrook"]), "DIRECT-1A", "ourco.example"]);
     expect(f.sent).toEqual(at(9, 12, 45));
     expect(byOrg(b, "Harlow Twp").sent).toEqual(at(9, 14, 24));
     const q = byOrg(b, "Quill & Vale LLP");
-    expect([q.segment, q.county, q.places]).toEqual(["business", "Bergen", new Set(["halden"])]);
+    expect([q.segment, q.county, q.places]).toEqual(["business", "Glenrock", new Set(["halden"])]);
     expect(byOrg(b, "Ashgrove-Lindell Regional School District").places).toEqual(new Set(["ashgrove", "lindell", "ashgrove lindell"]));
     expect(byOrg(b, "Marrow Public Schools").bounced).toBe(true);
     expect(byOrg(b, "Penmoor School District")).toMatchObject({ replied: true, callBooked: true, replyType: "door2" });
@@ -71,7 +72,7 @@ describe("matching and attribution", () => {
     // resolver never credits it: see test/outreach/rulings.test.ts (P1-2).
     expect(before.confidence).toBe(0.6);
     expect(before.reasons[0]).toContain("before our email");
-    expect(b.match([{ ...after, d: "example.com" }])).toEqual([]);
+    expect(b.match([{ ...after, d: "ourco.example" }])).toEqual([]);
   });
 
   test("network organization and lookup network organization", () => {
@@ -82,7 +83,7 @@ describe("matching and attribution", () => {
     expect(b.match([{ ...view, org: "Fernbrook Board of Education" }])[0]?.prospect.org).toBe("Fernbrook School District");
     expect(b.match([{ ...lookup, org: "Harlow Township" }])).toEqual([]);
     expect(b.match([{ ...lookup, norg: "Harlow Township" }])[0]?.prospect.org).toBe("Harlow Twp");
-    expect(b.match([{ ...view, org: "Morris County Library" }])).toEqual([]);
+    expect(b.match([{ ...view, org: "Ashby County Library" }])).toEqual([]);
   });
 
   test("city signal and time window", () => {
@@ -93,19 +94,19 @@ describe("matching and attribution", () => {
     expect(m.confidence).toBeCloseTo(0.7, 2);
     expect(m.reasons[0]).toContain("viewed /contacted");
     expect(b.match([{ ...view, rg: "", p: "/about" }])[0]?.confidence).toBeLessThan(0.6);
-    const shared = b.match([ev(at(9, 18), { p: "/k12-deductible", s: "k", city: "Kestrel", rg: "NJ" })]);
+    const shared = b.match([ev(at(9, 18), { p: "/k12-offer", s: "k", city: "Kestrel", rg: "NJ" })]);
     expect(shared).toHaveLength(2);
     expect(shared[0]?.reasons[0]).toContain("one of 2 prospects");
     expect(shared[0]?.confidence).toBeLessThan(0.6);
     for (const day of [8, 30]) expect(b.match([{ ...view, ts: at(day, 14).toISOString() }])).toEqual([]);
   });
 
-  test("NJEDge narrows by county and confirmed K-12 sends", () => {
+  test("a shared K-12 network narrows by county and confirmed K-12 sends", () => {
     const b = book();
-    const view = ev(at(9, 17), { p: "/k12-deductible", s: "n", org: "NJEDge.Net" });
+    const view = ev(at(9, 17), { p: "/k12-offer", s: "n", org: "EduNet Example" });
     const m = b.match([{ ...view, city: "Harlow", rg: "NJ" }]).find(m => m.prospect.org === "Fernbrook School District")!;
     expect(m.confidence).toBeLessThanOrEqual(0.3);
-    expect(m.reasons[0]).toContain("Morris County");
+    expect(m.reasons[0]).toContain("EduNet (K-12 network) on campaign pages from Ashby County");
     expect(b.k12Hint([view])).toMatchObject({ county: null });
     expect(b.k12Hint([view])?.candidates).toHaveLength(7);
     expect(b.k12Hint([{ ...view, ts: at(13, 17).toISOString() }])).toBeNull();
@@ -113,34 +114,34 @@ describe("matching and attribution", () => {
   });
 
   test("signals combine", () => {
-    const m = book().match([ev(at(9, 16), { p: "/towns-deductible", s: "a", org: "Harlow Township", city: "Harlow", rg: "NJ" })])[0]!;
+    const m = book().match([ev(at(9, 16), { p: "/towns-offer", s: "a", org: "Harlow Township", city: "Harlow", rg: "NJ" })])[0]!;
     expect(m.confidence).toBeGreaterThan(0.85);
     expect(m.reasons).toHaveLength(2);
   });
 
   test("token becomes the pid and supplies direct evidence", () => {
-    const b = book(importManifest([manifest()], { secret: "t" }).outreach);
+    const b = book(importManifest([manifest()], LINK_OPTIONS).outreach);
     const f = byOrg(b, "Fernbrook School District");
     expect(f.pid).toBe(f.token);
     expect(b.match([ev(at(14, 14), { p: "/", q: `?o=${f.token}`, s: "t" })])[0]).toMatchObject({ prospect: { pid: f.pid }, confidence: 0.99 });
   });
 
   test("token beats shared town and proves the send for matching", () => {
-    const b = book(importManifest([manifest()], { secret: "t" }).outreach);
+    const b = book(importManifest([manifest()], LINK_OPTIONS).outreach);
     const borough = byOrg(b, "Kestrel Borough");
-    const result = b.resolve(b.match([ev(at(14, 14), { p: "/towns-deductible", q: `?o=${borough.token}`, s: "k", city: "Kestrel", rg: "NJ" })]));
+    const result = b.resolve(b.match([ev(at(14, 14), { p: "/towns-offer", q: `?o=${borough.token}`, s: "k", city: "Kestrel", rg: "NJ" })]));
     expect(result).toMatchObject({ status: "matched", prospect: { pid: borough.pid }, candidates: [{ confirmed_send: true }] });
   });
 
   test("one visit per unit and per-send rollup", () => {
     const b = book();
-    const path = "/towns-deductible";
+    const path = "/towns-offer";
     const events = [
       ev(at(9, 16), { p: path, s: "h1", n: "nh", org: "Harlow Township" }),
       ev(at(9, 16, 4), { k: "form", e: "submit", p: path, d: "assessment", s: "h1", n: "nh", org: "Harlow Township" }),
       ev(at(9, 16, 5), { k: "contact", e: "assessment", p: path, n: "nh" }),
       ev(at(10, 14), { p: "/contacted", s: "q1", city: "Halden", rg: "NJ" }),
-      ev(at(9, 18), { p: "/k12-deductible", s: "k1", city: "Kestrel", rg: "NJ" }),
+      ev(at(9, 18), { p: "/k12-offer", s: "k1", city: "Kestrel", rg: "NJ" }),
       ev(at(9, 18), { p: "/", s: "bot", org: "Harlow Township", bot: true }),
     ];
     const result = b.attributeAll(events);
@@ -151,11 +152,11 @@ describe("matching and attribution", () => {
     expect(result.ambiguous[0]?.candidates.map(c => c.label).sort()).toEqual(["Morgan Lee, Kestrel Borough", "Rowan Pike, Kestrel Township School District"]);
     const rows = b.rollup(result.by_prospect, "arm");
     expect(rows.find(r => r.arm === "TOWN-PILOT")).toMatchObject({ sent: 2, inferred_visited_prospects: 1, inferred_conversions: 1 });
-    expect(rows.find(r => r.arm === "K12-A-Dollar")).toMatchObject({ sent: 3, bounced: 1, planned_unconfirmed: 1 });
-    expect(rows.find(r => r.arm === "K12-B-LiveSignal")).toMatchObject({ replied: 1, calls_booked: 1, reply_rate: 0.333 });
+    expect(rows.find(r => r.arm === "K12-A-Offer")).toMatchObject({ sent: 3, bounced: 1, planned_unconfirmed: 1 });
+    expect(rows.find(r => r.arm === "K12-B-Signal")).toMatchObject({ replied: 1, calls_booked: 1, reply_rate: 0.333 });
     expect(rows.reduce((n, r) => n + r.inferred_visits, 0)).toBe(2);
     expect(Object.fromEntries(b.rollup(result.by_prospect, "sender_domain").map(r => [r.sender_domain, r.sent]))).toEqual({
-      "example.com": 1, "example.org": 4, "example.net": 6,
+      "ourco.example": 1, "ourco-tech.example": 4, "ourco-mail.example": 6,
     });
   });
 
@@ -166,7 +167,7 @@ describe("matching and attribution", () => {
     ].sort());
   });
 
-  const plannedVisit = [ev(at(9, 18), { p: "/k12-deductible", s: "t1", n: "nt", city: "Tarrow", rg: "NJ" })];
+  const plannedVisit = [ev(at(9, 18), { p: "/k12-offer", s: "t1", n: "nt", city: "Tarrow", rg: "NJ" })];
   test("unconfirmed send is capped and excluded from attribution and sent count", () => {
     const b = book();
     const p = byOrg(b, "Tarrow Borough School District");
@@ -181,7 +182,7 @@ describe("matching and attribution", () => {
     expect(b.resolve(matches).status).toBe("none");
     const result = b.attributeAll(plannedVisit);
     expect(result).toEqual({ by_prospect: {}, ambiguous: [] });
-    expect(b.rollup(result.by_prospect).find(r => r.arm === "K12-A-Dollar")).toMatchObject({
+    expect(b.rollup(result.by_prospect).find(r => r.arm === "K12-A-Offer")).toMatchObject({
       sent: 3, planned_unconfirmed: 1, inferred_visits: 0,
     });
   });
@@ -191,7 +192,7 @@ describe("matching and attribution", () => {
     const p = byOrg(b, "Tarrow Borough School District");
     expect(p.sent).toEqual(at(9, 15, 15));
     expect(b.attribute(plannedVisit)).toHaveProperty(p.pid);
-    expect(b.rollup({}).find(r => r.arm === "K12-A-Dollar")).toMatchObject({ sent: 4, planned_unconfirmed: 0 });
+    expect(b.rollup({}).find(r => r.arm === "K12-A-Offer")).toMatchObject({ sent: 4, planned_unconfirmed: 0 });
   });
 
   test("domain matching exposes an unconfirmed candidate without confirming it", () => {
@@ -202,9 +203,9 @@ describe("matching and attribution", () => {
     });
   });
 
-  test("two districts in one town on NJEDge stay ambiguous even after a contact", () => {
+  test("two districts in one town on a shared K-12 network stay ambiguous even after a contact", () => {
     const b = book();
-    const common = { p: "/k12-deductible", s: "w1", n: "nw", org: "NJEDge.Net" };
+    const common = { p: "/k12-offer", s: "w1", n: "nw", org: "EduNet Example" };
     const events = [
       ev(at(9, 17), { ...common, city: "Wexley", rg: "NJ" }),
       ev(at(9, 17, 2), { ...common, k: "leave", ms: 90000, sc: 80 }),
@@ -231,7 +232,7 @@ describe("matching and attribution", () => {
   });
 
   test("token from two cities is a possible forward", () => {
-    const b = book(importManifest([manifest()], { secret: "t" }).outreach);
+    const b = book(importManifest([manifest()], LINK_OPTIONS).outreach);
     const f = byOrg(b, "Fernbrook School District");
     const first = ev(at(14, 14), { p: "/", q: `?o=${f.token}`, s: "a", n: "n1", city: "Fernbrook", rg: "NJ" });
     const second = ev(at(14, 16), { ...first, ts: at(14, 16).toISOString(), s: "b", n: "n2", city: "Boston", rg: "MA" });

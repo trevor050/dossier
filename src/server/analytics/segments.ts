@@ -80,7 +80,7 @@ export function howSegment(channel: Channel): HowSegment {
 }
 
 export function targetSegments(settings: SiteSettings): WhoSegment[] {
-  return (settings.target_segments ?? 'k12,gov').split(',').map((s) => s.trim()) as WhoSegment[];
+  return (settings.target_segments ?? '').split(',').map((s) => s.trim()).filter(Boolean) as WhoSegment[];
 }
 
 /** `prospect`: the outreach model credits the visit to a prospect we are working (analytics/prospects.ts). */
@@ -117,7 +117,7 @@ export function segmentCatalog(targets: WhoSegment[]) {
 // ---- labels and content groups -----------------------------------------------------
 
 const SMALL = new Set(['a', 'an', 'and', 'as', 'at', 'by', 'for', 'in', 'of', 'on', 'or', 'the', 'to', 'vs', 'with']);
-const ACRONYMS = new Set(['ai', 'api', 'cms', 'crm', 'faq', 'mfa', 'msp', 'soc', 'sso', 'ui', 'ux', 'xdr', 'edr', 'dns', 'vpn', 'k12', 'k-12', 'seo', 'pdf', 'url', 'k12', 'jif', 'cta', 'utm']);
+const ACRONYMS = new Set(['ai', 'api', 'cms', 'crm', 'faq', 'mfa', 'msp', 'soc', 'sso', 'ui', 'ux', 'xdr', 'edr', 'dns', 'vpn', 'k12', 'k-12', 'seo', 'pdf', 'url', 'cta', 'utm']);
 
 /** Lower-case a label's first letter for use mid-sentence, unless it starts an acronym ("K-12 schools"). */
 export function lc(label: string): string {
@@ -125,7 +125,11 @@ export function lc(label: string): string {
 }
 
 /** `penetration-testing` -> "Penetration testing"; `report_viewed` -> "Report viewed". */
-export function humanize(code: string): string {
+export function humanize(code: string, extraAcronyms?: ReadonlySet<string>): string {
+  return humanizeWith(code, extraAcronyms);
+}
+
+function humanizeWith(code: string, extraAcronyms?: ReadonlySet<string>): string {
   const words = code
     .replace(/^\/+|\/+$/g, '')
     .replace(/[-_.:]+/g, ' ')
@@ -137,7 +141,7 @@ export function humanize(code: string): string {
   return words
     .map((w, i) => {
       const lower = w.toLowerCase();
-      if (ACRONYMS.has(lower)) return lower.toUpperCase();
+      if (ACRONYMS.has(lower) || extraAcronyms?.has(lower)) return lower.toUpperCase();
       if (i > 0 && SMALL.has(lower)) return lower;
       return i === 0 ? lower.charAt(0).toUpperCase() + lower.slice(1) : lower;
     })
@@ -155,6 +159,8 @@ export type Labeler = {
 export function labeler(settings: SiteSettings, goalLabels: Map<string, string>): Labeler {
   const custom = settings.labels ?? {};
   const groups = settings.page_groups ?? [];
+  const extra = new Set((settings.acronyms ?? '').split(',').map((a) => a.trim().toLowerCase()).filter(Boolean));
+  const humanize = (code: string) => humanizeWith(code, extra);
   const matches = (pattern: string, path: string) =>
     pattern.endsWith('*') ? path.startsWith(normPath(pattern.slice(0, -1) || '/')) : normPath(pattern) === path;
   return {

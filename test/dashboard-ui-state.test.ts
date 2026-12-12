@@ -20,8 +20,8 @@ describe('task UI concurrent patches',()=>{
   Object.assign(exports,module.exports);
   const flush=()=>new Promise<void>(r=>setImmediate(r));
   // The other tab already marked done; this tab has never fetched that state.
-  exports.setTask('one',{owner:'Trevor'},'assign');await flush();
-  expect(requests[0]).toEqual({owner:'Trevor'});expect(saved.state).toBe('done');
+  exports.setTask('one',{owner:'Alex'},'assign');await flush();
+  expect(requests[0]).toEqual({owner:'Alex'});expect(saved.state).toBe('done');
   exports.undoLast();await flush();expect(saved.state).toBe('done');expect(requests[1]).toEqual({owner:null});
   exports.hydrateTaskStates({one:{}});
   exports.setTask('one',{state:'done'},'done');await flush();

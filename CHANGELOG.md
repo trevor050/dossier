@@ -1,6 +1,57 @@
 # Changelog
 
-## 0.4.0 (unreleased)
+## 0.5.0 (unreleased)
+
+Run `npx dossier migrate` after upgrading (adds migrations 10 to 19; `dossier serve --migrate` does it on start). 0.4.0 was never released separately; its changes, listed below, are part of this release.
+
+### Dashboard
+
+- **New default dashboard** (React, served at the admin path): Today, Outreach, Site and Inbox, plus organization and person pages and search. The 0.4 dashboard remains at `?ui=classic`. Light and dark themes; the top bar shows the site's `brand_logo`.
+- **Today**: a ranked task list (replies, inbox messages, own-domain scans, prospects who came back, organizations with several visitors, sends due, site fixes). Task state (done, snoozed, dismissed, owner) is shared by the team and audited (migrations 12 and 13). Owners come from the `task_owners` and `team_members` site settings; the signed-in teammate is identified from the Cloudflare Access identity.
+- **Site**: an overview compared with the previous period, page scorecards with an outcome per page view, section attention, paths before converting and before leaving, problems ranked by visitors affected, visit stories, and a target-buyer lens.
+- **Changes**: production deploys (`dossier deploys add|import`) with before/after comparisons for the pages a change touched.
+
+### Outreach and CRM
+
+- **Native CRM** (migration 19): prospect stage, next step and who you are waiting on are written with `dossier crm upsert|set|note` or `POST ?api=prospect.upsert|prospect.set|prospect.note`. Every change is recorded in `prospect_events`, which rejects updates and deletes. Native edits take precedence over older CRM values.
+- **Waves**: outreach across all waves at once, with per-wave counts, arm kinds (cold, partner, buyer) and non-cold arms kept out of cold rates.
+- **Waiting periods** (migration 14): when a prospect owes a response and when a follow-up becomes due, in business days (`outreach_wait_business_days`).
+- **Attio** remains an optional integration: `crm import-attio-snapshot`, `crm diff-attio`, `crm sync|push attio`. `DOSSIER_ATTIO=off` disables it per process.
+
+### Visit quality and network intelligence
+
+- Quality tiers gain `automated` (webdriver, impossible device sizes, several automation signals together) and `email-scanner`, and server-confirmed conversions. Escapes for plausible human interaction.
+- `dossier networks refresh` builds hosting, VPN and cloud network lists from public sources with validation and last-good fallbacks (migrations 17 and 18; sources and licenses in `docs/network-sources.md`).
+
+### Platform
+
+- Cross-process report freshness: per-site data versions invalidate cached reports when CRM, inbox, deploy, team or setting data changes (migrations 15 and 16).
+- `/api/health` reports the package version.
+- Customer-specific defaults were removed: outreach, importer and alert behavior that used to be hardcoded is now driven by site settings with neutral defaults (see "Upgrading" below).
+
+### Upgrading
+
+Defaults that changed. If you relied on the old behavior, set the setting explicitly (`dossier site set <site> key=value`):
+
+- `target_segments` now defaults to none (previously `k12,gov`). Only visits credited to an outreach prospect count as target buyers until you configure segments.
+- `non_cold_arms` now defaults to none (previously `RFP-SPEC-REQUEST`).
+- The outreach matcher has no built-in campaign pages, own domains, home region, arm prefixes or K-12 network names. Set `campaign_pages`, `own_domains`, `home_region`, and the new `arm_segments` (`PREFIX:school|town|business,...`) and `k12_networks`.
+- Team names, task owners and reply signatures come only from `team_members`, `task_owners` and `team_emails`. Inbox reply drafts are signed by the `task_owners.inbox` teammate; follow-ups are signed by the teammate matching the sender address.
+
+New settings:
+
+- `staff_hosts`: hosts only the team opens.
+- `acronyms`: extra words capitalized in generated labels.
+- `arm_segments`, `k12_networks`: see above.
+
+Renames, with the old names still accepted:
+
+- `dossier import aentech` is now `dossier import beacon-log`. Team hosts come from `--team-host` or `staff_hosts`.
+- The alert preset `aentech` is now `visit-log`. Installed rules are unaffected.
+
+Scripts that compared Dossier with one deployment's previous tools were removed from the repository.
+
+## 0.4.0 (not released separately; included in 0.5.0)
 
 Run `npx dossier migrate` after upgrading (adds migrations 5 to 9). A 0.3 install keeps working with no configuration change: its data becomes the `default` site, `DOSSIER_ALLOWED_HOSTS` stays that site's host list, and token sign-in stays the default.
 
@@ -21,7 +72,7 @@ Run `npx dossier migrate` after upgrading (adds migrations 5 to 9). A 0.3 instal
 - **Dedupe, throttle, aggregation**: each moment once per rule (claimed atomically), one digest per subject per throttle window, a settle time for visits, quiet aggregation, and a backfill window so a new rule never replays history.
 - **Delivery log** of every message per channel, including **shadow** rules (composed and logged, never sent) and test sends. Failed channels are retried alone with backoff; a delivered one is never repeated. `DOSSIER_ALERTS=shadow` forces every rule into shadow; `off` disables evaluation.
 - `dossier serve` evaluates rules every 30 s and right after new inbox messages; elsewhere run `dossier alerts run` on a schedule. `dossier alerts list|preset|set|run|test|log|detect`, admin API `?api=alerts|alert_deliveries|alert_rule|alert_test|alert_preset`, and Settings → Alerts in the dashboard (toggle, shadow or live, test, delivery log).
-- `aentech` preset mirroring AenTech's previous alert script (forms, chats, and a prospects/hot-leads digest).
+- A preset rule set for forms, chats, and a prospects/hot-leads digest.
 
 ### Inbox
 
@@ -84,7 +135,7 @@ Run `npx dossier migrate` after upgrading (adds migrations 5 to 9). A 0.3 instal
 - **404s.** `dossier.notFound()`, or `<meta name="dossier:status" content="404">` on the page (checked at start and after client-side navigations), sends `not_found` with the path and the referring host or `internal`.
 - **Forms.** `forms: true` (`data-forms`) sends `form_start` (with active time before it), `form_submit` and `form_invalid` (with the field's name), named by `data-dossier-form`, `id`, `name` or `aria-label`. Field values are never read.
 - **Chat widgets.** `dossier.chat({ event, from, text, fields })` counts widget events; the collector stores them as `chat_click`, `chat_ready`, `chat_open`, `chat_start`, `chat_message`, `chat_reply`, `chat_fail` (and `chat_close`, `chat_form`), which the chat funnel reads. With `chatCapture: true` (`data-chat-capture`) text and fields are also posted to `?kind=chat` for the [inbox](docs/inbox.md).
-- **Link and opt-out parameters.** `linkParams` (the 0.3 `linkParam` still works) sets the link tag parameters. `optOutParams: ['isteam']` adds parameters that opt out like `?dossier=off` (`=0` opts back in), and `optOutCookie: 'aen_staff'` keeps the opt-out in a first-party cookie the site's server can read and set, instead of localStorage. Parameters are stripped with `history.replaceState(null, ...)`, which keeps Next.js's router in sync.
+- **Link and opt-out parameters.** `linkParams` (the 0.3 `linkParam` still works) sets the link tag parameters. `optOutParams: ['isteam']` adds parameters that opt out like `?dossier=off` (`=0` opts back in), and `optOutCookie: 'team_optout'` keeps the opt-out in a first-party cookie the site's server can read and set, instead of localStorage. Parameters are stripped with `history.replaceState(null, ...)`, which keeps Next.js's router in sync.
 - **Link mode no longer persists unknown tags.** In `persist: 'link'`, a tag the browser has not kept before stays in memory until the collector confirms it names a registered link (the request carries `link_pending`, the collector answers `{"link": true|false}`). A made-up `?to=` value is attributed to that visit but keeps it cookieless.
 - **Sections.** Time above the first heading goes to an implicit `top` section ("Top"), and time below the content to the last section. Explicit `sections` selectors now combine with the heading fallback: an explicit section gets the time while it covers the middle of the viewport, headings get the rest. A console warning flags a selector that matches only a few small elements.
 - The tracker is 23 KB (9.3 KB gzipped), up from 16 KB; vitals, forms and chat code only runs when enabled.

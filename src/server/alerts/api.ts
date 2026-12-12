@@ -1,7 +1,7 @@
 import type { Db } from '../db.js';
 import type { Site } from '../sites.js';
 import type { Env } from './channels.js';
-import { PRESETS, installPreset, type Preset } from './defaults.js';
+import { PRESETS, installPreset, presetFor } from './defaults.js';
 import { alertsMode, deleteRule, listDeliveries, loadRules, saveRule, testRule } from './engine.js';
 import { RULE_ID_RE, SpecError, TRIGGER_LABELS, TRIGGER_TYPES } from './spec.js';
 
@@ -12,7 +12,7 @@ import { RULE_ID_RE, SpecError, TRIGGER_LABELS, TRIGGER_TYPES } from './spec.js'
  *   GET  ?api=alert_deliveries&rule=&mode=&limit=   delivery log, newest first
  *   POST ?api=alert_rule                {id, name?, enabled?, shadow?, spec?, position?} or {id, delete: true}
  *   POST ?api=alert_test                {id}: compose what the rule would send now, log it as a test (nothing is sent)
- *   POST ?api=alert_preset              {preset: 'aentech'}: install a preset rule set (shadow mode)
+ *   POST ?api=alert_preset              {preset: 'visit-log'}: install a preset rule set (shadow mode)
  */
 
 export const ALERT_GET_ROUTES = ['alerts', 'alert_deliveries'];
@@ -79,9 +79,9 @@ export async function alertsPost(db: Db, site: Site, route: string, body: Record
       return await testRule(db, site, id, { env });
     }
     if (route === 'alert_preset') {
-      const preset = body.preset;
-      if (!(PRESETS as readonly unknown[]).includes(preset)) throw new AlertInputError(`preset must be one of ${PRESETS.join(', ')}`);
-      return { rules: await installPreset(db, site.id, preset as Preset) };
+      const preset = presetFor(body.preset);
+      if (!preset) throw new AlertInputError(`preset must be one of ${PRESETS.join(', ')}`);
+      return { rules: await installPreset(db, site.id, preset) };
     }
     return null;
   } catch (err) {

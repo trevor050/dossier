@@ -9,7 +9,7 @@ import { go, link } from '../state.js';
  * Inbox: every form submission and chat conversation the site received, newest first.
  *
  * Hash keys (view-local): `id=<message id>` or `cid=<thread id>` opens one entry (the deep
- * links alerts use, same as AenTech's portal), `iq` search, `ik` kind, `idl` delivery
+ * links alerts use), `iq` search, `ik` kind, `idl` delivery
  * (`failed` | `sent`), `it` topic, `tt=1` shows team tests. The inbox is all time: the
  * date range does not apply.
  */

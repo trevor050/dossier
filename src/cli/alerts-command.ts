@@ -1,6 +1,6 @@
 import { createPgDb, databaseUrl, type Db } from '../server/db.js';
 import { assertSchemaReady } from '../server/migrations.js';
-import { installPreset, PRESETS, type Preset } from '../server/alerts/defaults.js';
+import { installPreset, presetFor, PRESETS } from '../server/alerts/defaults.js';
 import { detectMoments } from '../server/alerts/detect.js';
 import { listDeliveries, loadRules, ruleMoments, runAlerts, saveRule, testRule } from '../server/alerts/engine.js';
 import { getSite } from '../server/sites.js';
@@ -8,7 +8,7 @@ import { getSite } from '../server/sites.js';
 const HELP = `Usage: dossier alerts <command> --site <id>
 
   list                      Rules with their mode (live / shadow) and triggers.
-  preset aentech            Install a preset rule set (new rules start in shadow mode).
+  preset visit-log          Install a preset rule set (new rules start in shadow mode).
   set <rule> [--enable|--disable] [--live|--shadow]
                             Toggle a rule. --live sends for real (unless DOSSIER_ALERTS=shadow).
   run [--now ISO]           One evaluation pass for every site with rules (cron on serverless hosts;
@@ -81,7 +81,7 @@ export async function alertsCommand(argv: string[]): Promise<void> {
     switch (cmd) {
       case 'list': {
         const rules = await loadRules(db, siteId);
-        if (!rules.length) console.log(`No rules on ${siteId}. Try: dossier alerts preset aentech --site ${siteId}`);
+        if (!rules.length) console.log(`No rules on ${siteId}. Try: dossier alerts preset visit-log --site ${siteId}`);
         for (const r of rules) {
           console.log(
             `${r.enabled ? (r.shadow ? 'shadow' : 'LIVE  ') : 'off   '}  ${r.id.padEnd(16)} ${r.name}\n` +
@@ -93,9 +93,9 @@ export async function alertsCommand(argv: string[]): Promise<void> {
         return;
       }
       case 'preset': {
-        const name = positional[1];
-        if (!(PRESETS as readonly string[]).includes(name ?? '')) fail(`preset must be one of ${PRESETS.join(', ')}`);
-        const rules = await installPreset(db, siteId, name as Preset);
+        const preset = presetFor(positional[1]);
+        if (!preset) fail(`preset must be one of ${PRESETS.join(', ')}`);
+        const rules = await installPreset(db, siteId, preset);
         console.log(`Installed ${rules.length} rules on ${siteId}: ${rules.map((r) => `${r.id} (${r.shadow ? 'shadow' : 'live'})`).join(', ')}`);
         return;
       }

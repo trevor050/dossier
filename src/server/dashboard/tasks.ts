@@ -39,7 +39,8 @@ async function compute(db: Db, site: Site, now: number) {
   const pr = prospects(model,{from:now-3650*86_400_000,to:now+60_000}).prospects;
   const input = { graph:buildGraph(model.sends,signals,pr), sends:model.sends, signals, prospects:pr, inbox:messages.items,
     campaigns:campaigns(model,{from:now-3650*86_400_000,to:now+60_000}), content:analytics.content, overview:analytics.overview, quality:analytics.quality,
-    siteHosts:site.hosts, siteName:site.name, pageGroups:site.settings.page_groups, timezone:site.settings.timezone, waitBusinessDays:site.settings.outreach_wait_business_days, ref:now, isCold:(arm:string|null|undefined)=>isColdSend(model,{arm}) } as unknown as TaskInput;
+    siteHosts:site.hosts, siteName:site.name, pageGroups:site.settings.page_groups, timezone:site.settings.timezone, waitBusinessDays:site.settings.outreach_wait_business_days, ref:now, isCold:(arm:string|null|undefined)=>isColdSend(model,{arm}),
+    teammateFor:(email:string|null)=>teammateFor(site,email), inboxSigner:site.settings.task_owners?.inbox ?? null } as unknown as TaskInput;
   const result = deriveTasks(input);
   result.tasks = result.tasks.map((t) => ({...t, id:evidenceId(t), owner:(site.settings.task_owners?.[t.kind] ?? site.settings.task_owners?.[t.group] ?? 'Unassigned') as Teammate}));
   return { ...result, generated:new Date(now).toISOString(), partial:[...(messages.next ? ['inbox (first 1000 items)'] : []),...(analytics.truncated ? ['analytics (row limit reached)'] : [])], graph:input.graph, records:model.records, personPids:Object.fromEntries([...model.book.byEmail].map(([email,p])=>[email,p.pid])) };
@@ -50,8 +51,8 @@ async function baseTasks(db: Db, site: Site, now: number) {
 }
 /**
  * The teammate a signed-in email belongs to: an explicit `team_emails` entry, else the teammate
- * whose name the email's local part starts with (trevor@ → Trevor), else the only teammate whose
- * initial it starts with (bdriver@ → Blake). Null when nothing matches unambiguously.
+ * whose name the email's local part starts with (alex@ → Alex), else the only teammate whose
+ * initial it starts with (bjones@ → Blake). Null when nothing matches unambiguously.
  */
 export function teammateFor(site: Site, email: string | null): string | null {
   if (!email) return null;

@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as explore from '../src/server/analytics/explore.js';
 import type { ReportOpts } from '../src/server/analytics/report.js';
-import { humanize, labeler, whoSegment } from '../src/server/analytics/segments.js';
+import { humanize, labeler, targetSegments, whoSegment } from '../src/server/analytics/segments.js';
 import { getConfig } from '../src/server/config.js';
 import { createPgliteDb, type Db } from '../src/server/db.js';
 import { migrate } from '../src/server/migrations.js';
@@ -74,16 +74,16 @@ beforeAll(async () => {
   db = await createPgliteDb();
   await migrate(db);
   await createSite(db, {
-    id: 'aen',
-    name: 'Aen',
-    hosts: ['aen.example'],
-    settings: { goals: 'contact_sent:Contact forms sent', labels: { 'value:security_review': 'Security review' }, page_groups: [{ label: 'Services', match: '/services/*' }] },
+    id: 'acme',
+    name: 'Acme',
+    hosts: ['acme.example'],
+    settings: { target_segments: 'k12,gov', goals: 'contact_sent:Contact forms sent', labels: { 'value:security_review': 'Security review' }, page_groups: [{ label: 'Services', match: '/services/*' }] },
   });
-  site = (await getSite(db, 'aen'))!;
-  for (const v of VISITS) await writeVisit(db, 'aen', v);
+  site = (await getSite(db, 'acme'))!;
+  for (const v of VISITS) await writeVisit(db, 'acme', v);
   // A scan the backend logged that matched no visit, from a town network.
   await db.query(
-    `INSERT INTO events (sid, vid, ts, type, data, site_id, source, net_org) VALUES (NULL, NULL, $1, 'scan_lookup', '{"domain":"twp.example","grade":"B"}'::jsonb, 'aen', 'server', $2)`,
+    `INSERT INTO events (sid, vid, ts, type, data, site_id, source, net_org) VALUES (NULL, NULL, $1, 'scan_lookup', '{"domain":"twp.example","grade":"B"}'::jsonb, 'acme', 'server', $2)`,
     [ago(45).toISOString(), TOWN],
   );
 });
@@ -93,7 +93,7 @@ afterAll(async () => {
 });
 
 const opts = (extra: Partial<ReportOpts> = {}): ReportOpts => ({
-  siteId: 'aen',
+  siteId: 'acme',
   site,
   config: siteConfig(getConfig(), site),
   range: '7d',
@@ -106,8 +106,10 @@ const opts = (extra: Partial<ReportOpts> = {}): ReportOpts => ({
 
 describe('segments and labels', () => {
   it('classifies networks into segments', () => {
+    expect(targetSegments({})).toEqual([]); // no target segments unless the site configures them
+    expect(targetSegments({ target_segments: 'k12,gov' })).toEqual(['k12', 'gov']);
     expect(whoSegment(SCHOOL)).toBe('k12');
-    expect(whoSegment('Example Central Regional High School')).toBe('k12');
+    expect(whoSegment('Kestrel Valley Regional High School')).toBe('k12');
     expect(whoSegment(TOWN)).toBe('gov');
     expect(whoSegment('County of Example Library')).toBe('gov');
     expect(whoSegment('Rutgers University')).toBe('higher-ed');
@@ -131,6 +133,8 @@ describe('segments and labels', () => {
     expect(L.section('h-2', 'Pricing')).toBe('Pricing');
     expect(L.value('security_review')).toBe('Security review');
     expect(L.value('Maple Grove')).toBe('Maple Grove');
+    expect(L.page('/abc-offer')).toBe('Abc offer');
+    expect(labeler({ acronyms: 'abc, xyz' }, new Map()).page('/abc-offer')).toBe('ABC offer');
   });
 });
 

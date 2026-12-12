@@ -3,7 +3,7 @@ import {
   assignToken, Book, buildLink, importManifest, importProspects, makeToken, mapColumns,
   normalizeSegment, parseManifest, tokenOf,
 } from "../../src/outreach/index.js";
-import { at, byOrg, ev, fixture, manifest } from "./helpers.js";
+import { at, byOrg, ev, fixture, LINK_OPTIONS, manifest } from "./helpers.js";
 
 test("deterministic and case insensitive", () => {
   const token = makeToken("k", "Jane.Doe@Example.org", "dec-k12");
@@ -21,9 +21,9 @@ test("token format and parser", () => {
 });
 
 test("links with and without UTM", () => {
-  const url = buildLink("https://example.com/", "k12-deductible", "abcd2345", "dec k12");
-  expect(url).toBe("https://example.com/k12-deductible?o=abcd2345&utm_source=email&utm_medium=outreach&utm_campaign=dec+k12");
-  expect(buildLink("https://example.com", "/", "abcd2345", "c", false)).toBe("https://example.com/?o=abcd2345");
+  const url = buildLink("https://ourco.example/", "k12-offer", "abcd2345", "dec k12");
+  expect(url).toBe("https://ourco.example/k12-offer?o=abcd2345&utm_source=email&utm_medium=outreach&utm_campaign=dec+k12");
+  expect(buildLink("https://ourco.example", "/", "abcd2345", "c", false)).toBe("https://ourco.example/?o=abcd2345");
   expect(tokenOf(new URL(url).search)).toBe("abcd2345");
 });
 
@@ -51,16 +51,16 @@ test("a claimed token stays with its owner and a collision advances the attempt"
 test("prospect CSV passes extra columns through and merges idempotently", () => {
   const csv = fixture("prospects.csv");
   const outreach = { zzzzzzzz: { name: "Old Prospect", email: "old@x.org", campaign: "nov", sent: "2026-11-01" } };
-  const opts = { secret: "test-secret", campaign: "dec-k12", pages: ["/k12-deductible"], sent: "2026-12-08", outreach };
+  const opts = { secret: "test-secret", base: "https://ourco.example", campaign: "dec-k12", pages: ["/k12-offer"], sent: "2026-12-08", outreach };
   const first = importProspects(csv, opts);
   expect(first.rows).toHaveLength(4);
   const jane = first.rows[0]!;
   expect(jane.Notes).toBe("met at a conference");
-  expect(jane.link).toBe(`https://example.com/k12-deductible?o=${jane.token}&utm_source=email&utm_medium=outreach&utm_campaign=dec-k12`);
+  expect(jane.link).toBe(`https://ourco.example/k12-offer?o=${jane.token}&utm_source=email&utm_medium=outreach&utm_campaign=dec-k12`);
   expect(first.rows[3]?.token).toBe("");
   expect(first.outreach.zzzzzzzz).toEqual(outreach.zzzzzzzz);
   expect(first.outreach[jane.token!]).toMatchObject({
-    name: "Jane Doe", org: "Fernbrook Public Schools", segment: "school", campaign: "dec-k12", sent: "2026-12-08",
+    name: "Jane Doe", org: "Glenhurst Public Schools", segment: "school", campaign: "dec-k12", sent: "2026-12-08",
   });
   const second = importProspects(csv, { ...opts, outreach: first.outreach, sent: "2026-12-09" });
   expect(second.outreach).toEqual(first.outreach);
@@ -70,35 +70,35 @@ test("prospect CSV passes extra columns through and merges idempotently", () => 
 
 test("per-page columns", () => {
   const [row] = importProspects(fixture("prospects.csv"), {
-    secret: "test-secret", campaign: "c", sent: "2026-12-08", pages: ["/k12-deductible", "/towns-deductible"], utm: false,
+    secret: "test-secret", base: "https://ourco.example", campaign: "c", sent: "2026-12-08", pages: ["/k12-offer", "/towns-offer"], utm: false,
   }).rows;
-  expect(row?.["link_k12-deductible"]).toBe(row?.link);
-  expect(row?.["link_towns-deductible"]).toBe(`https://example.com/towns-deductible?o=${row?.token}`);
+  expect(row?.["link_k12-offer"]).toBe(row?.link);
+  expect(row?.["link_towns-offer"]).toBe(`https://ourco.example/towns-offer?o=${row?.token}`);
 });
 
 test("manifest merge is idempotent and preserves confirmed and planned times", () => {
   const m = manifest();
-  const { outreach, rows, stats } = importManifest([m], { secret: "t" });
+  const { outreach, rows, stats } = importManifest([m], LINK_OPTIONS);
   expect(Object.keys(outreach)).toHaveLength(12);
   const fern = Object.values(outreach).find(v => v.org === "Fernbrook School District");
   expect(fern).toMatchObject({
-    arm: "DIRECT-1A", campaign: "DIRECT-1A", sender: "sender@example.com", sent: "2026-12-09",
-    sent_at: "2026-12-09T12:45:00Z", county: "Morris", cc: ["bsec@fernbrook-sd.example", "it@fernbrookboe.example"],
+    arm: "DIRECT-1A", campaign: "DIRECT-1A", sender: "owner@ourco.example", sent: "2026-12-09",
+    sent_at: "2026-12-09T12:45:00Z", county: "Ashby", cc: ["bsec@fernbrook-sd.example", "it@fernbrookboe.example"],
     domains: ["fernbrookpto.example"],
   });
   expect(Object.values(outreach).find(v => v.org === "Tarrow Borough School District")).toMatchObject({
     sent: "", sent_at: "", planned_at: "2026-12-09T15:15:00Z",
   });
   const links = Object.fromEntries(rows.map(r => [r.org_name, r.link]));
-  expect(links["Kestrel Township School District"]).toMatch(/^https:\/\/example-site\.com\/k12-deductible\?o=[0-9a-z]{8}$/);
-  expect(links["Harlow Twp"]).toContain("/towns-deductible?o=");
-  expect(links["Quill & Vale LLP"]).toMatch(/^https:\/\/example-site\.com\/\?o=/);
+  expect(links["Kestrel Township School District"]).toMatch(/^https:\/\/ourco\.example\/k12-offer\?o=[0-9a-z]{8}$/);
+  expect(links["Harlow Twp"]).toContain("/towns-offer?o=");
+  expect(links["Quill & Vale LLP"]).toMatch(/^https:\/\/ourco\.example\/\?o=/);
   expect(rows.find(r => r.org_name === "Penmoor Charter School")?.token).toBe("");
   expect(stats.new).toBe(12);
-  expect(importManifest([m], { secret: "t", outreach })).toMatchObject({ outreach, stats: { unchanged: 12 } });
+  expect(importManifest([m], { ...LINK_OPTIONS, outreach })).toMatchObject({ outreach, stats: { unchanged: 12 } });
   const b = Book.load(outreach);
   const f = byOrg(b, "Fernbrook School District");
-  expect(f).toMatchObject({ arm: "DIRECT-1A", sender: "sender@example.com", sent: at(9, 12, 45), places: new Set(["fernbrook"]) });
+  expect(f).toMatchObject({ arm: "DIRECT-1A", sender: "owner@ourco.example", sent: at(9, 12, 45), places: new Set(["fernbrook"]) });
   expect(f.domains.has("fernbrookpto.example")).toBe(true);
   expect(byOrg(b, "Tarrow Borough School District").confirmedSend).toBe(false);
   expect(byOrg(b, "Ostry School District").places).toEqual(new Set(["ostryville", "ostry plains"]));
@@ -119,7 +119,7 @@ test("two campaigns and tokens belong to one prospect with two sends", () => {
 });
 
 test("a manifest token attaches to its own send", () => {
-  const m = parseManifest("2026-12-09-w.csv", "send_order,send_window_et,sender_mailbox,arm,org_name,county,contact_name,contact_email,sent_at\n1,07:45,t@example.net,K12-A,Alpha School District,Morris,Al,al@alpha.example,2026-12-09 07:46\n");
+  const m = parseManifest("2026-12-09-w.csv", "send_order,send_window_et,sender_mailbox,arm,org_name,county,contact_name,contact_email,sent_at\n1,07:45,t@ourco-mail.example,K12-A,Alpha School District,Ashby,Al,al@alpha.example,2026-12-09 07:46\n");
   const b = Book.load({
     aaaaaaaa: { email: "al@alpha.example", arm: "K12-A", campaign: "K12-A", manifest: m.stem, sent_at: "2026-12-09T12:46:00Z" },
     bbbbbbbb: { email: "al@alpha.example", arm: "TOUCH2", campaign: "touch2", sent_at: "2026-12-14T14:00:00Z" },

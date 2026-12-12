@@ -226,7 +226,8 @@ export type Waiting = { on: 'us' | 'prospect' | 'nobody'; step: string | null; s
 /** CRM values arrive as free text ("Us", "Prospect", "Nobody"). */
 export function waitingParty(v: string | null | undefined): Waiting['on'] {
   const t = (v ?? '').trim().toLowerCase();
-  if (t === 'us' || t === 'we' || t.startsWith('us ') || t.includes('aentech')) return 'us';
+  const own = SITE_NAME.trim().toLowerCase();
+  if (t === 'us' || t === 'we' || t.startsWith('us ') || (own && t.includes(own))) return 'us';
   if (t.startsWith('prospect') || t === 'them' || t === 'they' || t.startsWith('client') || t.startsWith('customer')) return 'prospect';
   return 'nobody';
 }
@@ -306,17 +307,19 @@ function nextTwoDays(ref: number): string {
   return `${weekday(a)} or ${weekday(b)}`;
 }
 
+/** Teammate whose name the sender address starts with (alex@ -> Alex), else none. */
 const senderName = (s: Send | undefined) => {
-  const local = (s?.sender ?? '').split('@')[0] ?? '';
-  return /trevor|trosato/i.test(local) ? 'Trevor' : /blake/i.test(local) ? 'Blake' : /casey/i.test(local) ? 'Casey' : 'Trevor';
+  const local = (s?.sender ?? '').split('@')[0]?.toLowerCase() ?? '';
+  return (local && TEAM.find((m) => m !== 'Unassigned' && local.startsWith(m.toLowerCase()))) || '';
 };
+const signOff = (name: string) => (name && name !== 'Unassigned' ? `Best,\n${name}` : 'Best,');
 
 /** Follow-up copy never mentions what we saw them do on the site. */
 function topicFromPages(pages: string[]): { subject: string; line: string } {
   // Picks an angle from what they read without saying so: no "your scan", no "I saw".
   const has = (re: RegExp) => pages.some((p) => re.test(p));
   if (has(/scan/)) return { subject: 'A quick check of your public setup', line: 'We can run a short external check of your domain and email setup at no cost and send a plain-English readout.' };
-  if (has(/packages|pricing|procurement/)) return { subject: 'How districts usually buy from us', line: 'If useful, I can send our package breakdown and how other districts have handled procurement.' };
+  if (has(/packages|pricing|procurement/)) return { subject: 'How others usually buy from us', line: 'If useful, I can send our package breakdown and how other customers have handled procurement.' };
   if (has(/assessment/)) return { subject: 'A short security assessment', line: 'We can run a short assessment at no cost and walk you through it in 15 minutes.' };
   return { subject: 'Following up', line: 'Happy to answer anything, or run the free check so you have something concrete to look at.' };
 }
@@ -332,6 +335,8 @@ export type TaskInput = {
   overview: OverviewData | null;
   quality: QualityData | null;
   siteHosts: string[];
+  /** Task kind or group -> teammate, like the server's `task_owners` site setting. */
+  owners?: Record<string, string>;
   ref?: number;
 };
 
@@ -342,6 +347,7 @@ export function deriveTasks(x: TaskInput): { tasks: Task[]; upcoming: Upcoming[]
   const out: Task[] = [];
   const upcoming: Upcoming[] = [];
   const { graph } = x;
+  const ownerOf = (kind: TaskKind, group: Task['group']): Teammate => x.owners?.[kind] ?? x.owners?.[group] ?? 'Unassigned';
 
   // 1. Replies that still need us (Door 1 / Door 2 / plain reply, no call booked).
   const handled = new Set<string>();
@@ -373,17 +379,17 @@ export function deriveTasks(x: TaskInput): { tasks: Task[]; upcoming: Upcoming[]
         ...(p.signal?.visits ? [{ at: t(p.signal.last_visit), text: `${plural(p.signal.visits, 'site visit')}, ${secs(p.signal.engaged_seconds)} engaged` }] : []),
       ],
       next: w?.on === 'us' && w.step ? w.step : w?.on === 'prospect' ? 'Nothing until they answer; nudge if it stalls' : door2 ? 'Book the free check' : 'Answer and book a call',
-      owner: 'Blake',
+      owner: 'Unassigned',
       draft: w?.on === 'prospect' ? {
         to: p.email,
         subject: w.step ? `Checking in: ${w.step.toLowerCase()}` : 'Checking in',
-        body: `Hi ${first || 'there'},\n\nJust checking in${w.step ? ` on the ${w.step.toLowerCase().replace(/ sent$/, '')}` : ''}. Happy to help if anything is unclear or if it is easier to talk it through.\n\nBest,\n${senderName(s)}`,
+        body: `Hi ${first || 'there'},\n\nJust checking in${w.step ? ` on the ${w.step.toLowerCase().replace(/ sent$/, '')}` : ''}. Happy to help if anything is unclear or if it is easier to talk it through.\n\n${signOff(senderName(s))}`,
       } : {
         to: p.email,
         subject: door2 ? `Free security check for ${p.org ?? 'your team'}` : 'Thanks for getting back to us',
         body: door2
-          ? `Hi ${first || 'there'},\n\nThanks for getting back to us. Happy to run the free check for ${p.org ?? 'you'}. There is nothing to install on your side.\n\nWould ${nextTwoDays(ref)} work for a 15-minute call to walk through what we find?\n\nBest,\n${senderName(s)}`
-          : `Hi ${first || 'there'},\n\nThanks for the reply. Would ${nextTwoDays(ref)} work for a quick 15-minute call?\n\nBest,\n${senderName(s)}`,
+          ? `Hi ${first || 'there'},\n\nThanks for getting back to us. Happy to run the free check for ${p.org ?? 'you'}. There is nothing to install on your side.\n\nWould ${nextTwoDays(ref)} work for a 15-minute call to walk through what we find?\n\n${signOff(senderName(s))}`
+          : `Hi ${first || 'there'},\n\nThanks for the reply. Would ${nextTwoDays(ref)} work for a quick 15-minute call?\n\n${signOff(senderName(s))}`,
       },
       crm: crmUrl(p),
       links: [],
@@ -408,7 +414,7 @@ export function deriveTasks(x: TaskInput): { tasks: Task[]; upcoming: Upcoming[]
       headline: 'is waiting on us',
       evidence: [{ at: t(w.since) || null, text: waitingText(w) }],
       next: w.step ?? 'Take the next step',
-      owner: 'Blake',
+      owner: 'Unassigned',
       draft: null,
       crm: crmUrl(p),
       links: [],
@@ -439,12 +445,12 @@ export function deriveTasks(x: TaskInput): { tasks: Task[]; upcoming: Upcoming[]
         ...(m.delivery && m.delivery !== 'sent' ? [{ at: null, text: 'Not emailed to the team' }] : []),
       ],
       next: m.email ? `Reply to ${firstName(m.name) || m.email}` : m.phone ? 'Call them back' : 'Read the conversation',
-      owner: 'Blake',
+      owner: 'Unassigned',
       draft: m.email
         ? {
             to: m.email,
-            subject: m.subject ? `Re: ${m.subject}` : `Re: your message to AenTech`,
-            body: `Hi ${firstName(m.name) || 'there'},\n\nThanks for reaching out. ${m.topic_label ? `Happy to help with ${m.topic_label.toLowerCase()}. ` : ''}Would ${nextTwoDays(ref)} work for a quick call?\n\nBest,\nBlake`,
+            subject: m.subject ? `Re: ${m.subject}` : `Re: your message${SITE_NAME ? ` to ${SITE_NAME}` : ''}`,
+            body: `Hi ${firstName(m.name) || 'there'},\n\nThanks for reaching out. ${m.topic_label ? `Happy to help with ${m.topic_label.toLowerCase()}. ` : ''}Would ${nextTwoDays(ref)} work for a quick call?\n\n${signOff(ownerOf('inbox', 'inbox'))}`,
           }
         : null,
       crm: null,
@@ -478,11 +484,11 @@ export function deriveTasks(x: TaskInput): { tasks: Task[]; upcoming: Upcoming[]
           { at: last, text: `${plural(sig.visits, 'visit')}, ${secs(sig.engaged_seconds)} engaged` },
         ],
         next: 'Call today and offer to walk through the results',
-        owner: 'Blake',
+        owner: 'Unassigned',
         draft: {
           to: p.email,
           subject: topicFromPages(['/scan']).subject,
-          body: `Hi ${firstName(p.name) || 'there'},\n\n${topicFromPages(['/scan']).line}\n\nWould ${nextTwoDays(ref)} work?\n\nBest,\n${senderName(s)}`,
+          body: `Hi ${firstName(p.name) || 'there'},\n\n${topicFromPages(['/scan']).line}\n\nWould ${nextTwoDays(ref)} work?\n\n${signOff(senderName(s))}`,
         },
         crm: crmUrl(p),
         links: [],
@@ -516,11 +522,11 @@ export function deriveTasks(x: TaskInput): { tasks: Task[]; upcoming: Upcoming[]
         ...(pr && pr.confidence < 1 ? [{ at: null, text: `Match ${pct(pr.confidence)}: ${pr.reasons.slice(0, 2).join(', ')}` }] : []),
       ],
       next: cold ? 'Follow up while it is fresh' : armKind(s?.arm) === 'partner' ? 'Check in with the partner' : 'Check in on their request',
-      owner: 'Trevor',
+      owner: 'Unassigned',
       draft: {
         to: p.email,
         subject: topic.subject,
-        body: `Hi ${firstName(p.name) || 'there'},\n\nFollowing up on my note from ${day(s?.sent_at)}. ${topic.line}\n\nWould ${nextTwoDays(ref)} work for 15 minutes?\n\nBest,\n${senderName(s)}`,
+        body: `Hi ${firstName(p.name) || 'there'},\n\nFollowing up on my note from ${day(s?.sent_at)}. ${topic.line}\n\nWould ${nextTwoDays(ref)} work for 15 minutes?\n\n${signOff(senderName(s))}`,
       },
       crm: crmUrl(p),
       links: [],
@@ -545,12 +551,12 @@ export function deriveTasks(x: TaskInput): { tasks: Task[]; upcoming: Upcoming[]
       headline: `had ${visited.length} people visit, no reply yet`,
       evidence: visited.slice(0, 4).map((p) => ({ at: p.lastActivity, text: `${p.name ?? p.email ?? 'Someone'}: ${plural(p.signal?.visits ?? p.prospect?.visits ?? 0, 'visit')}` })),
       next: 'Send the next touch now instead of waiting',
-      owner: 'Trevor',
+      owner: 'Unassigned',
       draft: visited[0]?.email
         ? {
             to: visited[0].email,
             subject: 'Following up',
-            body: `Hi ${firstName(visited[0].name) || 'there'},\n\nFollowing up on my note from ${day(visited[0].sends[0]?.sent_at)}. Happy to answer anything, or run the free check for ${o.name} so you have something concrete to look at.\n\nWould ${nextTwoDays(ref)} work for 15 minutes?\n\nBest,\n${senderName(visited[0].sends[0])}`,
+            body: `Hi ${firstName(visited[0].name) || 'there'},\n\nFollowing up on my note from ${day(visited[0].sends[0]?.sent_at)}. Happy to answer anything, or run the free check for ${o.name} so you have something concrete to look at.\n\nWould ${nextTwoDays(ref)} work for 15 minutes?\n\n${signOff(senderName(visited[0].sends[0]))}`,
           }
         : null,
       crm: crmUrl(visited[0] ?? null),
@@ -593,8 +599,8 @@ export function deriveTasks(x: TaskInput): { tasks: Task[]; upcoming: Upcoming[]
           { at: null, text: arms.slice(0, 5).map(([k, n]) => `${k} ${n}`).join(', ') + (arms.length > 5 ? `, ${arms.length - 5} more pitches` : '') },
           ...overdue.slice(0, 3).map((s) => ({ at: t(s.planned_at), text: `${s.org ?? s.email ?? 'Unknown'}: planned, never marked sent` })),
         ],
-        next: 'Send them, or move the date in Attio',
-        owner: 'Trevor',
+        next: 'Send them, or move the planned date',
+        owner: 'Unassigned',
         draft: null,
         crm: ATTIO_URL,
         links: [{ label: 'Open wave', href }],
@@ -622,7 +628,7 @@ export function deriveTasks(x: TaskInput): { tasks: Task[]; upcoming: Upcoming[]
       headline: 'checked that our email is real',
       evidence: [{ at, text: `Opened ${c.pages.join(', ')}` }],
       next: 'Look for a reply in the inbox; they are deciding whether to answer',
-      owner: 'Trevor',
+      owner: 'Unassigned',
       draft: null,
       crm: null,
       links: [{ label: 'See the visit', href: `#/site/visits?sid=${encodeURIComponent(c.sid)}` }],
@@ -648,7 +654,7 @@ export function deriveTasks(x: TaskInput): { tasks: Task[]; upcoming: Upcoming[]
         { at: null, text: `${plural(pg.conversions_here, 'conversion')} start here` },
       ],
       next: 'Fix the top of the page before the next wave lands',
-      owner: 'Trevor',
+      owner: 'Unassigned',
       draft: null,
       crm: null,
       links: [{ label: 'Page scorecard', href: `#/site/page?p=${encodeURIComponent(sitePageKey(pg.path))}` }],
@@ -672,7 +678,7 @@ export function deriveTasks(x: TaskInput): { tasks: Task[]; upcoming: Upcoming[]
         .slice(0, 3)
         .map((p) => ({ at: null, text: `${pageLabel(p.path)}: ${((p.lcp ?? 0) / 1000).toFixed(1)}s` })),
       next: 'Under 2.5s is the bar; fix the slowest landing page first',
-      owner: 'Trevor',
+      owner: 'Unassigned',
       draft: null,
       crm: null,
       links: [],
@@ -696,7 +702,7 @@ export function deriveTasks(x: TaskInput): { tasks: Task[]; upcoming: Upcoming[]
       headline: text,
       evidence: sample ? [{ at: null, text: `Sample: ${sample[1]!.replace(/\s*\/\s*/g, ' vs ')} visits` }] : [],
       next: i.category === 'Mobile' ? 'Check the home page on a phone before the next wave' : 'Look into it',
-      owner: 'Trevor',
+      owner: 'Unassigned',
       draft: null,
       crm: null,
       links: [{ label: i.page ? 'Page scorecard' : 'Site problems', href: i.page ? `#/site/page?p=${encodeURIComponent(sitePageKey(i.page))}` : '#/site/problems' }],
@@ -720,7 +726,7 @@ export function deriveTasks(x: TaskInput): { tasks: Task[]; upcoming: Upcoming[]
       headline: `convert ${(c.conversion_rate / k.conversion_rate).toFixed(1)}× the site average`,
       evidence: [{ at: null, text: `${c.conversions} of ${c.visits} visits converted vs ${pct(k.conversion_rate)} overall` }],
       next: `Put more into ${c.channel.toLowerCase()}`,
-      owner: 'Trevor',
+      owner: 'Unassigned',
       draft: null,
       crm: null,
       links: [],
@@ -729,7 +735,7 @@ export function deriveTasks(x: TaskInput): { tasks: Task[]; upcoming: Upcoming[]
 
   out.sort((a, b) => b.value - a.value || b.at - a.at);
   upcoming.sort((a, b) => a.at - b.at);
-  return { tasks: out, upcoming };
+  return { tasks: out.map((t) => ({ ...t, owner: ownerOf(t.kind, t.group) })), upcoming };
 }
 
 export function countBy<T>(xs: T[], f: (x: T) => string): Array<[string, number]> {

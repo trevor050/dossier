@@ -2,7 +2,7 @@ import {truncateFixture} from './reset-prospect-events.js';
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'vitest';
 import { createAdminHandler } from '../src/server/admin/handler.js';
 import { buildPayload, redact, secretParts, sendPayload, type FetchFn } from '../src/server/alerts/channels.js';
-import { installPreset, presetRules } from '../src/server/alerts/defaults.js';
+import { installPreset, presetFor, presetRules } from '../src/server/alerts/defaults.js';
 import { detectMoments } from '../src/server/alerts/detect.js';
 import { listDeliveries, runAlerts, saveRule, testRule, type DeliveryRow } from '../src/server/alerts/engine.js';
 import { chunks, clean, md, ntfyCap } from '../src/server/alerts/escape.js';
@@ -137,7 +137,10 @@ describe('spec validation', () => {
     expect(() => parseSpec({ triggers: [{ type: 'intent', cta: '(' }] })).toThrow(/regex/);
     const ok = parseSpec({ triggers: [{ type: 'inbox_form' }], unknown: 1 });
     expect(ok).toMatchObject({ throttle_minutes: 30, hold_seconds: 90, dedupe_days: 8, actions: [] });
-    for (const r of presetRules('aentech')) expect(parseSpec(r.spec)).toEqual(r.spec);
+    for (const r of presetRules('visit-log')) expect(parseSpec(r.spec)).toEqual(r.spec);
+    for (const r of presetRules('visit-log', ['staff.example.test'])) expect(r.spec.conditions?.exclude_hosts).toEqual(['staff.example.test', 'localhost', '127.0.0.1']);
+    expect(presetFor('aentech')).toBe('visit-log');
+    expect(presetFor('nope')).toBeNull();
   });
 });
 
@@ -257,7 +260,7 @@ describe('visit triggers', () => {
 
   test('target organization intent: one digest per subject, throttled 30 minutes, then the pending moments ride together', async () => {
     await rule('leads', { triggers: [{ type: 'intent' }], actions: [CHANNELS[0]!] });
-    const org = 'Example Township Public Schools';
+    const org = 'Glenbrook Township Public Schools';
     const s1 = await visit({
       start: T(20), org, asn: 64500,
       pages: [{ path: '/', at: 0, active: 10 }, { path: '/packages', at: 20, active: 30, spa: true }],
@@ -266,9 +269,9 @@ describe('visit triggers', () => {
     await run();
     let ds = await deliveries();
     expect(ds).toHaveLength(1);
-    expect(ds[0]!.subject).toBe('org:example township public schools');
+    expect(ds[0]!.subject).toBe('org:glenbrook township public schools');
     expect(ds[0]!.moment_keys.sort()).toEqual([`intent:${s1}:click:tel:+16095550100`, `intent:${s1}:view:/packages`]);
-    expect(ds[0]!.body).toMatch(/^Someone at Example Township Public Schools viewed \/packages/);
+    expect(ds[0]!.body).toMatch(/^Someone at Glenbrook Township Public Schools viewed \/packages/);
     expect(ds[0]!.body).toContain('clicked to call +16095550100');
 
     const s2 = await visit({ start: T(5), org, asn: 64500, pages: [{ path: '/procurement', at: 0, active: 30 }] });
@@ -321,7 +324,7 @@ describe('visit triggers', () => {
 
   test('contact and visit-log chat only ride along with a named lead, never urgent', async () => {
     await sends(['abcd1234,pat@district.example,Pat Doe,Springfield School District,district.example,2026-12-07 09:00']);
-    const leads = presetRules('aentech').find((r) => r.id === 'leads')!.spec;
+    const leads = presetRules('visit-log').find((r) => r.id === 'leads')!.spec;
     await rule('leads', { ...leads, actions: [CHANNELS[0]!] });
     await visit({ start: T(30), pages: [{ path: '/contact', at: 0, active: 20 }], events: [{ at: 10, type: 'contact', data: { topic: 'general' }, server: true }, { at: 12, type: 'chat_start' }] });
     const named = await visit({
@@ -441,10 +444,10 @@ describe('admin API and presets', () => {
       }),
     );
 
-  test('install the AenTech preset (shadow), list rules without secret values, test-send to the log', async () => {
+  test('install the visit-log preset (shadow), list rules without secret values, test-send to the log', async () => {
     process.env.DOSSIER_ALERT_DISCORD_URL = 'https://discord.com/api/webhooks/1/very-secret';
     try {
-      const res = await call('alert_preset', { preset: 'aentech' });
+      const res = await call('alert_preset', { preset: 'visit-log' });
       expect(res.status).toBe(200);
       const list = (await (await call('alerts')).json()) as { rules: Array<{ id: string; shadow: boolean }>; channels: Array<{ env: string; set: boolean }> };
       expect(list.rules.map((r) => [r.id, r.shadow])).toEqual([['inbox-forms', true], ['inbox-chats', true], ['leads', true]]);
@@ -474,7 +477,7 @@ describe('admin API and presets', () => {
   });
 
   test('a test-send with nothing to show logs a sample', async () => {
-    await installPreset(db, 'acme', 'aentech');
+    await installPreset(db, 'acme', 'visit-log');
     const r = await testRule(db, await site(), 'leads', { now: NOW, env: ENV });
     expect(r.sample).toBe(true);
     expect(r.deliveries[0]!.body).toMatch(/Nothing in the last 24 h matched it yet/);
@@ -589,7 +592,7 @@ describe('review fixes', () => {
     await rule('pricing', { triggers: [{ type: 'intent', pages: ['/pricing'] }, { type: 'server_event', events: ['quote_*'] }], throttle_minutes: 0, actions: [CHANNELS[0]!] });
     await rule('careers', { triggers: [{ type: 'intent', pages: ['/careers'], cta: 'apply now' }, { type: 'server_event', events: ['signup'] }], throttle_minutes: 0, actions: [CHANNELS[0]!] });
     const sid = await visit({
-      start: T(20), org: 'Example Township Public Schools', asn: 64500,
+      start: T(20), org: 'Glenbrook Township Public Schools', asn: 64500,
       pages: [{ path: '/pricing', at: 0, active: 20 }, { path: '/careers', at: 30, active: 20, spa: true }],
       events: [
         { at: 40, type: 'click_target', data: { label: 'Apply now' } },
@@ -617,7 +620,7 @@ describe('review fixes', () => {
       id: 'p26',
     });
     await db.query(`UPDATE messages SET network_org = $2, city = $2, region = $2 WHERE id = $1`, [m.message.id, evil]);
-    await visit({ start: T(20), org: `Example Township Public Schools ${evil}`, referrer: `https://ref.example/${evil}`, pages: [{ path: `/packages`, at: 0, active: 30 }] });
+    await visit({ start: T(20), org: `Glenbrook Township Public Schools ${evil}`, referrer: `https://ref.example/${evil}`, pages: [{ path: `/packages`, at: 0, active: 30 }] });
     await run();
     const ds = (await deliveries()).filter((d) => d.channel_type === 'discord');
     expect(ds.map((d) => `${d.rule_id}/${d.channel}`).sort()).toEqual(['forms/discord', 'forms/dmin', 'leads/discord', 'leads/dmin']);
@@ -641,7 +644,7 @@ describe('review fixes', () => {
   async function throttleRace(target: Db, siteId: string) {
     await saveRule(target, siteId, { id: 'race', shadow: true, spec: { triggers: [{ type: 'intent' }], throttle_minutes: 30, hold_seconds: 90, actions: [CHANNELS[0]!] } });
     await target.query(`UPDATE alert_rules SET started_at = $2 WHERE site_id = $1 AND id = 'race'`, [siteId, new Date(NOW - 24 * H).toISOString()]);
-    const org = 'Example Township Public Schools';
+    const org = 'Glenbrook Township Public Schools';
     const write = (sid: string, start: Date, path: string) =>
       writeVisit(target, siteId, { sid, vid: `vid_${sid}`, host: null, start, org, asn: 64500, geo: { country: 'US' }, pages: [{ path, at: 0, active: 30 }] });
     await write(`race_a_${siteId}`, new Date(NOW - 10 * 60_000), '/packages');

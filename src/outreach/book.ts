@@ -3,14 +3,13 @@ import type { OutreachEvent, StaffNetworks } from "./events.js";
 import { tokenOf } from "./links.js";
 import {
   allowedDomain, domainOf, inferSegment, isChecked, manifestLocation, notesDomains, orgCore,
-  OUR_DOMAINS, parseWhen, placeKey, SCHOOL_WORDS, splitList, TOWN_WORDS, words,
+  parseWhen, placeKey, SCHOOL_WORDS, splitList, TOWN_WORDS, words,
 } from "./manifest.js";
-import type { Manifest } from "./manifest.js";
+import type { ArmSegments, Manifest } from "./manifest.js";
 import { Prospect } from "./prospect.js";
 import type { Send } from "./prospect.js";
 import type { OutreachMap } from "./links.js";
 
-const CAMPAIGN_PAGES = new Set(["/k12-deductible", "/towns-deductible", "/contacted", "/scan", "/packages", "/procurement"]);
 const MS_HOUR = 3_600_000;
 const CITY_WINDOW = 14 * 24 * MS_HOUR;
 const K12_HOURS = 72;
@@ -75,24 +74,30 @@ export interface HomeRegion {
   regions: readonly string[];
   /** Country code of the home region. */
   country: string;
-  /** Human label used in reasons, e.g. "New Jersey". */
+  /** Human label used in reasons, e.g. "Vermont". */
   label: string;
 }
 
 export interface BookOptions {
-  /** Treat planned times as sent, mirroring AEN_ASSUME_PLANNED_SENT=1. */
+  /** Treat planned times as sent (manifests whose sends were not confirmed one by one). */
   assumePlannedSent?: boolean;
-  /** Hosts whose daily network hashes are excluded. Defaults to the reference's staff host. */
+  /** Hosts only the team opens: networks that opened one that UTC day are excluded. Default none. */
   staffHosts?: readonly string[];
-  /** Pages that only campaign recipients are expected to open (city and K-12 signals). Defaults to the reference's. */
+  /** Pages that only campaign recipients are expected to open (city and K-12 signals). Default none. */
   campaignPages?: Iterable<string>;
-  /** The sender's own domains: a scan of one of them never points at a prospect. Defaults to the reference's. */
+  /** The sender's own domains: never a prospect's domain, and a scan of one never points at a prospect. Default none. */
   ownDomains?: Iterable<string>;
-  /** Home region for the city signal bonus and forward detection; null disables both. Defaults to New Jersey. */
+  /** Home region for the city signal bonus and forward detection; null (the default) disables both. */
   homeRegion?: HomeRegion | null;
+  /** Arm-name prefixes that decide a prospect's segment (see `inferSegment`). Default none. */
+  armSegments?: ArmSegments;
+  /**
+   * Names of shared K-12 networks (a state research and education network, for example). A visit
+   * from one is never matched by organization name, and on campaign pages it hints at the school
+   * prospects sent to in the last 72 hours. Default none.
+   */
+  k12Networks?: Iterable<string>;
 }
-
-export const DEFAULT_HOME_REGION: HomeRegion = { regions: ["NJ", "NEW JERSEY"], country: "US", label: "New Jersey" };
 
 interface SendAttribution {
   inferred_visits: number;
@@ -158,8 +163,8 @@ function indexProspect(index: Map<string, Prospect[]>, key: string, p: Prospect)
   else index.set(key, [p]);
 }
 
-function addDomains(p: Prospect, domains: string[]): void {
-  for (const d of domains) if (allowedDomain(d)) p.domains.add(d);
+function addDomains(p: Prospect, domains: string[], own: ReadonlySet<string>): void {
+  for (const d of domains) if (allowedDomain(d, own)) p.domains.add(d);
 }
 
 function addTowns(p: Prospect, towns: string[]): void {
@@ -169,7 +174,10 @@ function addTowns(p: Prospect, towns: string[]): void {
   }
 }
 
-function loadProspects(outreach: OutreachMap, manifests: readonly Manifest[], assume: boolean): Prospect[] {
+function loadProspects(outreach: OutreachMap, manifests: readonly Manifest[], options: BookOptions): Prospect[] {
+  const assume = options.assumePlannedSent ?? false;
+  const ownDomains = ownDomainSet(options.ownDomains);
+  const armSegments = options.armSegments ?? [];
   const byEmail = new Map<string, Prospect>();
   const extra: Prospect[] = [];
   for (const { stem, date, rows } of manifests) {
@@ -183,13 +191,13 @@ function loadProspects(outreach: OutreachMap, manifests: readonly Manifest[], as
       p.org = r.org_name || p.org;
       p.arm = r.arm || p.arm;
       p.sender = r.sender_mailbox || p.sender;
-      p.segment = inferSegment(p.arm, p.org);
+      p.segment = inferSegment(p.arm, p.org, armSegments);
       const { county, towns } = manifestLocation(r);
       p.county = county.replace(/\s*county$/i, "") || p.county;
       addTowns(p, towns);
       p.cc = [...new Set([...p.cc, ...splitList(r.cc_emails).map(c => c.toLowerCase()).filter(c => c.includes("@"))])].sort();
       const sites = splitList(`${r.website ?? ""} ${r.domains ?? ""}`).map(d => d.toLowerCase().replace(/^https?:\/\/|\/.*$|^www\./g, ""));
-      addDomains(p, [domainOf(email), ...p.cc.map(domainOf), ...notesDomains(r.notes), ...sites]);
+      addDomains(p, [domainOf(email), ...p.cc.map(domainOf), ...notesDomains(r.notes), ...sites], ownDomains);
       p.replyType = r.reply_type || p.replyType;
       const planned = parseWhen("", date, r.send_window_et);
       const sent = r.sent_at ? parseWhen(r.sent_at) : assume ? planned : null;
@@ -211,7 +219,7 @@ function loadProspects(outreach: OutreachMap, manifests: readonly Manifest[], as
       p.name = o.name ?? "";
       p.org = o.org ?? "";
       p.title = o.title ?? "";
-      p.segment = o.segment || inferSegment(o.arm || o.campaign, p.org);
+      p.segment = o.segment || inferSegment(o.arm || o.campaign, p.org, armSegments);
       p.county = o.county ?? "";
       addTowns(p, o.towns ?? []);
       if (email) byEmail.set(email, p);
@@ -220,7 +228,7 @@ function loadProspects(outreach: OutreachMap, manifests: readonly Manifest[], as
       p.tokens.push(token);
       p.token ||= token;
     }
-    addDomains(p, [domainOf(email), ...(o.cc ?? []).map(domainOf), ...(o.domains ?? []).map(d => String(d).toLowerCase())]);
+    addDomains(p, [domainOf(email), ...(o.cc ?? []).map(domainOf), ...(o.domains ?? []).map(d => String(d).toLowerCase())], ownDomains);
     const arm = o.arm ?? "";
     const own = p.sends.find(s => s.token === null && o.manifest && s.manifest === o.manifest && (!arm || s.arm === arm));
     if (own) {
@@ -253,6 +261,9 @@ function loadProspects(outreach: OutreachMap, manifests: readonly Manifest[], as
 }
 
 const pageKey = (path: string | null | undefined) => path?.replace(/\/+$/, "") ?? "";
+const ownDomainSet = (domains: Iterable<string> | undefined): ReadonlySet<string> => new Set([...(domains ?? [])].map(d => d.toLowerCase()));
+/** A network or organization name as space-joined words, padded so `includes` matches whole words. */
+const nameKey = (name: string | null | undefined) => ` ${words(name).join(" ")} `;
 
 function afterSend(p: Prospect, first: number, limit = Infinity): [within: boolean, note: string] {
   const confirmed = p.confirmedSend;
@@ -363,12 +374,14 @@ export class Book {
   private readonly ownDomains: ReadonlySet<string>;
   private readonly home: HomeRegion | null;
   private readonly homeRegions: ReadonlySet<string>;
+  private readonly k12Networks: ReadonlyArray<{ key: string; label: string }>;
 
   constructor(prospects: Iterable<Prospect> = [], private readonly options: BookOptions = {}) {
     this.prospects = Array.from(prospects);
-    this.campaignPages = new Set([...(options.campaignPages ?? CAMPAIGN_PAGES)].map(p => pageKey(p)));
-    this.ownDomains = new Set([...(options.ownDomains ?? OUR_DOMAINS)].map(d => d.toLowerCase()));
-    this.home = options.homeRegion === undefined ? DEFAULT_HOME_REGION : options.homeRegion;
+    this.campaignPages = new Set([...(options.campaignPages ?? [])].map(p => pageKey(p)));
+    this.ownDomains = ownDomainSet(options.ownDomains);
+    this.home = options.homeRegion ?? null;
+    this.k12Networks = [...(options.k12Networks ?? [])].map(label => ({ key: nameKey(label), label: label.trim() })).filter(n => n.key.trim());
     this.homeRegions = new Set(this.home?.regions.map(r => r.toUpperCase()) ?? []);
     const tokenLengths = new Set<number>();
     for (const [i, p] of this.prospects.entries()) {
@@ -391,7 +404,7 @@ export class Book {
   }
 
   static load(outreach: OutreachMap = {}, manifests: readonly Manifest[] = [], options: BookOptions = {}): Book {
-    return new Book(loadProspects(outreach, manifests, options.assumePlannedSent ?? false), options);
+    return new Book(loadProspects(outreach, manifests, options), options);
   }
 
   static resolve = resolve;
@@ -413,13 +426,20 @@ export class Book {
     return [...hits].sort((a, b) => this.index.get(a)! - this.index.get(b)!);
   }
 
+  /** The configured shared K-12 network this organization name belongs to, if any. */
+  private k12Network(org: string | null | undefined): string | null {
+    if (!org || !this.k12Networks.length) return null;
+    const key = nameKey(org);
+    return this.k12Networks.find(n => key.includes(n.key))?.label ?? null;
+  }
+
   private organizationSignals(org: string): OrgSignal[] {
     const cached = this.orgSignals.get(org);
     if (cached) return cached;
     const signals: OrgSignal[] = [];
     const vcore = orgCore(org);
     const vwords = words(org);
-    if (vcore && !vwords.includes("njedge")) {
+    if (vcore && !this.k12Network(org)) {
       const vset = new Set(vcore.split(" "));
       const vtype = vwords.some(w => SCHOOL_WORDS.has(w) && w !== "public" && w !== "high") ? "school"
         : vwords.some(w => TOWN_WORDS.has(w) && w !== "county") ? "town" : null;
@@ -498,14 +518,14 @@ export class Book {
     const orgs = new Set<string>();
     const tokens = new Map<string, number>();
     const scans = new Set<string>();
-    let nj = false;
+    let home = false;
     for (const e of usable) {
       const time = eventTime(e);
       if (time < first) first = time;
       if (e.p && (e.k === "view" || e.k === "nf") && this.isCampaignPage(e.p)) campaignPages.add(e.p);
       if (e.city) cities.add(e.city);
       const rg = e.rg?.toUpperCase();
-      nj ||= rg !== undefined && this.homeRegions.has(rg);
+      home ||= rg !== undefined && this.homeRegions.has(rg);
       const org = visitorOrg(e);
       if (org) orgs.add(org);
       if (e.k === "view" && e.q && Number.isFinite(time)) {
@@ -544,20 +564,20 @@ export class Book {
       for (const p of hits) {
         const [within, note] = afterSend(p, first, CITY_WINDOW);
         if (!within) continue;
-        let confidence = 0.35 + (nj ? 0.15 : 0) + (pages ? 0.15 : 0);
+        let confidence = 0.35 + (home ? 0.15 : 0) + (pages ? 0.15 : 0);
         if (p.sends.some(s => {
           const time = s.sent ?? s.planned;
           const gap = time ? first - time.getTime() : NaN;
           return gap >= 0 && gap <= K12_WINDOW;
         })) confidence += 0.05;
         confidence = Math.min(confidence, 0.7) / Math.sqrt(hits.length);
-        let reason = `visitor city ${city}${nj ? `, ${this.home!.regions[0]}` : ""} is ${p.org || "their town"}'s town`;
+        let reason = `visitor city ${city}${home ? `, ${this.home!.regions[0]}` : ""} is ${p.org || "their town"}'s town`;
         if (pages) reason += `, viewed ${pages}`;
         if (hits.length > 1) reason += ` (one of ${hits.length} prospects there)`;
         add("town", p, confidence, reason + note);
       }
     }
-    if ([...orgs].some(o => words(o).includes("njedge"))) {
+    if ([...orgs].some(o => this.k12Network(o))) {
       const hint = this.k12Hint(usable);
       if (hint?.county) for (const p of hint.candidates) add("town", p, 0.25 / Math.sqrt(hint.candidates.length), hint.reason);
     }
@@ -565,7 +585,8 @@ export class Book {
   }
 
   k12Hint(events: readonly OutreachEvent[]): { county: string | null; candidates: Prospect[]; reason: string } | null {
-    if (!events.some(e => words(visitorOrg(e)).includes("njedge")) || !events.some(e => e.k === "view" && this.isCampaignPage(e.p))) return null;
+    const network = events.map(e => this.k12Network(visitorOrg(e))).find(Boolean);
+    if (!network || !events.some(e => e.k === "view" && this.isCampaignPage(e.p))) return null;
     const first = firstTime(events);
     const recent = this.prospects.filter(p => p.segment === "school" && !p.bounced && p.sends.some(s => {
       const gap = s.sent ? first - s.sent.getTime() : NaN;
@@ -581,12 +602,12 @@ export class Book {
       const key = county.toLowerCase();
       const candidates = recent.filter(p => p.county.toLowerCase() === key);
       if (candidates.length) return {
-        county, candidates, reason: `NJEDge (K-12 network) on campaign pages from ${county} County within ${K12_HOURS} h of a school send`,
+        county, candidates, reason: `${network} (K-12 network) on campaign pages from ${county} County within ${K12_HOURS} h of a school send`,
       };
     }
     return {
       county: null, candidates: recent,
-      reason: `NJEDge (K-12 network) on campaign pages within ${K12_HOURS} h of a school send: one of ${recent.length} K-12 prospects`,
+      reason: `${network} (K-12 network) on campaign pages within ${K12_HOURS} h of a school send: one of ${recent.length} K-12 prospects`,
     };
   }
 

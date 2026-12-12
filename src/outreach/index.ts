@@ -1,10 +1,10 @@
-export { Book, resolve, isConverted, sendKey, ATTRIBUTE_MIN, DEFAULT_HOME_REGION, UNCONFIRMED_CAP } from "./book.js";
+export { Book, resolve, isConverted, sendKey, ATTRIBUTE_MIN, UNCONFIRMED_CAP } from "./book.js";
 export type { Attribution, AttributionOptions, BookOptions, HomeRegion, Match, MatchOptions, ProspectAttribution, Resolution, RollupBy, RollupRow, Signal, SignalTier, UnitResult } from "./book.js";
 export { Prospect } from "./prospect.js";
 export type { Send } from "./prospect.js";
 export { isStaff, joinServerEvents, staffNetworks, units, utcDay } from "./events.js";
 export type { JoinedEvents, OutreachEvent, OutreachUnit, StaffNetworks } from "./events.js";
-export { inferSegment, orgCore, orgPlaces, parseManifest, parseWhen, placeKey } from "./manifest.js";
-export type { CsvRow, Manifest } from "./manifest.js";
+export { inferSegment, orgCore, orgPlaces, parseArmSegments, parseManifest, parseWhen, placeKey } from "./manifest.js";
+export type { ArmSegments, CsvRow, Manifest, Segment } from "./manifest.js";
 export { assignToken, buildLink, importManifest, importProspects, makeToken, mapColumns, normalizeSegment, tokenOf, TOKEN_ALPHABET } from "./links.js";
 export type { OutreachEntry, OutreachMap } from "./links.js";

@@ -419,7 +419,7 @@ function Silhouette({ strip }: { strip: Strip | null }) {
       <p className="max-w-[60ch] text-sm text-muted">
         {strip && strip.sections.length === 1
           ? `Only one section ("${strip.sections[0]!.label}") is reported for this page, so there is nothing to compare. The page needs a marker on each block.`
-          : 'No section data for this page yet. Section tracking on example.com started Dec 9.'}
+          : 'No section data for this page yet. Sections appear once the tracker reports them for this page.'}
       </p>
     );
   }
@@ -764,7 +764,6 @@ function Problems({ data, keep }: { data: Data; keep: (x?: Record<string, string
         <ul className="flex flex-col gap-2 text-ink-2">
           {loads < 20 && <li>Page speed: {plural(loads, 'page load')} measured. Speed numbers need about 20 per page.</li>}
           {strips < 4 && <li>Sections: only {plural(strips, 'page')} report{strips === 1 ? 's' : ''} section data, so most pages show no reading depth.</li>}
-          <li>Scroll depth from the site beacon is not trusted (views of 30 s and more report 0%); sections replace it.</li>
         </ul>
       </aside>
     </div>

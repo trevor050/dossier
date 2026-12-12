@@ -162,7 +162,7 @@ describe('inbox view helpers', () => {
     expect(tel('"><img src=x onerror=1>')).toBeNull();
   });
 
-  it('reads deep links: id (message) and cid (conversation), like AenTech alert links', () => {
+  it('reads deep links: id (message) and cid (conversation), like alert links', () => {
     expect(openKey({ id: 'msg_1' })).toBe('m:msg_1');
     expect(openKey({ id: 'm:msg_1' })).toBe('m:msg_1');
     expect(openKey({ cid: 'conv-9' })).toBe('t:conv-9');

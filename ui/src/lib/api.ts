@@ -215,7 +215,7 @@ export const useSiteBrand = () =>
   useQuery({
     queryKey: ['sites'],
     queryFn: async () => {
-      if (fixtureMode !== 'off') return { name: 'AenTech', logo: null as string | null };
+      if (fixtureMode !== 'off') return { name: 'Example Co', logo: null as string | null };
       const r = await get<{ sites: SiteInfo[] }>('sites');
       const site = r.sites.find((x) => x.id === SITE);
       return { name: site?.name ?? SITE, logo: site?.brand?.logo ?? null };

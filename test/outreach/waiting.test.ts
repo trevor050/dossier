@@ -138,7 +138,7 @@ for(const engine of ['PGlite',...(process.env.DOSSIER_TEST_PG?['Postgres']:[])])
 });
 describe('prospect visits after the email',()=>{
  const run=(signal:Record<string,unknown>,ref:string)=>{
-  const send={id:1,email:'adrian@district.test',org:'Morris District',name:'Adrian',campaign:'Wave 1',manifest:'attio:test',arm:'DIRECT',sent_at:'2026-12-09T12:45:00Z',stage:'Sent',replied:false,door1:false,door2:false,call_booked:false} as any;
+  const send={id:1,email:'adrian@district.test',org:'Ashby District',name:'Adrian',campaign:'Wave 1',manifest:'attio:test',arm:'DIRECT',sent_at:'2026-12-09T12:45:00Z',stage:'Sent',replied:false,door1:false,door2:false,call_booked:false} as any;
   const sig={send_id:1,visits:1,engaged_seconds:5,pages:['/'],last_visit:'2026-12-10T19:57:00Z',lead_score:10,match_confidence:0.7,...signal} as any;
   return deriveTasks({graph:buildGraph([send],[sig],[]),sends:[send],signals:[sig],prospects:[],inbox:[],campaigns:null,content:null,overview:null,quality:null,siteHosts:[],timezone:'America/New_York',ref:Date.parse(ref)} as TaskInput).tasks.find(t=>t.kind==='came_back');
  };

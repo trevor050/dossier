@@ -58,7 +58,7 @@ export function Entity({ kind, id }: { kind: 'org' | 'person'; id: string }) {
         <div className="mt-4 flex flex-wrap gap-1">
           {crm && (
             <LinkButton href={crm} external className="border border-rule-2 bg-cotton text-ink">
-              Open in Attio <ExternalLink size={13} aria-hidden />
+              Open in CRM <ExternalLink size={13} aria-hidden />
             </LinkButton>
           )}
           {emails && <CopyButton text={emails} label={people.length > 1 ? 'Copy emails' : 'Copy email'} />}
@@ -142,7 +142,7 @@ function PersonCard({ p, link }: { p: Person; link: boolean }) {
             <dd className="break-words">{waitingText(waitingOf(p)!)}</dd>
           </>
         )}
-        <dt className="text-muted">Attio stage</dt>
+        <dt className="text-muted">Stage</dt>
         <dd className="truncate">{s?.stage ?? 'None'}</dd>
         {p.signal && (
           <>

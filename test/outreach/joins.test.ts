@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import { Book, isStaff, joinServerEvents, staffNetworks, units } from "../../src/outreach/index.js";
-import { at, book, ev, manifest } from "./helpers.js";
+import { at, book, ev, manifest, STAFF_HOST } from "./helpers.js";
 
 const two = {
   aaaaaaaa: { email: "a@alpha.example", org: "Alpha School", arm: "A", sent_at: "2026-12-09T12:00:00Z" },
@@ -71,7 +71,7 @@ test("an unjoinable contact stays anonymous", () => {
 });
 
 const lookup = e(16, 0, 6, { k: "lookup", d: "fernbrook-sd.example", o: "ok", n: "n1" });
-const demo = e(15, 0, 0, { h: "staff.example.com", s: "staff-tab", n: "n1", p: "/staff/analytics" });
+const demo = e(15, 0, 0, { h: STAFF_HOST, s: "staff-tab", n: "n1", p: "/staff/analytics" });
 
 test("a staff lookup is no evidence", () => {
   const b = book();
@@ -90,7 +90,7 @@ test("a staff lookup joins no session and is no unit", () => {
 
 test("only networks that opened the staff site that UTC day count as staff", () => {
   const publicView = e(16, 0, 0, { s: "v", n: "n2" });
-  const nets = staffNetworks([demo, publicView]);
+  const nets = staffNetworks([demo, publicView], [STAFF_HOST]);
   expect(nets.size).toBe(1);
   expect(isStaff(e(23, 59, 0, { n: "n1" }), nets)).toBe(true);
   expect(isStaff(e(1, 0, 0, { n: "n1" }), nets)).toBe(true);
@@ -102,7 +102,7 @@ test("only networks that opened the staff site that UTC day count as staff", () 
 
 test("a staff network never provides evidence, joins or visit units that day", () => {
   const b = book();
-  const nets = staffNetworks([demo]);
+  const nets = staffNetworks([demo], [STAFF_HOST]);
   expect(b.match([lookup])).toHaveLength(1);
   expect(b.match([lookup], { staffNets: nets })).toEqual([]);
   expect(joinServerEvents([lookup], nets)).toEqual([{}, {}, []]);

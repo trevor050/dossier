@@ -278,6 +278,23 @@ Put the same script tag on each site, pointing at the shared collector (or at a 
 | `team` | | Mark the site as a team site ([team exclusion](#team-exclusion)) |
 | `persist`, `link_params`, `opt_out_param`, `sections` | | Recorded for reference and snippets; the tracker still takes these as script options |
 
+Dashboard and analytics settings (no environment fallback; JSON values are passed as JSON strings, e.g. `labels='{"page:/":"Home"}'`):
+
+| Setting | |
+| --- | --- |
+| `timezone` | IANA time zone for day boundaries (default UTC). |
+| `brand_logo`, `brand_accent`, `brand_accent_2` | Logo URL and `#rrggbb` accent colors in the dashboard. |
+| `funnels`, `page_groups`, `labels` | Funnel definitions, content groups (`[{label, match}]`) and display labels (`page:/path`, `event:type`, `source:<code>` ...). |
+| `acronyms` | Extra words written in capitals in generated labels (`faq,crm`). |
+| `target_segments`, `home_countries`, `network_allow` | Which network segments count as target buyers (e.g. `k12,gov`; default none, so only outreach prospects), the countries the site serves, and ASNs never excluded as hosting. |
+| `team_members`, `task_owners`, `team_emails` | Comma list of teammates; JSON map of task kind or group to teammate (default Unassigned); JSON map of sign-in email to teammate. Drafts are signed by the matching teammate. |
+| `staff_hosts` | Hosts only the team opens (a staff or demo copy of the site). Alert presets tag or skip their traffic; the beacon-log importer treats networks that open them as team. |
+| `chat_capture` | Accept chat lines captured by the tracker (default off). |
+| `deploy_mapping` | JSON: deploy titles and files to ignore, and file prefixes that map to pages, for the Changes view. |
+| `attio_next_step_attribute`, `attio_waiting_on_attribute`, `outreach_wait_business_days` | Waiting-period inputs from Attio and the follow-up deadline in business days (default 5). |
+
+Outreach settings (`sender_check_page`, `intent_pages`, `campaign_pages`, `own_domains`, `home_region`, `non_cold_arms`, `arm_segments`, `k12_networks`, `target_words`, `conversion_events`) are described in [outreach.md](outreach.md).
+
 The dashboard shows a site switcher when there is more than one site, and every admin API route takes `?site=<id>` (default `default`). Cookieless visitors get per-site ids, and a site with several hosts keeps one id per visitor across them.
 
 ## Server events
@@ -501,7 +518,7 @@ The collector serves its own tracker on `GET`, so the script always matches the 
 | `data-sections` | `.panel` | CSS selector for sections to time, `headings`, or `false`. See [Sections](#sections). |
 | `data-link-params` | `to,o` | Query parameters that carry link tags (default `to,ref`). `data-link-param` still works. |
 | `data-opt-out-params` | `isteam` | Extra parameters that opt a browser out like `?dossier=off`. See [Staff and opt-out parameters](#staff-and-opt-out-parameters). |
-| `data-opt-out-cookie` | `aen_staff` | Keep the opt-out in this first-party cookie instead of localStorage. |
+| `data-opt-out-cookie` | `team_optout` | Keep the opt-out in this first-party cookie instead of localStorage. |
 | `data-vitals` | `true` | Send Core Web Vitals once per page load. |
 | `data-errors` | `false` | Stop reporting script errors (on by default). |
 | `data-forms` | `true` | Send form start, submit and invalid events. |
@@ -524,7 +541,7 @@ initDossier({
   respectPrivacySignals: true,         // skip GPC / DNT browsers
   linkParams: ['to', 'ref'],           // link tag parameters (0.3's `linkParam` still works)
   optOutParams: [],                    // extra opt-out parameters, e.g. ['isteam']
-  optOutCookie: undefined,             // first-party cookie for the opt-out, e.g. 'aen_staff'
+  optOutCookie: undefined,             // first-party cookie for the opt-out, e.g. 'team_optout'
   stripParams: true,                   // remove link tags and opt-out parameters from the address bar
   sections: '[data-section], section[id]', // or 'headings', or false
   vitals: false,                       // LCP, INP, CLS, FCP, TTFB once per page load
@@ -668,11 +685,11 @@ Tidio refuses to start when `navigator.webdriver` is true, so automated browser 
 `?dossier=off` opts a browser out on any site. A site can add its own, easier to remember parameter that does the same:
 
 ```ts
-initDossier({ optOutParams: ['isteam'], optOutCookie: 'aen_staff' });
+initDossier({ optOutParams: ['isteam'], optOutCookie: 'team_optout' });
 ```
 
 - `https://site.example/?isteam` opts this browser out; `?isteam=0` (or `false`, `off`, `no`) opts it back in. The parameter is removed from the address bar either way.
-- With `optOutCookie`, the opt-out is kept in that first-party cookie (`aen_staff=1`, one year, `Path=/`, `SameSite=Lax`, `Secure` on HTTPS) instead of localStorage. The site's own server code can read the same cookie, for example to mark form submissions from staff as tests, and can set it itself (on a staff login, say) to opt a browser out. The tracker treats the browser as opted out whenever the cookie's value is `1`.
+- With `optOutCookie`, the opt-out is kept in that first-party cookie (`team_optout=1`, one year, `Path=/`, `SameSite=Lax`, `Secure` on HTTPS) instead of localStorage. The site's own server code can read the same cookie, for example to mark form submissions from staff as tests, and can set it itself (on a staff login, say) to opt a browser out. The tracker treats the browser as opted out whenever the cookie's value is `1`.
 - This cookie is the only thing Dossier writes for a visitor who opts out, in every mode, including `'none'`.
 
 ## Limits and abuse handling

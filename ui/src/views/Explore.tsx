@@ -56,7 +56,7 @@ export function Explore({ section, embedded }: { section: string | undefined; em
       {sec === 'quality' && <Speed range={range} />}
       <p className="mt-12 text-sm text-muted">
         Funnels, flows, section attention, audience and raw tables are still in the{' '}
-        <a className="link" href={import.meta.env.DEV ? 'http://127.0.0.1:8790/api/admin' : '?classic=1'}>
+        <a className="link" href={import.meta.env.DEV ? '/api/admin?ui=classic' : '?ui=classic'}>
           classic dashboard
         </a>
         .

@@ -13,8 +13,8 @@ import { createSite, getSite, invalidateSites, siteConfig, type Site } from '../
 import { storeEvents } from './outreach/store-helpers.js';
 
 // The "Target buyers" lens. Every name, town and network is invented.
-//   Morrisville School District: on a consumer ISP, credited by a confident town match (the
-//     Example School District shape: Example Cable, Morristown NJ, a counted ~70% match).
+//   Corbinville School District: on a consumer ISP, credited by a confident town match (a
+//     district visiting from a cable ISP in its own town, a counted ~70% match).
 //   Twinford: two prospects in one town, so a visit there is ambiguous and not credited.
 //   Example Regional School District: a k12-named network, a target with no outreach at all.
 //   Example Cable from Elsewhere: nobody.
@@ -42,7 +42,7 @@ async function seed(withSends = true) {
       filename: 'wave.csv',
       csv: [
         'email,name,org,campaign,sent_at,towns,domains',
-        `it@morrisville.example,Pat,Morrisville School District,wave,${iso(now - 48 * H)},Morrisville,morrisville.example`,
+        `it@corbinville.example,Pat,Corbinville School District,wave,${iso(now - 48 * H)},Corbinville,corbinville.example`,
         `a@twinford-boe.example,Ann,Twinford Board of Education,wave,${iso(now - 48 * H)},Twinford,`,
         `b@twinford-twp.example,Bo,Twinford Township,wave,${iso(now - 48 * H)},Twinford,`,
       ].join('\n'),
@@ -50,14 +50,14 @@ async function seed(withSends = true) {
   }
   const ev = (msAgo: number, f: Partial<OutreachEvent>): OutreachEvent => ({ ts: iso(now - msAgo), k: 'view', p: '/', c: 'US', bot: false, ...f });
   await storeEvents(db, 'lens', [
-    ev(2 * H, { s: 'morris', n: 'nh_m', p: '/contact', org: 'Example Cable Fiber LLC', city: 'Morrisville', rg: 'NJ' }),
-    ev(2 * H - 60_000, { s: 'morris', n: 'nh_m', p: '/about', org: 'Example Cable Fiber LLC', city: 'Morrisville', rg: 'NJ' }),
-    ev(2 * H - 120_000, { s: 'morris', n: 'nh_m', p: '/procurement', org: 'Example Cable Fiber LLC', city: 'Morrisville', rg: 'NJ' }),
+    ev(2 * H, { s: 'corbin', n: 'nh_m', p: '/contact', org: 'Example Cable LLC', city: 'Corbinville', rg: 'NJ' }),
+    ev(2 * H - 60_000, { s: 'corbin', n: 'nh_m', p: '/about', org: 'Example Cable LLC', city: 'Corbinville', rg: 'NJ' }),
+    ev(2 * H - 120_000, { s: 'corbin', n: 'nh_m', p: '/procurement', org: 'Example Cable LLC', city: 'Corbinville', rg: 'NJ' }),
     ev(3 * H, { s: 'twin', n: 'nh_t', p: '/procurement', org: 'Example Cable LLC', city: 'Twinford', rg: 'NJ' }),
     ev(4 * H, { s: 'k12net', n: 'nh_k', org: 'Example Regional School District', city: 'Elsewhere', rg: 'NJ' }),
     ev(5 * H, { s: 'home', n: 'nh_h', org: 'Example Cable LLC', city: 'Elsewhere', rg: 'NJ' }),
     // An unattached server lookup of the prospect's own domain from an unnamed network: an outreach unit, not a visit.
-    ev(1 * H, { k: 'lookup', n: 'nh_lookup', d: 'morrisville.example', o: 'ok' }),
+    ev(1 * H, { k: 'lookup', n: 'nh_lookup', d: 'corbinville.example', o: 'ok' }),
   ]);
   site = (await getSite(db, 'lens'))!;
 }
@@ -73,22 +73,22 @@ describe('Target buyers lens', () => {
 
   it('credits a counted outreach match on a consumer ISP; not an ambiguous candidate; a k12-named network still counts', async () => {
     const model = await outreachModel(db, site);
-    expect(model.records.find((r) => r.sid === 'morris')).toMatchObject({ status: 'matched', tier: 'town' });
+    expect(model.records.find((r) => r.sid === 'corbin')).toMatchObject({ status: 'matched', tier: 'town' });
     expect(model.records.find((r) => r.sid === 'twin')).toMatchObject({ status: 'ambiguous' });
     const lens = await prospectLens(db, site);
-    expect(lens.sids.get('morris')).toEqual({ pid: expect.any(String), label: 'Morrisville School District' });
+    expect(lens.sids.get('corbin')).toEqual({ pid: expect.any(String), label: 'Corbinville School District' });
     expect(lens.sids.has('twin')).toBe(false);
     const { visits: target } = await loadSegment(db, opts(), q());
-    expect(target.map((v) => v.sid).sort()).toEqual(['k12net', 'morris']);
-    expect(target.find((v) => v.sid === 'morris')!.who).toBe('isp');
+    expect(target.map((v) => v.sid).sort()).toEqual(['corbin', 'k12net']);
+    expect(target.find((v) => v.sid === 'corbin')!.who).toBe('isp');
   });
 
   it('applies everywhere the segment filter runs: overview KPIs, visit stories, segment comparison', async () => {
     expect((await overview(db, opts())).kpis.visits).toBe(2);
     const v = await visits(db, opts());
-    const morris = v.stories.find((s) => s.sid === 'morris')!;
+    const corbin = v.stories.find((s) => s.sid === 'corbin')!;
     // The Who list shows the organization, with the network as its note.
-    expect(morris.who).toMatchObject({ name: 'Morrisville School District', prospect: 'Morrisville School District', org: 'Example Cable Fiber LLC' });
+    expect(corbin.who).toMatchObject({ name: 'Corbinville School District', prospect: 'Corbinville School District', org: 'Example Cable LLC' });
     const seg = await segments(db, { ...opts(), segment: null });
     expect(seg.rows.find((r) => r.key === 'target')?.visits).toBe(2);
     expect(seg.rows.find((r) => r.key === 'isp')?.visits).toBe(3);

@@ -3,13 +3,13 @@ import type { Db } from '../server/db.js';
 import { resolveLinkId } from '../server/links.js';
 import { MESSAGE_LIMITS, storeMessage, type Delivery, type FieldValue, type MessageInput, type MessageSender } from '../server/messages.js';
 import { makeDisplayName } from '../server/names.js';
-import type { Site } from '../server/sites.js';
+import { staffHosts, type Site } from '../server/sites.js';
 import { storedEventType } from '../server/validate.js';
 
 /**
- * AenTech history importer
- * ------------------------
- * Brings the archive of AenTech's homegrown pipeline into a Dossier site: `visits.jsonl`
+ * Beacon-log importer
+ * -------------------
+ * Brings the archive of a homegrown beacon pipeline into a Dossier site: `visits.jsonl`
  * (one `[visit]` JSON line per beacon or server event) and `inbox.jsonl` (form submissions
  * and chat lines). Lines are keyed by a hash of their exact text (the archive never stores
  * the same text twice), so re-running over a growing file never duplicates anything.
@@ -20,7 +20,7 @@ import { storedEventType } from '../server/validate.js';
  * the session, replaced as a whole. A rebuild is deterministic, so a session that grows over
  * several runs ends up exactly as if it had been imported in one go.
  *
- * Mapping (AenTech `k` -> Dossier):
+ * Mapping (log `k` -> Dossier):
  *   view     -> session_pages row; `visit` event (first view) or `pageview` event (later views)
  *   leave    -> active time and scroll of the latest view of that path
  *   sect     -> sections of that view (deltas, summed like the reference report)
@@ -35,21 +35,21 @@ import { storedEventType } from '../server/validate.js';
  * (same daily network hash; a contact after a form submit on its page within 120 s, else a
  * visit to its page within 30 minutes; lines without a page: any visit of that network within
  * 30 minutes of its last line). Team traffic follows the reference too: a network that opened
- * a team host (the staff demo site) on a UTC day is a team network that day.
+ * a team host (the site's `staff_hosts`, or `--team-host`) on a UTC day is a team network that day.
  *
- * AenTech never stores IPs: its `n` is already a daily network hash. Dossier stores it as
+ * The log never stores IPs: its `n` is already a daily network hash. Dossier stores it as
  * `nh_aen_<n>` (sessions and events), and visitors are cookieless `cl_aen_<n>` (one per network
- * per day, the reference's notion of a person).
+ * per day, the reference's notion of a person). The `aen` id prefix is fixed: imported rows
+ * already carry it, and changing it would duplicate every session on the next rebuild.
  */
 
-export const AENTECH_TEAM_HOSTS = ['staff.example.com'];
 const DEVICE_CLASSES = new Set(['iphone', 'ipad', 'android', 'other']);
 const TOKEN_RE = /^[a-z0-9]{6,12}$/;
 const ID_RE = /^[A-Za-z0-9_-]{1,120}$/;
 const FORM_WINDOW_S = 120;
 const PAGE_WINDOW_S = 1800;
 
-export type AenLine = {
+export type BeaconLine = {
   /** Stable id: hash of the exact line text. */
   id: string;
   /** Byte offset of the line's end in its file. */
@@ -88,7 +88,7 @@ export type ImportStats = {
 };
 
 export type ImportOptions = {
-  /** Hosts only the team can open (behind Cloudflare Access). */
+  /** Hosts only the team can open (default: the site's `staff_hosts`). */
   teamHosts?: string[];
   /** Ignore the saved state and rebuild everything (still idempotent). */
   full?: boolean;
@@ -105,8 +105,8 @@ const tzName = (v: unknown): string | null => (typeof v === 'string' && /^[A-Za-
 const head = (text: string, offset: number) => sha(Buffer.from(text, 'utf8').subarray(0, Math.min(1024, offset)).toString('latin1'));
 
 /** Parse JSON lines, oldest first. `end` = byte offset just past the line. */
-export function parseLines(text: string): { lines: AenLine[]; bad: number } {
-  const lines: AenLine[] = [];
+export function parseLines(text: string): { lines: BeaconLine[]; bad: number } {
+  const lines: BeaconLine[] = [];
   let bad = 0;
   let pos = 0;
   const total = Buffer.byteLength(text, 'utf8');
@@ -146,12 +146,12 @@ export function normPath(p: unknown): string {
 }
 
 const utcDay = (t: number) => new Date(t).toISOString().slice(0, 10);
-const teamKey = (l: AenLine) => (str(l.d.n) ? `${utcDay(l.t)}|${l.d.n}` : null);
+const teamKey = (l: BeaconLine) => (str(l.d.n) ? `${utcDay(l.t)}|${l.d.n}` : null);
 export const netHashOf = (n: unknown) => (typeof n === 'string' && /^[A-Za-z0-9]{4,64}$/.test(n) ? `nh_aen_${n}` : null);
 export const sidOf = (s: string) => `aen_${ID_RE.test(s) ? s : sha(s).slice(0, 32)}`;
 export const vidOf = (n: string | null, s: string) => `cl_aen_${n && /^[A-Za-z0-9]{4,64}$/.test(n) ? n : sha(s).slice(0, 16)}`;
 
-function isQaSession(lines: AenLine[]): boolean {
+function isQaSession(lines: BeaconLine[]): boolean {
   return lines.some((l) => typeof l.d.q === 'string' && l.d.q.includes('qa-test'));
 }
 
@@ -161,9 +161,9 @@ type SessionRef = { key: string; first: number; last: number; nets: Set<string>;
  * Group lines into sessions and join the sessionless (server) lines, exactly as the reference
  * report does. Returns the session line lists (server lines included) and the unattached lines.
  */
-export function planSessions(lines: AenLine[]) {
-  const sessions = new Map<string, AenLine[]>();
-  const orphans: AenLine[] = [];
+export function planSessions(lines: BeaconLine[]) {
+  const sessions = new Map<string, BeaconLine[]>();
+  const orphans: BeaconLine[] = [];
   let qaSkipped = 0;
   for (const l of lines) {
     if (l.k === 'lookup' && l.d.d === 'qa-test') {
@@ -228,7 +228,7 @@ export function planSessions(lines: AenLine[]) {
     return best ? { key: best[1], rule: best[2] } : null;
   };
   const joinedBy = new Map<string, 'form' | 'page'>();
-  const loose: AenLine[] = [];
+  const loose: BeaconLine[] = [];
   for (const l of orphans) {
     const j = join({ t: l.t, n: l.d.n, page: l.d.p ?? l.d.page }, l.k === 'contact');
     if (j) {
@@ -241,7 +241,7 @@ export function planSessions(lines: AenLine[]) {
 }
 
 /** `<UTC day>|n` of networks that opened a team host that day (reference `staff_networks`). */
-export function teamNetworks(lines: AenLine[], teamHosts: string[]): Set<string> {
+export function teamNetworks(lines: BeaconLine[], teamHosts: string[]): Set<string> {
   const hosts = new Set(teamHosts.map((h) => h.toLowerCase()));
   const out = new Set<string>();
   for (const l of lines) {
@@ -283,7 +283,7 @@ export type BuiltSession = {
   events: BuiltEvent[];
 };
 
-function clickEvent(l: AenLine, host: string | null, path: string): { type: string; data: Record<string, unknown> } {
+function clickEvent(l: BeaconLine, host: string | null, path: string, fallbackHost: string): { type: string; data: Record<string, unknown> } {
   const dest = String(l.d.d ?? '').trim();
   const label = str(l.d.l)?.trim().slice(0, 120) ?? null;
   const withLabel = (d: Record<string, unknown>) => (label ? { ...d, label } : d);
@@ -292,7 +292,7 @@ function clickEvent(l: AenLine, host: string | null, path: string): { type: stri
   if (low.startsWith('mailto:')) return { type: 'click_link', data: withLabel({ host: 'mailto', path: dest.slice(7).slice(0, 300) }) };
   if (!dest || low === 'button') return { type: 'click_target', data: withLabel({}) };
   try {
-    const u = new URL(dest, `https://${host || 'example.com'}${path.startsWith('/') ? path : '/'}`);
+    const u = new URL(dest, `https://${host || fallbackHost}${path.startsWith('/') ? path : '/'}`);
     if (u.protocol === 'http:' || u.protocol === 'https:') return { type: 'click_link', data: withLabel({ host: u.host, path: u.pathname.slice(0, 300) }) };
   } catch {
     /* fall through */
@@ -306,7 +306,7 @@ const CHAT_MAP: Record<string, Record<string, unknown>> = {
 };
 
 /** Build the rows of one session from its lines (sorted). Pure: same lines, same rows. */
-export function buildSession(key: string, lines: AenLine[], ctx: { teamNets: Set<string>; teamHosts: Set<string>; joinedBy: Map<string, string> }): BuiltSession {
+export function buildSession(key: string, lines: BeaconLine[], ctx: { teamNets: Set<string>; teamHosts: Set<string>; joinedBy: Map<string, string>; siteHost?: string }): BuiltSession {
   const views = lines.filter((l) => l.k === 'view');
   const firstLine = lines[0]!;
   const first = views[0] ?? firstLine;
@@ -314,7 +314,7 @@ export function buildSession(key: string, lines: AenLine[], ctx: { teamNets: Set
   const sid = sidOf(key);
   const vid = vidOf(n, key);
   const host = str(first.d.h) ?? str(lines.find((l) => str(l.d.h))?.d.h);
-  const isTeamLine = (l: AenLine) => {
+  const isTeamLine = (l: BeaconLine) => {
     const k = teamKey(l);
     return l.d.staff === true || ctx.teamHosts.has(String(l.d.h ?? '').toLowerCase()) || (k !== null && ctx.teamNets.has(k));
   };
@@ -351,13 +351,13 @@ export function buildSession(key: string, lines: AenLine[], ctx: { teamNets: Set
 
   // Page views and what belongs to each (timing, scroll, sections, vitals).
   type ViewAcc = {
-    line: AenLine; pvid: string; path: string; active: number | null; scroll: number | null; sections: Map<string, [number, number]>;
+    line: BeaconLine; pvid: string; path: string; active: number | null; scroll: number | null; sections: Map<string, [number, number]>;
     vitals: Record<string, number>; vitalsAt: number; updated: number;
     /** Real input events (cumulative per page view on each leave line), first input ms, focused ms. */
     inputs: number | null; firstInput: number | null; focused: number | null;
   };
   const accs: ViewAcc[] = views.map((v) => ({ line: v, pvid: `aen${v.id}`, path: normPath(v.d.p), active: null, scroll: null, sections: new Map(), vitals: {}, vitalsAt: 0, updated: v.t, inputs: null, firstInput: null, focused: null }));
-  const viewFor = (l: AenLine): ViewAcc | null => {
+  const viewFor = (l: BeaconLine): ViewAcc | null => {
     const p = l.d.p ? normPath(l.d.p) : null;
     let same: ViewAcc | null = null;
     let any: ViewAcc | null = null;
@@ -371,7 +371,7 @@ export function buildSession(key: string, lines: AenLine[], ctx: { teamNets: Set
   let engagedMs: number | null = null;
   let maxScroll: number | null = null;
   const events: BuiltEvent[] = [];
-  const ev = (l: AenLine, type: string, data: Record<string, unknown> | null, page: string | null, source: 'browser' | 'server' = 'browser') =>
+  const ev = (l: BeaconLine, type: string, data: Record<string, unknown> | null, page: string | null, source: 'browser' | 'server' = 'browser') =>
     events.push({
       ts: l.ts,
       type,
@@ -448,7 +448,7 @@ export function buildSession(key: string, lines: AenLine[], ctx: { teamNets: Set
         break;
       }
       case 'click': {
-        const c = clickEvent(l, str(d.h) ?? host, page);
+        const c = clickEvent(l, str(d.h) ?? host, page, ctx.siteHost ?? 'site.invalid');
         if (num(d.in) != null) c.data = { ...(c.data ?? {}), inputs: num(d.in) };
         ev(l, c.type, c.data, page);
         break;
@@ -569,7 +569,7 @@ async function writeSession(db: Db, siteId: string, s: BuiltSession, linkId: str
   );
   const cols = [
     s.sid, s.vid, s.startedAt, s.updatedAt, s.referrer, s.page, s.isMobile, s.geo ? JSON.stringify(s.geo) : null, JSON.stringify(s.device),
-    s.isBot ? 90 : 0, s.isBot ? 'flagged as a bot by the AenTech beacon' : '', s.isBot, siteId, s.staff, s.host, s.org, s.asn, s.netHash,
+    s.isBot ? 90 : 0, s.isBot ? 'flagged as a bot by the beacon log' : '', s.isBot, siteId, s.staff, s.host, s.org, s.asn, s.netHash,
     linkId, s.token, s.activeSeconds, s.sessionSeconds, s.maxScroll, JSON.stringify(s.pages), s.sections ? JSON.stringify(s.sections) : null,
     s.events.length,
   ];
@@ -694,10 +694,10 @@ export function emptyState(): ImportState {
 }
 
 /**
- * Import (or continue importing) AenTech's archive into `site`. Returns the next state to
+ * Import (or continue importing) a beacon-log archive into `site`. Returns the next state to
  * save; the caller persists it only after this resolves, so a failed run is simply redone.
  */
-export async function importAentech(
+export async function importBeaconLog(
   db: Db,
   site: Site,
   input: { visits: string; inbox?: string | null },
@@ -705,7 +705,7 @@ export async function importAentech(
   opts: ImportOptions = {},
 ): Promise<{ state: ImportState; stats: ImportStats }> {
   const log = opts.log ?? (() => {});
-  const teamHosts = (opts.teamHosts ?? AENTECH_TEAM_HOSTS).map((h) => h.toLowerCase());
+  const teamHosts = (opts.teamHosts ?? staffHosts(site.settings)).map((h) => h.toLowerCase());
   const state = prev && prev.version === 1 ? prev : emptyState();
   const visitsBytes = Buffer.byteLength(input.visits, 'utf8');
   const full =
@@ -716,7 +716,9 @@ export async function importAentech(
   const teamNets = teamNetworks(lines, teamHosts);
   const newTeam = full ? [...teamNets] : [...teamNets].filter((k) => !state.teamNets.includes(k));
   const plan = planSessions(lines);
-  const ctx = { teamNets, teamHosts: new Set(teamHosts), joinedBy: plan.joinedBy as Map<string, string> };
+  // Relative click targets on lines without a host resolve against the site's first exact host.
+  const siteHost = site.hosts.find((h) => !h.includes('*')) ?? undefined;
+  const ctx = { teamNets, teamHosts: new Set(teamHosts), joinedBy: plan.joinedBy as Map<string, string>, siteHost };
 
   // Sessions to rebuild: those with a new line (a joined server line counts for its session) and
   // those with a line on a network that just became a team network.
@@ -736,7 +738,7 @@ export async function importAentech(
   for (const k of newTeam) {
     const [day, n] = k.split('|');
     const hash = netHashOf(n);
-    if (hash) await db.query(`INSERT INTO team_networks (day, net_hash, source) VALUES ($1::date, $2, 'aentech-import') ON CONFLICT (day, net_hash) DO NOTHING`, [day, hash]);
+    if (hash) await db.query(`INSERT INTO team_networks (day, net_hash, source) VALUES ($1::date, $2, 'beacon-log-import') ON CONFLICT (day, net_hash) DO NOTHING`, [day, hash]);
   }
 
   let rebuilt = 0;

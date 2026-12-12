@@ -139,7 +139,7 @@ export function Outreach() {
       {loading || !graph ? (
         <ListSkeleton rows={6} />
       ) : everyone.length === 0 ? (
-        <Empty icon={Send} title="No sends yet.">Import a manifest or let the Attio sync run.</Empty>
+        <Empty icon={Send} title="No sends yet.">Import a manifest, add prospects with dossier crm upsert, or run a CRM sync.</Empty>
       ) : (
         <div className="grid gap-x-12 gap-y-10 xl:grid-cols-[minmax(0,1fr)_340px]">
           <section aria-labelledby="board-h" className="min-w-0">

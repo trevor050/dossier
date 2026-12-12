@@ -1,6 +1,6 @@
 import {truncateFixture} from './reset-prospect-events.js';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { importAentech } from '../src/import/aentech.js';
+import { importBeaconLog } from '../src/import/beacon-log.js';
 import { quality, sourceLabels, type ReportOpts } from '../src/server/analytics/report.js';
 import {
   automationFlags,
@@ -198,7 +198,7 @@ describe('quality tiers: automated browsers (P2: diagnostics need corroboration)
   });
 
   it('the daily 04:30-05:00 UTC fake iPhone without a stored user agent: width is a soft diagnostic', () => {
-    // As logged every night since Nov 16 (AenTech stores no user agent): iOS Safari, 1920px, ~0.6 s, no input.
+    // As logged every night since Nov 16 (the beacon log stores no user agent): iOS Safari, 1920px, ~0.6 s, no input.
     const v = visit({ start: Date.parse('2026-11-16T04:38:00Z'), device: phone1920, engaged: 0.6, views: [{ path: '/', ts: 1, active: 0.6, scroll: null, sections: null }] });
     expect(tier(v)).toBe('bounced');
     expect(automationFlags(v, null)).toEqual(['phone or tablet browser with a desktop-size window']);
@@ -334,7 +334,7 @@ describe('networks refresh and read-time classification (PGlite)', () => {
     process.env.DOSSIER_PTR = '0';
     db = await createPgliteDb();
     await migrate(db);
-    site = await createSite(db, { id: 'aentech', hosts: ['example.com', 'staff.example.com'], settings: { timezone: 'America/New_York', home_countries: 'US', goals: 'contact:Contact,scan:Scan' } });
+    site = await createSite(db, { id: 'beacon', hosts: ['example.com', 'staff.example.com'], settings: { timezone: 'America/New_York', home_countries: 'US', goals: 'contact:Contact,scan:Scan', staff_hosts: 'staff.example.com' } });
   });
   afterAll(async () => db.close());
   beforeEach(async () => {
@@ -461,7 +461,7 @@ describe('networks refresh and read-time classification (PGlite)', () => {
       // A garbage class is ignored.
       line({ ts: at(30), k: 'view', p: '/', s: 'junk-class-01', w: 1920, n: 'd4d4d4d4d4d4', dc: 'iphone 15 pro max' }),
     ].join('\n');
-    await importAentech(db, site, { visits: visits + '\n', inbox: null }, null, {});
+    await importBeaconLog(db, site, { visits: visits + '\n', inbox: null }, null, {});
     const { rows } = await db.query<{ sid: string; device: Record<string, unknown> }>(`SELECT sid, device FROM sessions WHERE sid LIKE 'aen_%-0%' ORDER BY sid`);
     const device = (sid: string) => rows.find((r) => r.sid === `aen_${sid}`)!.device;
     expect(device('fake-iphone-01')).toMatchObject({ class: 'iphone', os: 'iOS', type: 'mobile', viewport: 1920 });
@@ -514,7 +514,7 @@ describe('networks refresh and read-time classification (PGlite)', () => {
       line({ ts: at(160), k: 'view', p: '/contact', s: 'cloudform-01', w: 1366, n: 'ccccccccccc2', org: 'Amazon.com, Inc.', asn: 14618, c: 'US' }),
       line({ ts: at(190), k: 'contact', e: 'contact', p: '/contact', n: 'ccccccccccc2', c: 'US' }),
       // P1-2: legacy click 0.5 s after the page opened still counts; a version-2 click that fast does not.
-      line({ ts: at(200), k: 'view', p: '/', q: '?utm_source=email&utm_medium=abbgfe&utm_campaign=exsigna', s: 'legacy-0001', w: 1366, n: 'ddddddddddd1', org: 'Example Egress', asn: 64500, c: 'US' }),
+      line({ ts: at(200), k: 'view', p: '/', q: '?utm_source=email&utm_medium=qwxyzt&utm_campaign=qrstuvw', s: 'legacy-0001', w: 1366, n: 'ddddddddddd1', org: 'Example Egress', asn: 64500, c: 'US' }),
       line({ ts: at(200.5), k: 'click', p: '/', s: 'legacy-0001', l: 'Services', d: '/services', n: 'ddddddddddd1', org: 'Example Egress', asn: 64500, c: 'US' }),
       line({ ts: at(210), k: 'view', p: '/', s: 'sigv2-00001', w: 1366, n: 'ddddddddddd2', org: 'Example Egress', asn: 64500, c: 'US', tz: 'America/New_York', tp: 0 }),
       line({ ts: at(210.5), k: 'click', p: '/', s: 'sigv2-00001', l: 'Services', d: '/services', in: 4, n: 'ddddddddddd2', org: 'Example Egress', asn: 64500, c: 'US' }),
@@ -528,7 +528,7 @@ describe('networks refresh and read-time classification (PGlite)', () => {
       line({ ts: at(400), k: 'view', p: '/', s: 'tzskew-0001', w: 1920, n: 'fffffffffff1', org: 'Example Cable', asn: 64600, c: 'US', tz: 'UTC', ntz: 'America/New_York' }),
       line({ ts: at(430), k: 'leave', p: '/', s: 'tzskew-0001', ms: 30000, in: 0, n: 'fffffffffff1', org: 'Example Cable', asn: 64600, c: 'US' }),
     ].join('\n');
-    await importAentech(db, site, { visits: visits + '\n', inbox: null }, null, {});
+    await importBeaconLog(db, site, { visits: visits + '\n', inbox: null }, null, {});
 
     const { rows: stored } = await db.query<{ device: Record<string, unknown>; geo: Record<string, unknown> }>(`SELECT device, geo FROM sessions WHERE sid = 'aen_human-00001'`);
     expect(stored[0]!.device).toMatchObject({ tz: 'America/New_York', touch: false });
@@ -565,8 +565,8 @@ describe('networks refresh and read-time classification (PGlite)', () => {
     expect(by('tzskew-0001').signals.flags).toEqual(['browser time zone does not match its network location']);
 
     // The per-site allow list rescues the listed egress; `labels` source:<code> names a signature code.
-    const labelled = { ...site, settings: { ...site.settings, labels: { 'source:bdriver': "Blake's email signature", 'source:EXSIGNA': "Blake's email signature", 'page:/': 'Home' } } };
-    expect(sourceLabels(labelled)).toEqual({ bdriver: "Blake's email signature", exsigna: "Blake's email signature" });
+    const labelled = { ...site, settings: { ...site.settings, labels: { 'source:bjones': "Blake's email signature", 'source:QRSTUVW': "Blake's email signature", 'page:/': 'Home' } } };
+    expect(sourceLabels(labelled)).toEqual({ bjones: "Blake's email signature", qrstuvw: "Blake's email signature" });
     const allowed = await loadVisits(db, {
       siteId: site.id, from: new Date(now - 86400_000), to: new Date(now), includeBots: false, includeStaff: false, host: null,
       goals: config.goals, ownHosts: site.hosts, homeCountries: ['US'], networkAllow: [64500], sourceLabels: sourceLabels(labelled),

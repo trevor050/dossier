@@ -262,10 +262,11 @@ function nextTwoDays(ref: number, tz: string): string {
   return `${weekday(a, tz)} or ${weekday(b, tz)}`;
 }
 
-const senderName = (s: Send | undefined) => {
-  const local = (s?.sender ?? '').split('@')[0] ?? '';
-  return /trevor|trosato/i.test(local) ? 'Trevor' : /blake/i.test(local) ? 'Blake' : /casey/i.test(local) ? 'Casey' : 'Trevor';
-};
+/** "Best," plus the signer's name on its own line when known. */
+const signOff = (name: string | null | undefined) => `\n\nBest,${name ? `\n${name}` : ''}`;
+
+/** The teammate who sent `s` (by the sender address), for signing follow-ups. */
+const senderName = (x: TaskInput, s: Send | undefined) => x.teammateFor?.(s?.sender ?? null) ?? null;
 
 /** Follow-up copy never mentions what we saw them do on the site. */
 function topicFromPages(pages: string[]): { subject: string; line: string } {
@@ -294,6 +295,10 @@ export type TaskInput = {
   timezone?: string;
   waitBusinessDays?:number;
   isCold?: (arm: string | null | undefined) => boolean;
+  /** Teammate name for a sender address (signs follow-up drafts); null = unsigned. */
+  teammateFor?: (email: string | null) => string | null;
+  /** Name that signs inbox reply drafts (the inbox task owner); null = unsigned. */
+  inboxSigner?: string | null;
 };
 
 export type Upcoming = { id: string; at: number; text: string; href: string | null };
@@ -343,8 +348,8 @@ export function deriveTasks(x: TaskInput): { tasks: Task[]; upcoming: Upcoming[]
         to: p.email,
         subject: door2 ? `Free security check for ${p.org ?? 'your team'}` : 'Thanks for getting back to us',
         body: door2
-          ? `Hi ${first || 'there'},\n\nThanks for getting back to us. Happy to run the free check for ${p.org ?? 'you'}. There is nothing to install on your side.\n\nWould ${nextTwoDays(ref, tz)} work for a 15-minute call to walk through what we find?\n\nBest,\n${senderName(s)}`
-          : `Hi ${first || 'there'},\n\nThanks for the reply. Would ${nextTwoDays(ref, tz)} work for a quick 15-minute call?\n\nBest,\n${senderName(s)}`,
+          ? `Hi ${first || 'there'},\n\nThanks for getting back to us. Happy to run the free check for ${p.org ?? 'you'}. There is nothing to install on your side.\n\nWould ${nextTwoDays(ref, tz)} work for a 15-minute call to walk through what we find?${signOff(senderName(x, s))}`
+          : `Hi ${first || 'there'},\n\nThanks for the reply. Would ${nextTwoDays(ref, tz)} work for a quick 15-minute call?${signOff(senderName(x, s))}`,
       },
       crm: crmUrl(p),
       links: [],
@@ -380,7 +385,7 @@ export function deriveTasks(x: TaskInput): { tasks: Task[]; upcoming: Upcoming[]
         ? {
             to: m.email,
             subject: m.subject ? `Re: ${m.subject}` : `Re: your message to ${x.siteName ?? 'the website'}`,
-            body: `Hi ${firstName(m.name) || 'there'},\n\nThanks for reaching out. ${m.topic_label ? `Happy to help with ${m.topic_label.toLowerCase()}. ` : ''}Would ${nextTwoDays(ref, tz)} work for a quick call?\n\nBest,\nBlake`,
+            body: `Hi ${firstName(m.name) || 'there'},\n\nThanks for reaching out. ${m.topic_label ? `Happy to help with ${m.topic_label.toLowerCase()}. ` : ''}Would ${nextTwoDays(ref, tz)} work for a quick call?${signOff(x.inboxSigner)}`,
           }
         : null,
       crm: null,
@@ -418,7 +423,7 @@ export function deriveTasks(x: TaskInput): { tasks: Task[]; upcoming: Upcoming[]
         draft: {
           to: p.email,
           subject: topicFromPages(['/scan']).subject,
-          body: `Hi ${firstName(p.name) || 'there'},\n\n${topicFromPages(['/scan']).line}\n\nWould ${nextTwoDays(ref, tz)} work?\n\nBest,\n${senderName(s)}`,
+          body: `Hi ${firstName(p.name) || 'there'},\n\n${topicFromPages(['/scan']).line}\n\nWould ${nextTwoDays(ref, tz)} work?${signOff(senderName(x, s))}`,
         },
         crm: crmUrl(p),
         links: [],
@@ -462,7 +467,7 @@ export function deriveTasks(x: TaskInput): { tasks: Task[]; upcoming: Upcoming[]
       draft: {
         to: p.email,
         subject: topic.subject,
-        body: `Hi ${firstName(p.name) || 'there'},\n\nFollowing up on my note from ${day(s?.sent_at, tz)}. ${topic.line}\n\nWould ${nextTwoDays(ref, tz)} work for 15 minutes?\n\nBest,\n${senderName(s)}`,
+        body: `Hi ${firstName(p.name) || 'there'},\n\nFollowing up on my note from ${day(s?.sent_at, tz)}. ${topic.line}\n\nWould ${nextTwoDays(ref, tz)} work for 15 minutes?${signOff(senderName(x, s))}`,
       },
       crm: crmUrl(p),
       links: [],
@@ -492,7 +497,7 @@ export function deriveTasks(x: TaskInput): { tasks: Task[]; upcoming: Upcoming[]
         ? {
             to: visited[0].email,
             subject: 'Following up',
-            body: `Hi ${firstName(visited[0].name) || 'there'},\n\nFollowing up on my note from ${day(visited[0].sends[0]?.sent_at, tz)}. Happy to answer anything, or run the free check for ${o.name} so you have something concrete to look at.\n\nWould ${nextTwoDays(ref, tz)} work for 15 minutes?\n\nBest,\n${senderName(visited[0].sends[0])}`,
+            body: `Hi ${firstName(visited[0].name) || 'there'},\n\nFollowing up on my note from ${day(visited[0].sends[0]?.sent_at, tz)}. Happy to answer anything, or run the free check for ${o.name} so you have something concrete to look at.\n\nWould ${nextTwoDays(ref, tz)} work for 15 minutes?${signOff(senderName(x, visited[0].sends[0]))}`,
           }
         : null,
       crm: crmUrl(visited[0] ?? null),

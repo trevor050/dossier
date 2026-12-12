@@ -8,8 +8,8 @@ Alerts are **rules** per site. A rule says which moments it cares about (trigger
 
 ```sh
 # A preset rule set (installed in shadow mode: it logs, it does not send)
-npx dossier alerts preset aentech --site aentech
-npx dossier alerts list --site aentech
+npx dossier alerts preset visit-log --site my-site
+npx dossier alerts list --site my-site
 
 # Where messages go: environment variables, never the database
 DOSSIER_ALERT_DISCORD_URL=https://discord.com/api/webhooks/...
@@ -17,7 +17,7 @@ DOSSIER_ALERT_NTFY_URL=https://ntfy.sh/<topic>
 DOSSIER_ALERT_NTFY_TOKEN=tk_...            # optional, for protected topics
 
 # Watch the log for a while (dashboard: Settings, Alerts), then go live per rule
-npx dossier alerts set leads --live --site aentech
+npx dossier alerts set leads --live --site my-site
 ```
 
 `dossier serve` evaluates the rules every 30 seconds (`DOSSIER_ALERTS_INTERVAL`) and two seconds after a new inbox message. On serverless hosts, run `npx dossier alerts run` from a scheduler (every minute is a good default).
@@ -99,7 +99,7 @@ GET  ?api=alerts                       rules, global mode, which channel variabl
 GET  ?api=alert_deliveries&rule=&mode=&limit=
 POST ?api=alert_rule                   {id, name?, enabled?, shadow?, spec?, position?} or {id, delete: true}
 POST ?api=alert_test                   {id}
-POST ?api=alert_preset                 {preset: "aentech"}
+POST ?api=alert_preset                 {preset: "visit-log"}
 ```
 
 A rule spec:
@@ -117,9 +117,9 @@ A rule spec:
 
 Template placeholders: `{{title}}`, `{{details}}` (the composed text), `{{what}}`, `{{who}}`, `{{link}}`, `{{site}}`. Values are escaped per channel.
 
-## The `aentech` preset
+## The `visit-log` preset
 
-Mirrors AenTech's previous alert script one to one: `inbox-forms` (every form with its text, "EMAIL NOT DELIVERED" headline when the site's email failed, team tests and demo-host forms tagged but sent), `inbox-chats` (one message per conversation per pass), and `leads` (every prospect and target-organization trigger above, 30-minute digests, sender checks never throttled, own-domain scans urgent; contact and visit-log chat only ride along in a named lead's digest because the inbox rules already ping every form and chat). Team traffic and the demo host are left out of `leads`.
+A starting rule set for a site with an inbox and outreach: `inbox-forms` (every form with its text, "EMAIL NOT DELIVERED" headline when the site's email failed, team tests and forms from `staff_hosts` tagged but sent), `inbox-chats` (one message per conversation per pass), and `leads` (every prospect and target-organization trigger above, 30-minute digests, sender checks never throttled, own-domain scans urgent; contact and visit-log chat only ride along in a named lead's digest because the inbox rules already ping every form and chat). Team traffic and the site's `staff_hosts` are left out of `leads`.
 
 ## CLI
 
@@ -129,4 +129,4 @@ dossier alerts list | preset <name> | set <rule> [--enable|--disable] [--live|--
                detect [--now ISO] | detect --from ISO --to ISO [--step 10] [--rules] [--json]
 ```
 
-`detect` lists moments without touching any state; with `--from/--to` it replays passes and reports each moment once (with `--rules`, only what the enabled rules would pick). It is how the AenTech side-by-side comparison was made.
+`detect` lists moments without touching any state; with `--from/--to` it replays passes and reports each moment once (with `--rules`, only what the enabled rules would pick). Use it to compare rules against another alerting system over the same period.
