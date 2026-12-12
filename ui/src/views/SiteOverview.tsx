@@ -1,14 +1,19 @@
 import { ChartNoAxesColumn, ChevronRight, MousePointerClick, Target } from 'lucide-react';
 import type { ReactNode } from 'react';
-import { DailyBars } from '../components/DailyBars';
+import { TrendChart } from '../components/TrendChart';
 import { Empty, ErrorNote, ListSkeleton, cx } from '../components/ui';
 import { useAcquisition, useAllVisits, useContent, useOverview } from '../lib/api';
 import { useLinkCodes } from '../lib/data';
 import { int, pageLabel, plural, secs, sourceLabel } from '../lib/format';
+import { delta, type Delta } from '../lib/delta';
 import type { Range, Story } from '../lib/types';
 import { StoryList } from './Site';
 
 const PERIOD: Record<Range, string> = { today: 'Today', '7d': 'Last 7 days', '30d': 'Last 30 days', '90d': 'Last 90 days', all: 'All time' };
+/** What the deltas compare against (today: yesterday up to the same time of day). */
+const VERSUS: Record<Range, string> = { today: 'same time yesterday', '7d': 'previous 7 days', '30d': 'previous 30 days', '90d': 'previous 90 days', all: '' };
+/** What the chart's dashed line shows. */
+const PREV_LINE: Record<Range, string> = { today: 'yesterday', '7d': 'previous 7 days', '30d': 'previous 30 days', '90d': 'previous 90 days', all: '' };
 
 /** How the site was used in a period: headline counts, the days, what people read and did, who they were, every visit. */
 export function SiteOverview({ range, seg, keep }: { range: Range; seg?: string; keep: (x?: Record<string, string>) => string }) {
@@ -21,19 +26,29 @@ export function SiteOverview({ range, seg, keep }: { range: Range; seg?: string;
   if (overview.error) return <ErrorNote error={overview.error} retry={() => void overview.refetch()} />;
   if (overview.isPending) return <ListSkeleton rows={6} />;
   const k = overview.data.kpis;
+  const p = overview.data.prev;
+  const series = overview.data.series;
   const stories = visits.data?.stories ?? [];
 
   return (
     <div className="max-w-[1100px]">
       <h1 className="sr-only">Site overview</h1>
-      <p className="mb-4 text-sm text-muted">{PERIOD[range]}, likely-human visits</p>
-      <dl className="grid grid-cols-2 gap-x-6 gap-y-5 border-b border-rule pb-6 sm:grid-cols-3 lg:grid-cols-5">
-        <Kpi label="Visits" value={int(k.visits)} />
-        <Kpi label="People" value={int(k.people)} />
-        <Kpi label="Page views" value={int(k.pageviews)} />
-        <Kpi label="Median time" value={k.median_engaged == null ? '–' : secs(k.median_engaged)} />
-        <Kpi label="Conversions" value={int(k.conversions)} accent={k.conversions > 0} />
+      <p className="mb-4 text-sm text-muted">
+        {PERIOD[range]}, likely-human visits{p ? `, compared with the ${VERSUS[range]}` : ''}
+      </p>
+      <dl className="grid grid-cols-2 gap-x-6 gap-y-5 sm:grid-cols-3 lg:grid-cols-5">
+        <Kpi label="Visits" value={int(k.visits)} delta={delta(k, p, 'visits')} />
+        <Kpi label="People" value={int(k.people)} delta={delta(k, p, 'people')} />
+        <Kpi label="Page views" value={int(k.pageviews)} delta={delta(k, p, 'pageviews')} />
+        <Kpi label="Median time" value={k.median_engaged == null ? '–' : secs(k.median_engaged)} delta={delta(k, p, 'median_engaged')} />
+        <Kpi label="Conversions" value={int(k.conversions)} accent={k.conversions > 0} delta={delta(k, p, 'conversions')} />
       </dl>
+      {series && series.keys.length > 1 && (k.visits > 0 || (series.prev ?? []).some(Boolean)) && (
+        <section className="mt-6" aria-label="Trend">
+          <TrendChart series={series} prevLabel={PREV_LINE[range]} />
+        </section>
+      )}
+      <div className="mt-6 border-b border-rule" />
 
       {k.visits === 0 ? (
         <div className="mt-8">
@@ -43,12 +58,6 @@ export function SiteOverview({ range, seg, keep }: { range: Range; seg?: string;
         </div>
       ) : (
         <>
-          {range !== 'today' && overview.data.trend.length > 1 && (
-            <section className="mt-6">
-              <DailyBars title="Visits per day" data={overview.data.trend.map((d) => ({ key: d.key, value: d.visits, sub: d.conversions }))} unit="visit" subUnit="conversion" />
-            </section>
-          )}
-
           <div className="mt-8 grid gap-x-12 gap-y-10 lg:grid-cols-2">
             <Section title="What people read">
               {content.isPending ? (
@@ -95,11 +104,12 @@ export function SiteOverview({ range, seg, keep }: { range: Range; seg?: string;
   );
 }
 
-function Kpi({ label, value, accent }: { label: string; value: string; accent?: boolean }) {
+function Kpi({ label, value, accent, delta: d }: { label: string; value: string; accent?: boolean; delta?: Delta | null }) {
   return (
     <div>
       <dt className="text-sm text-muted">{label}</dt>
       <dd className={cx('num mt-1 text-2xl font-semibold tracking-[-0.02em]', accent && 'text-accent-2')}>{value}</dd>
+      {d && <dd className={cx('num mt-0.5 text-xs', d.dir === 'up' ? 'text-good' : d.dir === 'down' ? 'text-bad' : 'text-muted')}>{d.text}</dd>}
     </div>
   );
 }

@@ -5,6 +5,7 @@ import { visitTrail } from '../components/VisitDetail';
 import { Button, CopyButton, Empty, ErrorNote, LinkButton, ListSkeleton, Menu, Segmented, cx } from '../components/ui';
 import { useTasks } from '../lib/data';
 import { useOverview, useSiteVisits } from '../lib/api';
+import { delta, type Delta } from '../lib/delta';
 import { int, plural, secs } from '../lib/format';
 import { TZ, tomorrow, ago, day, dayTime, until } from '../lib/format';
 import { isHidden, setTask, useLocal, type TaskState } from '../lib/local';
@@ -325,6 +326,12 @@ function MenuLabel({ icon: I, children }: { icon: LucideIcon; children: ReactNod
 }
 
 /** Today on the website in one glance: counts, then the latest visits as page trails. */
+/** "+2 vs yesterday" under a number; yesterday is counted up to the same time of day. */
+function DeltaLine({ d }: { d: Delta | null }) {
+  if (!d) return null;
+  return <dd className={cx('num text-xs', d.dir === 'up' ? 'text-good' : d.dir === 'down' ? 'text-bad' : 'text-muted')}>{d.dir === 'flat' ? 'Same as yesterday' : `${d.text} vs yesterday`}</dd>;
+}
+
 function SiteToday() {
   const today = useOverview('today');
   const week = useOverview('7d');
@@ -347,14 +354,17 @@ function SiteToday() {
             <div>
               <dt className="text-xs text-muted">Visits</dt>
               <dd className="num text-lg font-semibold">{int(k.visits)}</dd>
+              <DeltaLine d={delta(k, today.data!.prev, 'visits')} />
             </div>
             <div>
               <dt className="text-xs text-muted">People</dt>
               <dd className="num text-lg font-semibold">{int(k.people)}</dd>
+              <DeltaLine d={delta(k, today.data!.prev, 'people')} />
             </div>
             <div>
               <dt className="text-xs text-muted">Converted</dt>
               <dd className={cx('num text-lg font-semibold', k.conversions > 0 && 'text-accent-2')}>{int(k.conversions)}</dd>
+              <DeltaLine d={delta(k, today.data!.prev, 'conversions')} />
             </div>
           </dl>
           {stories.length > 0 ? (

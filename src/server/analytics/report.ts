@@ -3,7 +3,7 @@ import type { DossierConfig } from '../config.js';
 import type { Db } from '../db.js';
 import type { FunnelDef, Site } from '../sites.js';
 import { normPath } from './channel.js';
-import { buckets, dayKey, hourKey, resolveWindow, type RangeKey, type Window } from './range.js';
+import { addDays, buckets, dayKey, dayStart, hourKey, resolveWindow, type RangeKey, type Window } from './range.js';
 import { countBy, groupBy, median, quantile, rating, ratio, VITAL_NAMES, VITALS, type VitalName } from './stats.js';
 import { CONTACT_CONVERSIONS, qualityPopulation, firstSessionAt, HUMAN_TIERS, loadVisits, trackingSince, unattachedGoals, type Visit, type VisitQuery } from './visits.js';
 
@@ -626,16 +626,56 @@ function trend(visits: Visit[], w: Window) {
   return [...acc.values()];
 }
 
+/**
+ * Visits and conversions per bucket for the chart, with the previous period index-aligned.
+ * For an hourly window (today) the keys run to the end of the day: hours still ahead are null,
+ * and the previous series is the whole of yesterday, so today fills in against a full day.
+ */
+function series(visits: Visit[], w: Window, prevVisits: Visit[] | null, prevTo: Date | null) {
+  const to = w.hourly ? new Date(dayStart(addDays(dayKey(w.from, w.tz), 1), w.tz).getTime() - 1) : w.to;
+  const keys = buckets({ ...w, to });
+  const key = (t: number) => (w.hourly ? hourKey(t, w.tz) : dayKey(t, w.tz));
+  const count = (list: Visit[], ks: string[]) => {
+    const idx = new Map(ks.map((k, i) => [k, i]));
+    const v = ks.map(() => 0);
+    const c = ks.map(() => 0);
+    for (const x of list) {
+      const i = idx.get(key(x.start));
+      if (i == null) continue;
+      v[i]!++;
+      c[i]! += x.conversions.size;
+    }
+    return { v, c };
+  };
+  const cur = count(visits, keys);
+  const nowKey = key(w.to.getTime());
+  const started = (k: string) => !w.hourly || k <= nowKey;
+  const prev = w.prev && prevVisits && prevTo ? count(prevVisits, buckets({ ...w, from: w.prev.from, to: prevTo })).v : null;
+  return {
+    hourly: w.hourly,
+    keys,
+    visits: keys.map((k, i) => (started(k) ? cur.v[i]! : null)),
+    conversions: keys.map((k, i) => (started(k) ? cur.c[i]! : null)),
+    prev: prev ? keys.map((_, i) => prev[i] ?? 0) : null,
+  };
+}
+
 export async function overview(db: Db, o: ReportOpts) {
   const { w, base, first, labels } = await setup(db, o);
   const { visits, truncated } = await loadSegment(db, o, { ...base, from: w.from, to: w.to, eventTypes: [...QUALITY_EVENTS, ...FORM_EVENTS] });
   const orphans = await unattachedGoals(db, { ...base, from: w.from, to: w.to });
   const orphanTotal = [...orphans.values()].reduce((a, b) => a + b, 0);
   let prev: Kpis | null = null;
+  let prevVisits: Visit[] | null = null;
+  let prevTo: Date | null = null;
   if (w.prev) {
-    const p = await loadSegment(db, o, { ...base, from: w.prev.from, to: w.prev.to });
+    // Today is compared with yesterday up to the same time; the chart shows all of yesterday.
+    prevTo = w.hourly ? new Date(dayStart(addDays(dayKey(w.prev.from, w.tz), 1), w.tz).getTime() - 1) : w.prev.to;
+    const p = await loadSegment(db, o, { ...base, from: w.prev.from, to: prevTo });
+    prevVisits = p.visits;
+    const cut = w.prev.to.getTime();
     const po = await unattachedGoals(db, { ...base, from: w.prev.from, to: w.prev.to });
-    prev = kpis(p.visits, [...po.values()].reduce((a, b) => a + b, 0));
+    prev = kpis(p.visits.filter((v) => v.start <= cut), [...po.values()].reduce((a, b) => a + b, 0));
   }
   const convCounts = new Map<string, number>();
   for (const v of visits) for (const t of v.conversions.keys()) convCounts.set(t, (convCounts.get(t) ?? 0) + 1);
@@ -649,6 +689,7 @@ export async function overview(db: Db, o: ReportOpts) {
     kpis: kpis(visits, orphanTotal),
     prev,
     trend: trend(visits, w),
+    series: series(visits, w, prevVisits, prevTo),
     conversions,
     goals_configured: o.config.goals.length > 0,
     channels: channelRows(visits),

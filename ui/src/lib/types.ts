@@ -194,8 +194,14 @@ export type VisitsData = {
   offset: number;
 };
 
+export type Kpis = { visits: number; people: number; pageviews: number; median_engaged: number | null; bounce_rate: number; conversions: number; conversion_rate: number };
+
 export type OverviewData = {
-  kpis: { visits: number; people: number; pageviews: number; median_engaged: number | null; bounce_rate: number; conversions: number; conversion_rate: number };
+  kpis: Kpis;
+  /** The same KPIs for the previous period (today: yesterday up to the same time); null when there is no fair comparison. */
+  prev: Kpis | null;
+  /** Chart series, index-aligned with the previous period. Today runs hourly to midnight; hours ahead are null. */
+  series?: { hourly: boolean; keys: string[]; visits: Array<number | null>; conversions: Array<number | null>; prev: number[] | null };
   trend: Array<{ key: string; visits: number; pageviews: number; conversions: number }>;
   conversions: Array<{ type: string; label: string; visits: number }>;
   channels: Array<{ channel: string; visits: number; engaged_rate: number; bounce_rate: number; conversions: number; conversion_rate: number }>;

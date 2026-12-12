@@ -256,6 +256,7 @@ export function fixture(route: string, params: Record<string, string | number | 
       const conv = t.reduce((a, x) => a + x.conversions, 0);
       return {
         kpis: { visits, people: Math.round(visits * 0.78), pageviews: Math.round(visits * 1.6), median_engaged: mode === 'empty' ? null : 24, bounce_rate: 0.34, conversions: conv, conversion_rate: visits ? conv / visits : 0 },
+        prev: mode === 'empty' ? null : { visits: Math.round(visits * 0.8), people: Math.round(visits * 0.6), pageviews: Math.round(visits * 1.4), median_engaged: 29, bounce_rate: 0.38, conversions: Math.max(0, conv - 1), conversion_rate: 0.03 },
         trend: t,
         conversions: conv ? [{ type: 'contact', label: 'Contact form sent', visits: conv }] : [],
         channels: mode === 'empty' ? [] : [
