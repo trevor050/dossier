@@ -14,7 +14,7 @@ function bucketLabel(key: string, hourly: boolean) {
  * Visits per bucket against the previous period. Bars are this period (conversions stacked in the
  * accent), the dashed step line is the previous period, so "ahead of yesterday" reads at a glance.
  */
-export function TrendChart({ series, prevLabel, height = 148 }: { series: Series; prevLabel: string; height?: number }) {
+export function TrendChart({ series, prevLabel, height = 120 }: { series: Series; prevLabel: string; height?: number }) {
   const id = useId();
   const [hover, setHover] = useState<number | null>(null);
   const { keys, visits, conversions, prev, hourly } = series;
@@ -81,7 +81,7 @@ export function TrendChart({ series, prevLabel, height = 148 }: { series: Series
         </span>
         <div className="pointer-events-none absolute right-0 bottom-0 left-0 text-xs text-muted">
           {ticks.map((i) => (
-            <span key={i} className="num absolute -translate-x-1/2 first:translate-x-0 last:-translate-x-full" style={{ left: `${((i + (i === 0 ? 0 : i === n - 1 ? 1 : 0.5)) / n) * 100}%` }}>
+            <span key={i} className="num absolute whitespace-nowrap -translate-x-1/2 first:translate-x-0 last:-translate-x-full" style={{ left: `${((i + (i === 0 ? 0 : i === n - 1 ? 1 : 0.5)) / n) * 100}%` }}>
               {keys[i] ? bucketLabel(keys[i]!, hourly) : ''}
             </span>
           ))}
@@ -101,7 +101,7 @@ export function TrendChart({ series, prevLabel, height = 148 }: { series: Series
         )}
       </div>
       {prev && (
-        <div className="mt-2 flex items-center gap-4 text-xs text-muted">
+        <div className="mt-3 flex items-center gap-4 text-xs text-muted">
           <span className="flex items-center gap-1.5">
             <span className="inline-block h-2.5 w-2.5 rounded-[2px] bg-[var(--color-bar)]" aria-hidden />
             {hourly ? 'Today' : 'This period'}
@@ -119,7 +119,7 @@ export function TrendChart({ series, prevLabel, height = 148 }: { series: Series
 }
 
 function niceMax(v: number) {
-  if (v <= 5) return 5;
+  if (v <= 5) return Math.max(2, v) * 1.15;
   const p = 10 ** Math.floor(Math.log10(v));
   const m = v / p;
   return (m <= 1.2 ? 1.2 : m <= 1.5 ? 1.5 : m <= 2 ? 2 : m <= 3 ? 3 : m <= 5 ? 5 : 10) * p * 1.05;

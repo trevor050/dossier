@@ -13,6 +13,7 @@ export function delta(k: Kpis, p: Kpis | null, field: 'visits' | 'people' | 'pag
   if (diff === 0) return { text: 'No change', dir: 'flat' };
   const abs = Math.abs(diff);
   const amount = field === 'median_engaged' ? secs(abs) : int(abs);
-  const pct = prev >= 5 ? ` (${Math.round((abs / prev) * 100)}%)` : '';
-  return { text: `${diff > 0 ? '+' : '−'}${amount}${pct}`, dir: diff > 0 ? 'up' : 'down' };
+  const sign = diff > 0 ? '+' : '−';
+  const pct = prev >= 5 ? ` (${sign}${Math.round((abs / prev) * 100)}%)` : '';
+  return { text: `${sign}${amount}${pct}`, dir: diff > 0 ? 'up' : 'down' };
 }
