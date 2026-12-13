@@ -64,7 +64,12 @@
   "files": [
     "dist",
     "!dist/**/*.map",
-    "schemas"
+    "schemas",
+    "skills",
+    "llms.txt",
+    "docs/*.md",
+    "docs/recipes",
+    "examples"
   ],
   "scripts": {
     "build": "node scripts/build-assets.mjs && tsc -p tsconfig.build.json && node scripts/postbuild.mjs && node scripts/build-schemas.mjs",

@@ -44,6 +44,17 @@
 
 Migration 21 adds `metric_points`, `metric_sources`, `metric_batches` and `signals`; migration 22 adds `signal_transitions` (backfilled from existing signals) and `metric_alert_seen`; migration 23 replaces `metric_alert_seen` with `metric_alert_state` (per rule). Run `dossier migrate` before deploying.
 
+### Agent kit
+
+- **JSON Schemas** in `schemas/` (published in the package, printed by `dossier schema <name>`): `site-config`, `site-settings`, `metrics`, `signal-kinds`, `boards`, `metric-points`, `signals`. Site settings are generated from the same table the server validates writes with; the metric documents' schemas are generated from the registry's constants and held to the server's parsers by parity tests.
+- **Agent-grade CLI.** `init --preset personal|business|product` writes `dossier/site.json` (and, for `product`, starter `metrics.json` and `boards.json`) and prints the remaining steps, each with the check that proves it. `site apply --file [--dry-run]` creates or updates a site idempotently; `site show`, `site key` and `site token --read` print the snippet, collect URL and credentials. `validate` checks config files offline (boards against the sibling registry). `doctor` checks the database, migrations, auth, sites, keys, CORS and CSP, the relay path policy, metric freshness and boards. `verify` sends a synthetic visit (through `createRelay` on relay sites) and, with `DOSSIER_SERVER_KEY`, a metric point, checks them against the privacy mode and deletes them. `retention` shows or sets retention. All of them take `--json`: one object on stdout, exit 0 ok, 1 failed, 2 invalid input, 3 environment not ready, and a `fix` on every failure.
+- `DATABASE_URL=pglite:<dir>` runs every command on an embedded database, for local trials and tests (one process at a time).
+- **Docs for agents.** `skills/dossier/SKILL.md` (install decision procedure), `llms.txt`, and recipes for the three presets in `docs/recipes/`. The docs now ship in the package.
+- Metrics and signals ingest accept the server key in `X-Dossier-Key`, like relay ingest. Metric documents accept a `$schema` key (never stored).
+- The tracker picks up a `dossier:status` 404 meta that a lazily rendered route adds after init.
+- Embed: `supportedViews` export, and the embed renders a labelled `<section>` instead of a second `<main>` landmark. `READ_TOKEN_ROUTES` is exported from the package for host proxies.
+- docs/design/friction-0.6.md records the 0.6 integration friction and what was done about each entry.
+
 ## 0.5.1
 
 - Added an optional analytics dashboard with hourly and daily charts, audience filters, section attention, named actions and linked visit histories. Inbox and Outreach can be switched independently.

@@ -20,6 +20,25 @@ Dossier grows by being carved against real sites one at a time and generalized b
 
 The dashboard is a React app served at the admin path (`/api/admin`). The previous dashboard remains available at `?ui=classic`.
 
+## Install with an agent
+
+Point your coding agent at the skill that ships in the package:
+
+```text
+Install Dossier on this site. Follow node_modules/@trevor050/dossier/skills/dossier/SKILL.md
+(or https://github.com/trevor050/dossier/blob/main/skills/dossier/SKILL.md before installing).
+```
+
+The skill is a decision procedure: it picks a preset (`personal`, `business` or `product`) from your stack, maps your forms, backend events and product numbers to Dossier's config, and ends with `dossier doctor` and `dossier verify` passing. Every command it runs takes `--json` and answers with one JSON object, a stable exit code (0 ok, 1 failed, 2 invalid input, 3 environment not ready) and, on failure, a `fix`. Config files are checked offline against published JSON Schemas in `schemas/` (`dossier validate`), with the same rules the server applies. `llms.txt` indexes the docs; [docs/recipes/](docs/recipes/) has one complete install per preset.
+
+By hand, the same path is:
+
+```bash
+npx dossier init --preset business --site my-site --host www.example.com
+npx dossier migrate && npx dossier site apply --file dossier/site.json
+npx dossier doctor --site my-site && npx dossier verify --site my-site
+```
+
 ## Quickstart with Docker Compose
 
 ```bash
