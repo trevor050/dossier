@@ -42,7 +42,11 @@ function usePrototypeGraph(): GraphState {
   };
 }
 
+/** The embed shows site analytics only: no outreach graph is requested or bundled. */
+const NO_GRAPH: GraphState = { graph: null, sends: [], signals: [], prospects: [], loading: false, error: null, refetch: () => {} };
+
 export function useGraph():GraphState {
+  if(__DOSSIER_EMBED__) return NO_GRAPH;
   if(fixtureMode!=='off') return usePrototypeGraph();
   const q=useServerGraph(dashboard.outreach);
   const graph=useMemo(()=>{

@@ -54,13 +54,13 @@ export function Explore({ section, embedded, siteRange }: { section: string | un
       {sec === 'pages' && <Pages range={range} />}
       {sec === 'sources' && <Sources range={range} />}
       {sec === 'quality' && <Speed range={range} />}
-      <p className="mt-12 text-sm text-muted">
+      {!__DOSSIER_EMBED__ && <p className="mt-12 text-sm text-muted">
         Funnels, flows, section attention, audience and raw tables are still in the{' '}
         <a className="link" href={import.meta.env.DEV ? '/api/admin?ui=classic' : '?ui=classic'}>
           classic dashboard
         </a>
         .
-      </p>
+      </p>}
     </div>
   );
 }

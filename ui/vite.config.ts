@@ -12,6 +12,7 @@ export default defineConfig(({ mode }) => {
   return {
     base: './',
     plugins: [react(), tailwindcss()],
+    define: { __DOSSIER_EMBED__: 'false' },
     server: {
       port: 5190,
       proxy: {
