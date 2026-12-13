@@ -1,7 +1,26 @@
 /** Public types of `@trevor050/dossier/embed`. Copied to dist/embed/index.d.ts by the build. */
 
-/** Views the embed can show. `site`: overview, pages, paths, changes, problems, visits, visit detail, raw tables. */
-export type DossierView = 'site';
+/**
+ * Views the embed can show. Both are the Site surface (`#/site/...` routes), so mount one of them:
+ * - `site`: overview, pages, paths, changes, problems, visits, visit detail, raw tables.
+ * - `analytics`: the analytics preset: activity overview, audience, engagement, visitor log, pages, paths,
+ *   changes, problems.
+ */
+export type DossierView = 'site' | 'analytics';
+
+/** Presentation options, the embed's equivalent of the admin handler's `dashboard` option. */
+export interface DossierDashboard {
+  /** Defaults to the view: `analytics` for the `analytics` view, else `full`. Must agree with the view. */
+  preset?: 'full' | 'analytics';
+  /** Outreach-only UI inside the Site surface, such as the "Target buyers" filter. Default false. */
+  outreach?: boolean;
+  /** Inbox-only UI. The embed has no inbox view; accepted for parity with the admin option. Default false. */
+  inbox?: boolean;
+  /** Display name of the site. */
+  name?: string;
+  /** Range the analytics preset opens with. Default `30d`. */
+  defaultRange?: 'today' | '7d' | '30d' | '90d' | 'all';
+}
 
 /**
  * One admin API call. `route` is the admin API route (`analytics.site`, `analytics.visits`, `sites`, `deploys`, ...);
@@ -36,11 +55,15 @@ export interface DossierMountOptions {
   navigate?: (hash: string, options: DossierNavigateOptions) => void;
   /** Initial route, for example one the host restored from its own URL. Defaults to the first view. */
   route?: string;
+  dashboard?: DossierDashboard;
 }
 
 export interface DossierHandle {
-  /** Change the theme, or move to a route (for example after the host's back button); `navigate` is not called for it. */
-  update(next: { theme?: DossierTheme; route?: string }): void;
+  /**
+   * Change the theme, move to a route (for example after the host's back button; `navigate` is not called for it),
+   * or replace the dashboard options (unset keys return to their defaults; the view re-renders, loaded data is kept).
+   */
+  update(next: { theme?: DossierTheme; route?: string; dashboard?: DossierDashboard }): void;
   /** Unmount, clear cached data and empty the shadow root. The element can be mounted again. */
   unmount(): void;
 }

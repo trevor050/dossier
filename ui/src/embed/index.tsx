@@ -2,7 +2,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { StrictMode, Suspense, lazy, useEffect, useRef } from 'react';
 import { createRoot } from 'react-dom/client';
 import { configureEmbedClient } from '../lib/api';
-import { navigate, setMemoryRoute, useRoute, type Route } from '../lib/route';
+import { configureDashboard, dashboardConfig, type DashboardConfig } from '../lib/dashboard';
+import { navigate, setMemoryRoute, useRoute } from '../lib/route';
 import css from './embed.css?inline';
 import type * as Public from './public';
 import { applyTheme, hostFont } from './theme';
@@ -10,12 +11,17 @@ import { applyTheme, hostFont } from './theme';
 export type * from './public';
 
 /**
- * Each view the embed can mount: the route heads it answers and the lazily loaded component.
- * Views are code-split, so a host that mounts `site` never downloads anything else.
+ * Each view the embed can mount: the route heads it answers, the dashboard preset it implies and the lazily
+ * loaded component. Views are code-split. `site` and `analytics` are the same Site surface in its two presets
+ * (0.5.1 renders the analytics sections inside Site), so they share a component and routes.
  */
-const VIEWS: Record<Public.DossierView, { heads: string[]; home: string; Component: ReturnType<typeof lazy<(p: { route: Route }) => React.ReactNode>> }> = {
-  site: { heads: ['site', 'explore'], home: '#/site', Component: lazy(() => import('./site-view')) },
+const SiteView = lazy(() => import('./site-view'));
+const VIEWS: Record<Public.DossierView, { heads: string[]; home: string; preset: DashboardConfig['preset']; Component: typeof SiteView }> = {
+  site: { heads: ['site', 'explore'], home: '#/site', preset: 'full', Component: SiteView },
+  analytics: { heads: ['site', 'explore'], home: '#/site', preset: 'analytics', Component: SiteView },
 };
+const DASHBOARD_KEYS = new Set(['preset', 'outreach', 'inbox', 'name', 'defaultRange']);
+const RANGES = ['today', '7d', '30d', '90d', 'all'];
 
 let live = false;
 const owned = new WeakMap<HTMLElement, ShadowRoot>();
@@ -33,7 +39,22 @@ function validate(element: unknown, o: Public.DossierMountOptions) {
   for (const v of o.views) if (!Object.hasOwn(VIEWS, v)) fail(`unknown view "${String(v)}". Available: ${Object.keys(VIEWS).join(', ')}.`);
   if (typeof o.fetcher !== 'function') fail('options.fetcher must be a function.');
   if (o.navigate !== undefined && typeof o.navigate !== 'function') fail('options.navigate must be a function.');
+  if (o.views.includes('site') && o.views.includes('analytics'))
+    fail("views 'site' and 'analytics' are the same Site surface in two presets: mount one of them.");
   checkTheme(o.theme);
+}
+
+/** Dashboard options for a mount: validated, defaulted from the view, never read from the host document. */
+function dashboardFor(view: Public.DossierView, d: Public.DossierDashboard | undefined): DashboardConfig {
+  if (d === undefined) d = {};
+  if (!d || typeof d !== 'object') fail('dashboard must be an object.');
+  for (const k of Object.keys(d)) if (!DASHBOARD_KEYS.has(k)) fail(`unknown dashboard option "${k}".`);
+  const preset = VIEWS[view].preset;
+  if (d.preset !== undefined && d.preset !== preset) fail(`dashboard.preset "${String(d.preset)}" does not match view "${view}" (preset "${preset}").`);
+  for (const k of ['outreach', 'inbox'] as const) if (d[k] !== undefined && typeof d[k] !== 'boolean') fail(`dashboard.${k} must be a boolean.`);
+  if (d.name !== undefined && typeof d.name !== 'string') fail('dashboard.name must be a string.');
+  if (d.defaultRange !== undefined && !RANGES.includes(d.defaultRange)) fail(`dashboard.defaultRange must be one of ${RANGES.join(', ')}.`);
+  return dashboardConfig({ ...d, preset }, false);
 }
 
 function checkTheme(theme: Public.DossierTheme | undefined) {
@@ -82,6 +103,8 @@ function EmbedApp({ views, root }: { views: Public.DossierView[]; root: HTMLElem
 
 export const mountDossier: typeof Public.mountDossier = (element, options) => {
   validate(element, options);
+  const views = [...new Set(options.views)];
+  const dash = dashboardFor(views[0]!, options.dashboard);
   if (live) fail('another Dossier embed is mounted on this page. Unmount it first.');
   const existing = element.shadowRoot ?? owned.get(element);
   if (existing && owned.get(element) !== existing) fail('element already has a shadow root.');
@@ -96,7 +119,7 @@ export const mountDossier: typeof Public.mountDossier = (element, options) => {
   let themed = applyTheme(root, options.theme, hostFont(getComputedStyle(element).fontFamily));
 
   configureEmbedClient(options.site.trim(), options.fetcher);
-  const views = [...new Set(options.views)];
+  configureDashboard(dash);
   const home = VIEWS[views[0]!].home;
   setMemoryRoute(options.route || home, options.navigate ?? null);
 
@@ -118,18 +141,27 @@ export const mountDossier: typeof Public.mountDossier = (element, options) => {
 
   const client = new QueryClient({ defaultOptions: { queries: { retry: 1, refetchOnWindowFocus: true } } });
   const reactRoot = createRoot(root);
-  reactRoot.render(
-    <StrictMode>
-      <QueryClientProvider client={client}>
-        <EmbedApp views={views} root={root} />
-      </QueryClientProvider>
-    </StrictMode>,
-  );
+  // Dashboard options are read at render time: a new revision remounts the view tree (the query cache stays).
+  let revision = 0;
+  const render = () =>
+    reactRoot.render(
+      <StrictMode>
+        <QueryClientProvider client={client}>
+          <EmbedApp key={revision} views={views} root={root} />
+        </QueryClientProvider>
+      </StrictMode>,
+    );
+  render();
 
   let mounted = true;
   return {
     update(next) {
       if (!mounted || !next) return;
+      if (next.dashboard !== undefined) {
+        configureDashboard(dashboardFor(views[0]!, next.dashboard));
+        revision++;
+        render();
+      }
       if (next.theme !== undefined) {
         checkTheme(next.theme);
         themed = applyTheme(root, next.theme, hostFont(getComputedStyle(element).fontFamily), themed);
@@ -146,6 +178,7 @@ export const mountDossier: typeof Public.mountDossier = (element, options) => {
       shadow.replaceChildren();
       if ('adoptedStyleSheets' in shadow) shadow.adoptedStyleSheets = [];
       setMemoryRoute('#/', null);
+      configureDashboard(dashboardConfig({}, false));
       live = false;
     },
   };

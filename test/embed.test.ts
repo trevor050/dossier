@@ -148,4 +148,53 @@ describe('mountDossier', () => {
     handle = mount();
     await until(() => text().includes('Visits'));
   });
+
+  it('takes dashboard options from the mount, never from the host document', async () => {
+    // A host page that happens to carry the standalone dashboard's meta tags must not configure the embed.
+    const metas = [['preset', 'full'], ['outreach', 'true']].map(([k, v]) => {
+      const m = document.createElement('meta');
+      m.name = `dossier-dashboard-${k}`;
+      m.content = v!;
+      document.head.append(m);
+      return m;
+    });
+    try {
+      const h = mount({ views: ['analytics'], route: '#/site/overview' });
+      await until(() => calls.some((c) => c.route === 'analytics.pulse'));
+      const tabs = () => [...shadow().querySelectorAll('nav[aria-label="Site"] a')].map((a) => a.textContent?.trim());
+      await until(() => tabs().includes('Audience'));
+      expect(tabs()).toEqual(expect.arrayContaining(['Overview', 'Audience', 'Engagement', 'Pages']));
+      expect(shadow().querySelector('.analytics-site')).not.toBeNull();
+      expect(text()).not.toContain('Target buyers');
+      expect(calls.find((c) => c.route === 'analytics.pulse')!.params).toMatchObject({ site: 'acme', range: '30d' });
+
+      calls.length = 0;
+      h.update({ dashboard: { defaultRange: '7d' } });
+      await until(() => calls.some((c) => c.route === 'analytics.pulse' && c.params.range === '7d'));
+      expect(() => h.update({ dashboard: { preset: 'full' } })).toThrow(/does not match view "analytics"/);
+    } finally {
+      for (const m of metas) m.remove();
+    }
+  });
+
+  it('shows outreach-only UI only when the host enables outreach', async () => {
+    const h = mount({ route: '#/site/pages' });
+    await until(() => text().includes('7 days'));
+    expect(text()).not.toContain('Target buyers');
+    h.update({ dashboard: { outreach: true } });
+    await until(() => text().includes('Target buyers'));
+    h.update({ dashboard: {} });
+    await until(() => !text().includes('Target buyers'));
+    expect(calls.every((c) => /^(analytics\.[a-z]+|sites|deploys)$/.test(c.route))).toBe(true);
+  });
+
+  it('rejects mixed presets and malformed dashboard options', () => {
+    const base = { site: 'acme', fetcher, theme: { mode: 'light' as const } };
+    expect(() => mountDossier(host, { ...base, views: ['site', 'analytics'] })).toThrow(/mount one of them/);
+    expect(() => mountDossier(host, { ...base, views: ['site'], dashboard: { preset: 'analytics' } })).toThrow(/does not match/);
+    expect(() => mountDossier(host, { ...base, views: ['site'], dashboard: { outreach: 'yes' as unknown as boolean } })).toThrow(/boolean/);
+    expect(() => mountDossier(host, { ...base, views: ['site'], dashboard: { defaultRange: '1y' as '7d' } })).toThrow(/defaultRange/);
+    expect(() => mountDossier(host, { ...base, views: ['site'], dashboard: { tasks: true } as object })).toThrow(/unknown dashboard option/);
+    expect(host.shadowRoot).toBeNull();
+  });
 });

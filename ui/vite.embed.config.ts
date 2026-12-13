@@ -22,8 +22,31 @@ function shadowCss(): Plugin {
   };
 }
 
+/**
+ * Plain stylesheets that views import from JS (analytics.css) would be injected into the host document.
+ * embed.css @imports them into the shadow stylesheet instead, so their JS imports become empty modules.
+ */
+function viewCssInShadow(): Plugin {
+  const stub = '\0dossier-view-css';
+  return {
+    name: 'dossier-view-css',
+    enforce: 'pre',
+    resolveId(source, importer) {
+      return importer && /\.[jt]sx?$/.test(importer) && /(^|\/)analytics\.css$/.test(source) ? stub : null;
+    },
+    load(id) {
+      return id === stub ? 'export {};' : null;
+    },
+    generateBundle(_, bundle) {
+      // Any CSS file in the output would be a stylesheet the shadow root never sees.
+      const css = Object.keys(bundle).filter((f) => f.endsWith('.css'));
+      if (css.length) this.error(`CSS emitted outside the shadow stylesheet: ${css.join(', ')}. @import it from embed.css.`);
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [react(), tailwindcss(), shadowCss()],
+  plugins: [viewCssInShadow(), react(), tailwindcss(), shadowCss()],
   define: { __DOSSIER_EMBED__: 'true', 'process.env.NODE_ENV': JSON.stringify('production') },
   resolve: { alias: { '@fontsource-variable/geist': empty, '@fontsource-variable/geist-mono': empty } },
   build: {

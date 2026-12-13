@@ -1,6 +1,8 @@
 /* Styles for the embed's shadow root: the app's styles (fonts excluded, the host's font is used),
-   then the embed root. scope-css.ts rewrites the compiled CSS for the shadow root at build time. */
+   view stylesheets imported from JS (vite.embed.config.ts empties those imports), then the embed root.
+   scope-css.ts rewrites the compiled CSS for the shadow root at build time. */
 @import '../styles.css';
+@import '../analytics.css';
 
 @layer dossier-reset {
   /* Nothing inherited from the host page reaches the UI except custom properties. */
