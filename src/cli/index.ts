@@ -24,6 +24,7 @@ import { crmCommand } from './crm-command.js';
 import { alertsCommand } from './alerts-command.js';
 import { metricsCommand } from './metrics-command.js';
 import { seedDemoOutreach } from '../demo/outreach-seed.js';
+import { seedMetricsDemo } from '../demo/metrics-seed.js';
 import { VERSION } from '../version.js';
 import { reportPrivacyUpgrade } from './upgrade-notices.js';
 
@@ -187,6 +188,7 @@ Next:
       await seedDemo(db);
       await seedAnalyticsDemo(db);
       await seedDemoOutreach(db);
+      await seedMetricsDemo(db);
       await serveUntilSignal({ db, port, demo: true, sampleHtml: sampleSite({ replay: 1 }), retentionMinutes: 0 }, (base) => {
         console.log(`\n  Dashboard  ${base}/api/admin`);
         console.log(`  Sample     ${base}/   (try ${base}/?to=admissions-office)`);

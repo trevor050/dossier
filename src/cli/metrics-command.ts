@@ -7,15 +7,16 @@ import { MetricConfigError } from '../server/metrics/registry.js';
 
 const HELP = `Metrics module: aggregate numbers and signals your backend pushes, laid out as boards (docs/metrics.md).
 
-  dossier metrics define <site> --file metrics.json [--dry-run]   Set the metric registry (and signal_kinds if the file has them)
-  dossier metrics show <site>                                     Print the registry, signal kinds and boards
-  dossier metrics delete <site> <metric> [--before <ISO date>]    Delete stored points of one metric
-  dossier signals define <site> --file kinds.json [--dry-run]     Set the signal kinds
-  dossier signals delete <site> [--kind <kind>] [--before <ISO>]  Delete stored signals
-  dossier boards set <site> --file boards.json [--dry-run]        Set the boards (checked against the registry)
-  dossier boards clear <site>                                     Remove every board
+  dossier metrics define --site S --file metrics.json [--dry-run]   Set the metric registry (and signal_kinds if the file has them)
+  dossier metrics show --site S                                     Print the registry, signal kinds and boards
+  dossier metrics delete <metric> --site S [--before <ISO date>]    Delete stored points of one metric
+  dossier signals define --site S --file kinds.json [--dry-run]     Set the signal kinds
+  dossier signals delete --site S [--kind <kind>] [--before <ISO>]  Delete stored signals
+  dossier boards set --site S --file boards.json [--dry-run]        Set the boards (checked against the registry)
+  dossier boards clear --site S                                     Remove every board
 
-Files are JSON. A site without a registry, signal kinds or boards has the module off.`;
+The site may also be given as the first argument after the action. Files are JSON.
+A site without a registry, signal kinds or boards has the module off.`;
 
 async function readJsonFile(path: string | undefined): Promise<unknown> {
   if (!path) throw new MetricConfigError('--file <path.json> is required');
@@ -34,7 +35,12 @@ export async function metricsCommand(group: 'metrics' | 'signals' | 'boards', ar
     const i = args.indexOf(`--${name}`);
     return i < 0 ? undefined : args[i + 1];
   };
-  const [action, siteId, extra] = args;
+  const valued = new Set(['--site', '--file', '--before', '--kind']);
+  const positional = args.filter((a, i) => !a.startsWith('--') && !valued.has(args[i - 1] ?? ''));
+  const action = positional[0];
+  const siteFlag = opt('site');
+  const siteId = siteFlag ?? positional[1];
+  const extra = siteFlag ? positional[1] : positional[2];
   if (!action || !siteId || args.includes('--help') || action === 'help') {
     console.log(HELP);
     return;
