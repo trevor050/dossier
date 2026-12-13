@@ -50,6 +50,10 @@
       "types": "./dist/vercel/admin.d.ts",
       "default": "./dist/vercel/admin.js"
     },
+    "./presets": {
+      "types": "./dist/presets.d.ts",
+      "default": "./dist/presets.js"
+    },
     "./embed": {
       "types": "./dist/embed/index.d.ts",
       "default": "./dist/embed/index.js"
