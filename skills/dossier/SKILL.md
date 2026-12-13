@@ -26,6 +26,7 @@ Check: the three facts are written down with the file that shows each.
 | `personal` | A personal or portfolio site; the owner sends links to named people | Named links (`persist: link`), heading sections | Browser |
 | `business` | A business site with forms; leads, optional outreach | Cookieless, IPs truncated | Browser, plus server key for delivered forms |
 | `product` | A product with a backend and signed-in users | Cookieless, no IPs; only anonymous public pages | Relay through the host backend, plus metrics |
+| `analytics` | Visit analytics only: no named links, forms, outreach or backend | Instance defaults (cookieless) | Browser |
 
 A site with signed-in users on the same origin is `product`, whatever its size: the relay keeps signed-in traffic out by construction. Check: one preset, with the fact from step 1 that decided it.
 

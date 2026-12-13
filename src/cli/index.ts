@@ -39,7 +39,7 @@ const HELP = `dossier ${VERSION}
 Usage: npx dossier <command> [options]
 
 Commands
-  init               Scaffold a site config for a preset: --preset personal|business|product --site <id>
+  init               Scaffold a site config for a preset: --preset personal|business|product|analytics --site <id>
                      (without --preset: add api/collect.ts and api/admin.ts for Vercel)
   doctor             Check the install (database, migrations, auth, sites, keys, CORS/CSP) and say what to fix
   verify             Send a synthetic test visit, check it against the privacy mode, delete it

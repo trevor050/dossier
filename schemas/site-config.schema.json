@@ -32,12 +32,9 @@
       "description": "Display name (default: the id)."
     },
     "preset": {
-      "enum": [
-        "personal",
-        "business",
-        "product"
-      ],
-      "description": "The preset this file started from (informational)."
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{0,39}$",
+      "description": "The preset this file started from (informational; settings.preset is what turns modules on), e.g. personal, business, product or analytics."
     },
     "hosts": {
       "type": "array",

@@ -7,49 +7,49 @@
  * in by whoever installs (see skills/dossier/SKILL.md).
  */
 
-export const PRESETS = ['personal', 'business', 'product'] as const;
-export type Preset = (typeof PRESETS)[number];
+import { MODULE_NAMES, presetFor, presetNames, presetSettings } from '../presets.js';
 
+/** What the CLI says about a preset. Names, settings, modules and summary come from the preset definitions (src/presets.ts). */
 export type PresetSpec = {
   summary: string;
-  /** Site settings written to the site config file. */
+  /** Site settings written to the site config file (`preset` itself plus its defaults). */
   settings: Record<string, unknown>;
-  /** How events reach Dossier. */
+  /** How events reach Dossier (from `settings.ingest`). */
   ingest: 'browser' | 'relay';
-  /** Modules this preset turns on (informational; the settings above are what turn them on). */
+  /** Modules this preset turns on. */
   modules: string[];
-  /** Whether the site's backend needs a server key (server events, inbox forms, relay, metrics). */
+  /** Whether the site's backend needs a server key (inbox forms, relay, metrics). */
   serverKey: boolean;
-  recipe: string;
+  /** Walkthrough for this preset, when there is one. */
+  recipe?: string;
 };
 
-export const PRESET_SPECS: Record<Preset, PresetSpec> = {
-  personal: {
-    summary: 'A personal or portfolio site: named links you send to people, heading sections, optional notifications.',
-    settings: { persist: 'link', sections: 'headings' },
-    ingest: 'browser',
-    modules: ['links', 'notifications'],
-    serverKey: false,
-    recipe: 'docs/recipes/personal-site.md',
-  },
-  business: {
-    summary: 'A business site: cookieless visit analytics, form submissions in the inbox, conversion goals; outreach and alerts optional.',
-    settings: { persist: 'none', ip_storage: 'truncated' },
-    ingest: 'browser',
-    modules: ['inbox', 'goals'],
-    serverKey: true,
-    recipe: 'docs/recipes/business-site.md',
-  },
-  product: {
-    summary:
-      'A product with a backend and signed-in users: anonymous public-page visits relayed through the host backend (no stored IPs), aggregate metrics and boards from the backend, analytics embedded in the host app.',
-    settings: { ingest: 'relay', persist: 'none', ip_storage: 'none' },
-    ingest: 'relay',
-    modules: ['relay', 'metrics', 'boards', 'embed'],
-    serverKey: true,
-    recipe: 'docs/recipes/product.md',
-  },
+const RECIPES: Record<string, string> = {
+  personal: 'docs/recipes/personal-site.md',
+  business: 'docs/recipes/business-site.md',
+  product: 'docs/recipes/product.md',
 };
+
+/** Preset names `dossier init --preset` accepts. */
+export function installPresets(): readonly string[] {
+  return presetNames();
+}
+
+/** The preset's settings and install guidance, or undefined for an unknown name. */
+export function presetSpec(name: string): PresetSpec | undefined {
+  const preset = presetFor(name);
+  const settings = presetSettings(name);
+  if (!preset || !settings) return undefined;
+  const modules = MODULE_NAMES.filter((m) => preset.modules[m]);
+  return {
+    summary: preset.description,
+    settings,
+    ingest: settings.ingest === 'relay' ? 'relay' : 'browser',
+    modules,
+    serverKey: modules.some((m) => m === 'inbox' || m === 'relay' || m === 'metrics'),
+    ...(Object.hasOwn(RECIPES, name) ? { recipe: RECIPES[name] } : {}),
+  };
+}
 
 /**
  * Starter metrics module files for the product preset (dossier/metrics.json, dossier/boards.json).
@@ -83,8 +83,4 @@ export function productStarters(schemaDir: string): { metrics: object; boards: o
       ],
     },
   };
-}
-
-export function isPreset(v: string | undefined): v is Preset {
-  return (PRESETS as readonly string[]).includes(v ?? '');
 }

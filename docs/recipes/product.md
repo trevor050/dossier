@@ -11,7 +11,7 @@ npm install @trevor050/dossier
 npx dossier init --preset product --site app --host www.example.com --public-paths "/,/pricing,/blog/**" --timezone UTC --json
 ```
 
-This writes `dossier/site.json`, `dossier/metrics.json` (starter metrics `signups` and `active_users`, signal kind `deploy`) and `dossier/boards.json` (an overview board).
+This writes `dossier/site.json`, `dossier/metrics.json` (starter metrics `signups` and `active_users`, signal kind `deploy`) and `dossier/boards.json` (a `product` board).
 
 `--public-paths` is the allow-list: only these pages are ever stored, so signed-in routes stay out even when the tracker runs on them. A robots.txt-style prefix (`/docs` covering `/docs-v2` and `/docs/intro`) is two rules: `/docs*` and `/docs*/**`.
 

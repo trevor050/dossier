@@ -57,7 +57,7 @@ export const siteConfigSchema: JsonSchema = {
     version: { const: 1, description: 'File format version.' },
     site: { type: 'string', pattern: SITE_ID_PATTERN, description: 'Site id: lowercase letters, digits and dashes, 1-40 characters.' },
     name: { type: 'string', minLength: 1, maxLength: 80, description: 'Display name (default: the id).' },
-    preset: { enum: ['personal', 'business', 'product'], description: 'The preset this file started from (informational).' },
+    preset: { type: 'string', pattern: '^[a-z][a-z0-9-]{0,39}$', description: 'The preset this file started from (informational; settings.preset is what turns modules on), e.g. personal, business, product or analytics.' },
     hosts: {
       type: 'array',
       maxItems: 50,
@@ -75,7 +75,7 @@ export type SiteConfigFile = {
   version: 1;
   site: string;
   name?: string;
-  preset?: 'personal' | 'business' | 'product';
+  preset?: string;
   hosts?: string[];
   settings?: Record<string, unknown>;
 };

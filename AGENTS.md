@@ -132,7 +132,7 @@ Self-hosted person-level analytics. Package `@trevor050/dossier` (not yet on npm
 - CLI contract: `--json` = one object on stdout; exit 0 ok / 1 failed / 2 usage|invalid / 3 env; errors `{code,message,fix}` (`CliError`). Doctor/verify checks are `{id,status:pass|warn|fail|skip|info,message,fix?}`; ids are API (docs and SKILL.md cite them).
 - Verify writes only under the synthetic test host / `source=dossier-verify` and deletes them; `--keep` leaves them. Relay verify goes through `createRelay` with a random salt; metrics verify needs `DOSSIER_SERVER_KEY`/`--server-key`.
 - `DATABASE_URL=pglite:<dir>|pglite:memory` works for every command; PGlite is single-process (a running `serve` locks the dir; local verify = `--in-process`).
-- Presets (`presets.ts`) carry settings + modules; `product` writes starter metrics/boards. `init` never touches the DB.
+- Presets: `src/cli/presets.ts` reads names/settings/modules/description ONLY from `src/presets.ts` (`presetNames`, `presetSettings`, `presetFor`); it adds recipe links and `serverKey` (inbox|relay|metrics module on). Starter metrics/boards when the preset's modules include `metrics`; starter board id must avoid `BUILTIN_TABS` (hence `product`, not `overview`). `init` never touches the DB.
 - `READ_TOKEN_ROUTES` exported; `test/read-token-routes.test.ts` ties it to every `analytics.*` literal in `ui/src` and to docs/relay.md.
 - Docs ship in the package (`files`: `docs/*.md`, `docs/recipes`, `skills`, `llms.txt`). Recipes/SKILL use example.com names only.
 

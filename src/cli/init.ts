@@ -3,9 +3,9 @@ import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { checkSiteConfig, formatErrors, SITE_ID_PATTERN, type SiteConfigFile } from '../schemas/index.js';
 import { CliError, EXIT, emit, parseArgs } from './common.js';
-import { isPreset, PRESET_SPECS, PRESETS, productStarters, type Preset } from './presets.js';
+import { installPresets, presetSpec, productStarters, type PresetSpec } from './presets.js';
 
-const USAGE = `Usage: dossier init --preset <${PRESETS.join('|')}> --site <id> [options]
+const USAGE = `Usage: dossier init --preset <${installPresets().join('|')}> --site <id> [options]
        dossier init [--dir .] [--force]          (Vercel only: add api/collect.ts and api/admin.ts)
 
 Writes the site's config file (dossier/site.json by default) for the preset and prints the
@@ -43,13 +43,19 @@ function writeFile(root: string, rel: string, body: string, force: boolean): Fil
   return { path: rel.replace(/\\/g, '/'), action: exists ? 'overwritten' : 'created' };
 }
 
+function requireSpec(preset: string): PresetSpec {
+  const spec = presetSpec(preset);
+  if (!spec) throw new CliError(`unknown preset "${preset}"`, 'usage', EXIT.usage, `Pick one: ${installPresets().join(', ')}`);
+  return spec;
+}
+
 /** The site config document a preset starts from. */
 export function presetConfig(
-  preset: Preset,
+  preset: string,
   site: string,
   opts: { name?: string; hosts?: string[]; timezone?: string; schemaPath?: string; publicPaths?: string[] } = {},
 ): SiteConfigFile & { $schema?: string } {
-  const spec = PRESET_SPECS[preset];
+  const spec = requireSpec(preset);
   return {
     ...(opts.schemaPath ? { $schema: opts.schemaPath } : {}),
     version: 1,
@@ -62,8 +68,8 @@ export function presetConfig(
 }
 
 /** The commands that finish an install after `init`, in order, each with the check that proves it. */
-export function nextSteps(preset: Preset, site: string, configFile: string, hasHosts: boolean, configDir = 'dossier'): Step[] {
-  const spec = PRESET_SPECS[preset];
+export function nextSteps(preset: string, site: string, configFile: string, hasHosts: boolean, configDir = 'dossier'): Step[] {
+  const spec = requireSpec(preset);
   const steps: Step[] = [
     {
       step: 'Set the environment where Dossier runs (and in .env for CLI commands): DATABASE_URL, DOSSIER_ADMIN_TOKEN (any 16+ characters; `dossier token` prints one), DOSSIER_PUBLIC_URL (the origin that serves /api/admin).',
@@ -153,18 +159,19 @@ export async function initCommand(argv: string[]): Promise<number> {
         "     or, in a bundled app:  import { initDossier } from '@trevor050/dossier/client'; initDossier();",
         '  4. Deploy, then open /api/admin and create a link for each person you send it to.',
         '',
-        `For a full install with a preset: dossier init --preset <${PRESETS.join('|')}> --site <id>`,
+        `For a full install with a preset: dossier init --preset <${installPresets().join('|')}> --site <id>`,
       ].join('\n'),
     );
     return EXIT.ok;
   }
 
-  if (!isPreset(presetArg)) {
+  const spec = presetArg ? presetSpec(presetArg) : undefined;
+  if (!presetArg || !spec) {
     throw new CliError(
       presetArg ? `unknown preset "${presetArg}"` : '--preset is required with --site',
       'usage',
       EXIT.usage,
-      `Pick one: ${PRESETS.map((p) => `${p} (${PRESET_SPECS[p].summary})`).join(' | ')}`,
+      `Pick one: ${installPresets().map((p) => `${p} (${presetSpec(p)?.summary})`).join(' | ')}`,
     );
   }
   const site = args.str('site');
@@ -181,14 +188,13 @@ export async function initCommand(argv: string[]): Promise<number> {
   if (!check.ok) throw new CliError(`the generated config is invalid:\n${formatErrors(check.errors, '  ')}`, 'invalid_config', EXIT.usage, 'Fix the --host / --timezone / --name / --public-paths values.');
 
   const files: FileResult[] = [writeFile(root, configRel, `${JSON.stringify(doc, null, 2)}\n`, force)];
-  if (presetArg === 'product') {
+  if (spec.modules.includes('metrics')) {
     const starters = productStarters(dirname(schemaPath));
     files.push(writeFile(root, join(configDir, 'metrics.json'), `${JSON.stringify(starters.metrics, null, 2)}\n`, force));
     files.push(writeFile(root, join(configDir, 'boards.json'), `${JSON.stringify(starters.boards, null, 2)}\n`, force));
   }
   if (args.bool('vercel')) for (const [rel, body] of Object.entries(SHIMS)) files.push(writeFile(root, rel, body, force));
 
-  const spec = PRESET_SPECS[presetArg];
   const configFile = configRel.replace(/\\/g, '/');
   const steps = nextSteps(presetArg, site, configFile, hosts.length > 0, configDir.replace(/\\/g, '/'));
   emit(
@@ -203,7 +209,7 @@ export async function initCommand(argv: string[]): Promise<number> {
         'Next:',
         ...steps.map((s, i) => `  ${i + 1}. ${s.step}${s.command ? `\n       ${s.command}` : ''}\n       check: ${s.check}`),
         '',
-        `Walkthrough: ${spec.recipe}`,
+        ...(spec.recipe ? [`Walkthrough: ${spec.recipe}`] : []),
       ].join('\n'),
   );
   return EXIT.ok;

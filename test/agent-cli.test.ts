@@ -3,7 +3,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { CliError, EXIT, collectUrl, parseArgs, runCommand } from '../src/cli/common.js';
-import { initCommand } from '../src/cli/init.js';
+import { initCommand, presetConfig } from '../src/cli/init.js';
+import { presetNames, presetSettings } from '../src/presets.js';
+import { presetSpec } from '../src/cli/presets.js';
 import { siteAgentCommand, trackerSnippet } from '../src/cli/site-agent.js';
 import { retentionCommand, schemaCommand, validateCommand } from '../src/cli/validate-command.js';
 import { verifyCommand } from '../src/cli/verify.js';
@@ -91,7 +93,7 @@ describe('dossier init', () => {
     expect(again.json.files).toEqual([{ path: 'dossier/site.json', action: 'skipped' }]);
     const forced = await capture(() => initCommand(['--preset', 'personal', '--site', 'acme', '--dir', dir, '--force', '--json']));
     expect(forced.json.files).toEqual([{ path: 'dossier/site.json', action: 'overwritten' }]);
-    expect(JSON.parse(readFileSync(join(dir, 'dossier/site.json'), 'utf8')).settings).toEqual({ persist: 'link', sections: 'headings' });
+    expect(JSON.parse(readFileSync(join(dir, 'dossier/site.json'), 'utf8')).settings).toEqual({ preset: 'personal', persist: 'link', sections: 'headings' });
   });
 
   it('product: relay ingest, public paths, and starter metrics and boards that validate', async () => {
@@ -99,7 +101,7 @@ describe('dossier init', () => {
     const r = await capture(() => initCommand(['--preset', 'product', '--site', 'app', '--public-paths', '/,/pricing,/blog/**', '--dir', dir, '--json']));
     expect(r.json).toMatchObject({ ingest: 'relay', files: [{ path: 'dossier/site.json' }, { path: 'dossier/metrics.json' }, { path: 'dossier/boards.json' }] });
     const doc = JSON.parse(readFileSync(join(dir, 'dossier/site.json'), 'utf8'));
-    expect(doc.settings).toEqual({ ingest: 'relay', persist: 'none', ip_storage: 'none', paths: { allow: ['/', '/pricing', '/blog/**'] } });
+    expect(doc.settings).toEqual({ preset: 'product', ingest: 'relay', persist: 'none', ip_storage: 'none', paths: { allow: ['/', '/pricing', '/blog/**'] } });
     const steps = JSON.stringify(r.json.next);
     expect(steps).toMatch(/createRelay/);
     expect(steps).toMatch(/dossier site token app --read/);
@@ -108,6 +110,23 @@ describe('dossier init', () => {
     expect(v).toMatchObject({ code: 0, json: { ok: true } });
     const bad = await capture(() => initCommand(['--preset', 'product', '--site', 'app', '--public-paths', '/a/../b', '--dir', tmp(), '--json']));
     expect(bad.json.error).toMatchObject({ code: 'invalid_config' });
+  });
+
+  it('takes preset names and settings only from the preset definitions module', async () => {
+    expect(presetNames()).toEqual(['personal', 'business', 'product', 'analytics']);
+    for (const name of presetNames()) {
+      const doc = presetConfig(name, 'x', { timezone: 'UTC' });
+      expect(doc.settings).toEqual({ ...presetSettings(name), timezone: 'UTC' });
+      expect(presetSpec(name)!.ingest).toBe(presetSettings(name)!.ingest === 'relay' ? 'relay' : 'browser');
+      expect(doc.settings?.preset).toBe(name);
+    }
+    expect(presetSettings('nope')).toBeUndefined();
+    const settings = presetSettings('business')!;
+    settings.persist = 'cookie';
+    expect(presetSettings('business')!.persist).toBe('none');
+    const r = await capture(() => initCommand(['--preset', 'nope', '--site', 'x', '--json']));
+    expect(r.code).toBe(EXIT.usage);
+    expect(String((r.json.error as { fix: string }).fix)).toContain('personal (');
   });
 
   it('asks for a host when the preset collects in the browser and none was given', async () => {
