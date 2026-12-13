@@ -79,7 +79,7 @@ function isObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
 
-function id(v: unknown): string | null {
+export function cleanId(v: unknown): string | null {
   return typeof v === 'string' && ID_RE.test(v) ? v : null;
 }
 
@@ -168,8 +168,8 @@ export function storedEventType(type: string, data: Record<string, unknown> | nu
 
 export function parseCollect(body: unknown, now = Date.now()): Result<CollectInput> {
   if (!isObject(body)) return { ok: false, error: 'body must be an object' };
-  const vid = id(body.vid);
-  const sid = id(body.sid);
+  const vid = cleanId(body.vid);
+  const sid = cleanId(body.sid);
   if (!vid || !sid) return { ok: false, error: 'vid and sid are required' };
 
   const rawEvents = Array.isArray(body.events) ? body.events : [];
@@ -190,7 +190,7 @@ export function parseCollect(body: unknown, now = Date.now()): Result<CollectInp
   if (isObject(body.summary)) {
     const s = body.summary;
     summary = {
-      pageviewId: id(s.pageview_id),
+      pageviewId: cleanId(s.pageview_id),
       seq: int(s.seq, 0, 2_000_000_000),
       startedAt: typeof s.started_at === 'string' ? eventTs(s.started_at, now) : null,
       sessionSeconds: int(s.session_seconds, 0, LIMITS.maxSeconds),
@@ -214,8 +214,8 @@ export function parseCollect(body: unknown, now = Date.now()): Result<CollectInp
     value: {
       vid,
       sid,
-      scid: id(body.scid),
-      fpid: id(body.fpid),
+      scid: cleanId(body.scid),
+      fpid: cleanId(body.fpid),
       refTag: cleanString(body.ref_tag, 120),
       page: path(body.page),
       referrer: httpUrl(body.referrer, 1000),
@@ -264,8 +264,8 @@ function chatFields(v: unknown): Record<string, string | number | boolean> | nul
 
 export function parseChat(body: unknown, now = Date.now()): Result<ChatInput> {
   if (!isObject(body)) return { ok: false, error: 'body must be an object' };
-  const vid = id(body.vid);
-  const sid = id(body.sid);
+  const vid = cleanId(body.vid);
+  const sid = cleanId(body.sid);
   if (!vid || !sid) return { ok: false, error: 'vid and sid are required' };
   if (typeof body.event !== 'string' || !CHAT_EVENTS.has(body.event)) return { ok: false, error: 'unknown chat event' };
   const from = body.from === 'visitor' || body.from === 'operator' || body.from === 'bot' ? body.from : null;
@@ -279,7 +279,7 @@ export function parseChat(body: unknown, now = Date.now()): Result<ChatInput> {
       sid,
       cookieless: body.cookieless === true,
       linkPending: body.link_pending === true && body.cookieless !== true,
-      pageviewId: id(body.pageview_id),
+      pageviewId: cleanId(body.pageview_id),
       page: path(body.page),
       ts: eventTs(body.ts, now),
       event: body.event,
@@ -293,8 +293,8 @@ export function parseChat(body: unknown, now = Date.now()): Result<ChatInput> {
 
 export function parseReplay(body: unknown): Result<ReplayInput> {
   if (!isObject(body)) return { ok: false, error: 'body must be an object' };
-  const vid = id(body.vid);
-  const sid = id(body.sid);
+  const vid = cleanId(body.vid);
+  const sid = cleanId(body.sid);
   if (!vid || !sid) return { ok: false, error: 'vid and sid are required' };
   if (!Array.isArray(body.events)) return { ok: false, error: 'events must be an array' };
   if (body.events.length > LIMITS.replayEventsPerRequest) return { ok: false, error: 'too many replay events' };

@@ -6,18 +6,18 @@ Dossier is meant to tell you what a specific person did on your site. That is pe
 
 The `persist` option ([setup](setup.md#privacy-modes)) decides how much is kept. "Anonymous visitor" means anyone in `'none'` mode, and anyone in `'link'` mode who has not arrived through a link tag in that browser.
 
-| | Anonymous visitor (`'none'`, untagged `'link'`) | Tracked visitor (`'localStorage'`, `'cookie'`, tagged `'link'`) |
-| --- | --- | --- |
-| Cookies | None (except the `optOutCookie`, if you configured one and the visitor opts out) | `dossier_scid` (first-party session cookie); with `'cookie'` also `dossier_vid` (one year); the `optOutCookie` if the visitor opts out |
-| localStorage / sessionStorage | Nothing (except the opt-out flag, only if the visitor uses `?dossier=off` or an opt-out parameter, and no `optOutCookie` is configured) | Visitor id, link tag, fingerprint id (if enabled) in localStorage; session id, last activity and the replay decision in sessionStorage |
-| Visitor id | `cl_` + a hash of a daily random salt, the site, the IP and the user agent; a new id every UTC day | A random id that lasts until the visitor clears site data |
-| IP address stored | IPv4 /24 or IPv6 /48 at most (nothing with `DOSSIER_IP_STORAGE=none`) | As set by `DOSSIER_IP_STORAGE`: full by default |
-| Reverse DNS, IPinfo, ipwho.is | Never | Only if enabled, and only with full IP storage (IPinfo / ipwho.is also with truncated storage, on the network address) |
-| Grouping into people | One day at most; never merged with anyone else | Across days, through the identity graph ([identity.md](identity.md)) |
-| Session replay, fingerprinting | Always off | Only if you enable them |
-| Events, time per section, scroll depth, pages, referrer, device, approximate location | Stored | Stored |
-| Web vitals, script errors, 404s, form events, chat counts (when enabled) | Stored as events; nothing written to the device | Stored as events |
-| Chat text and pre-chat form fields (only with `chatCapture: true`) | Sent to the collector | Sent to the collector |
+| | Anonymous visitor (`'none'`, untagged `'link'`) | Tracked visitor (`'localStorage'`, `'cookie'`, tagged `'link'`) | Relay visitor (`'none'` with host transport) |
+| --- | --- | --- | --- |
+| Cookies | None (except the `optOutCookie`, if you configured one and the visitor opts out) | `dossier_scid` (first-party session cookie); with `'cookie'` also `dossier_vid` (one year); the `optOutCookie` if the visitor opts out | None, apart from an explicit opt-out |
+| localStorage / sessionStorage | Nothing (except the opt-out flag, only if the visitor uses `?dossier=off` or an opt-out parameter, and no `optOutCookie` is configured) | Visitor id, link tag, fingerprint id (if enabled) in localStorage; session id, last activity and the replay decision in sessionStorage | Nothing, apart from an explicit opt-out |
+| Visitor id | `cl_` + a hash of a daily random salt, the site, the IP and the user agent; a new id every UTC day | A random id that lasts until the visitor clears site data | `cl_` derived on the host with a host-owned daily salt |
+| IP address stored | IPv4 /24 or IPv6 /48 at most (nothing with `DOSSIER_IP_STORAGE=none`) | As set by `DOSSIER_IP_STORAGE`: full by default | None. An optional /24 or /48 is used in memory and discarded |
+| Reverse DNS, IPinfo, ipwho.is | Never | Only if enabled, and only with full IP storage (IPinfo / ipwho.is also with truncated storage, on the network address) | Never |
+| Grouping into people | One day at most; never merged with anyone else | Across days, through the identity graph ([identity.md](identity.md)) | One UTC day at most. No identity linking |
+| Session replay, fingerprinting | Always off | Only if you enable them | Off |
+| Events, time per section, scroll depth, pages, referrer, device, approximate location | Stored | Stored | Stored. Network organization and optional country come from relay enrichment |
+| Web vitals, script errors, 404s, form events, chat counts (when enabled) | Stored as events; nothing written to the device | Stored as events | Stored as analytics events when enabled |
+| Chat text and pre-chat form fields (only with `chatCapture: true`) | Sent to the collector | Sent to the collector | Browser capture disabled. Personal server messages require `relay_messages=true` |
 
 In `'link'` mode a link tag the browser has not kept before makes it a tracked visitor only after the collector confirms the tag is a link you created. Until then, and for good if the tag is unknown, nothing is written to the device and the visit is handled as anonymous (the tag itself is still recorded with that visit).
 

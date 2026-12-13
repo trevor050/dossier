@@ -1,3 +1,4 @@
+import { normalizeIp } from './cookieless-ids.js';
 import { log } from './log.js';
 
 /** Context the hosting adapter can pass alongside the Web `Request`. */
@@ -29,14 +30,7 @@ export function clientIp(req: Request, ctx?: RequestContext): string | null {
   return null;
 }
 
-export function normalizeIp(raw: string): string | null {
-  let ip = raw.trim();
-  if (!ip) return null;
-  if (ip.startsWith('::ffff:') && ip.includes('.')) ip = ip.slice(7);
-  if (ip.length > 64) return null;
-  if (!/^[0-9a-fA-F:.]+$/.test(ip)) return null;
-  return ip.toLowerCase();
-}
+export { normalizeIp } from './cookieless-ids.js';
 
 export function hostFromUrl(url: string | null | undefined): string | null {
   if (!url) return null;

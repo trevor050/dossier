@@ -1,7 +1,7 @@
 import { CLIENT_ASSETS } from '../generated/client-assets.js';
 import { computeBotScore } from './bot.js';
 import { getConfig, type DossierConfig } from './config.js';
-import { getDb, type Db } from './db.js';
+import { getDb, inTransaction, type Db } from './db.js';
 import { lookupIp, lookupPtr, type IpDetails } from './enrich.js';
 import { lookupNetwork } from './asn.js';
 import {
@@ -17,10 +17,11 @@ import {
   type RequestContext,
 } from './http.js';
 import { cookielessSid, cookielessVid, dailySalt } from './cookieless.js';
+import { cookielessSiteKey } from './cookieless-ids.js';
 import { storeChatCapture, ingestMessages } from './messages.js';
 import { isTeamNetwork, markTeamNetwork, networkHash, networkOf } from './network.js';
 import { ingestServerEvents } from './server-events.js';
-import { DEFAULT_SITE, loadSites, resolveSite, siteConfig, type Site } from './sites.js';
+import { DEFAULT_SITE, hashServerKey, loadSites, resolveSite, siteConfig, siteForServerKey, type Site } from './sites.js';
 import { buildIdentityEdges, upsertIdentityEdges } from './identity.js';
 import { storedIp, stricter, truncateIp } from './ipstore.js';
 import { resolveLinkId } from './links.js';
@@ -31,8 +32,10 @@ import { getSettings, pruneExpired } from './retention.js';
 import { RateLimiter } from './security.js';
 import { LEGACY_PAGEVIEW, rollupPageViews, type PageViewRow, type PageViewSummary } from './rollup.js';
 import { parseUserAgent } from './ua.js';
+import { collectPathAllowed, countPathRejection, hasPathRules, pathAllowed } from './paths.js';
+import { hasRelayAddressInMetadata, parseRelayCollect, parseRelayEnrichment, record, relayIds, type RelayEnrichment } from './relay-payload.js';
 import type { CollectResponse } from '../protocol.js';
-import { LIMITS, parseChat, parseCollect, parseReplay, type ChatInput, type CollectInput } from './validate.js';
+import { cleanString, LIMITS, parseChat, parseCollect, parseReplay, type ChatInput, type CollectInput } from './validate.js';
 
 export type CollectOptions = {
   /** Use this database instead of DATABASE_URL. */
@@ -127,6 +130,7 @@ function vercelGeo(req: Request) {
 }
 
 const limiter = new RateLimiter(120, 60_000);
+const relayLimiter = new RateLimiter(1200, 60_000);
 /** Stored chat lines per site and network (IPv4 address or IPv6 /64), so the browser endpoint can't flood the inbox. */
 export const CHAT_LINES_PER_MINUTE = 30;
 const chatLimiter = new RateLimiter(CHAT_LINES_PER_MINUTE, 60_000);
@@ -139,6 +143,7 @@ const chatLimiter = new RateLimiter(CHAT_LINES_PER_MINUTE, 60_000);
  *   POST ?kind=chat    -> chat lines from widgets (`chatCapture: true`), stored in the inbox when the site sets `chat_capture`
  *   POST ?kind=server  -> events from a site's backend (bearer server key, see server-events.ts)
  *   POST ?kind=message -> inbox messages (form submissions, chat lines) from a site's backend (server key, see messages.ts)
+ *   POST ?kind=relay   -> cookieless analytics from a site's backend (server key)
  *
  * It does not care where it is mounted: the tracker finds the collector from its own
  * script URL, so a site can proxy any path (e.g. `/a/*`) to it.
@@ -146,12 +151,35 @@ const chatLimiter = new RateLimiter(CHAT_LINES_PER_MINUTE, 60_000);
 export function createCollectHandler(options: CollectOptions = {}): Handler {
   return async (req: Request, ctx?: RequestContext) => {
     const url = new URL(req.url, 'http://localhost');
+    const kind = url.searchParams.get('kind');
+    if (kind === 'relay') return ingestRelay(req, url, options.db ?? getDb());
     if (req.method === 'GET' || req.method === 'HEAD') {
       const asset = url.searchParams.get('asset');
+      if (asset === 'fingerprint' || asset === 'recorder') {
+        const db = options.db ?? getDb();
+        if (db) {
+          try {
+            const sites = await loadSites(db);
+            if (sites.some((s) => s.settings.ingest === 'relay')) {
+              const base = getConfig();
+              const explicit = url.searchParams.get('site');
+              const resolution = resolveSite(req, sites, base, explicit);
+              const source = explicit ? resolveSite(req, sites, base) : resolution;
+              if (!resolution.ok || resolution.site.settings.ingest === 'relay' || (source.ok && source.site.settings.ingest === 'relay')) {
+                return text('Forbidden', 403);
+              }
+              const response = serveAsset(`${asset}.js`);
+              response.headers.set('cache-control', 'no-store');
+              return response;
+            }
+          } catch {
+            return text('Site configuration unavailable', 503);
+          }
+        }
+      }
       return serveAsset(asset ? `${asset}.js` : 'tracker.js');
     }
 
-    const kind = url.searchParams.get('kind');
     const base = getConfig();
     const db = options.db ?? getDb();
     if (kind === 'server') return ingestServerEvents(req, db, base, ctx);
@@ -163,17 +191,20 @@ export function createCollectHandler(options: CollectOptions = {}): Handler {
       try {
         sites = await loadSites(db);
       } catch {
-        // Not migrated yet: handled below by assertSchemaReady.
+        // Site policy is required before any browser request can be accepted.
+        return text('Site configuration unavailable', 503);
       }
     }
     const resolution = resolveSite(req, sites, base, url.searchParams.get('site'));
     const cors = corsHeaders(resolution.corsOrigin);
 
-    if (req.method === 'OPTIONS') return empty(resolution.ok ? 204 : 403, cors);
+    const source = url.searchParams.has('site') ? resolveSite(req, sites, base) : resolution;
+    const relaySite = (resolution.ok && resolution.site.settings.ingest === 'relay') || (source.ok && source.site.settings.ingest === 'relay');
+    if (req.method === 'OPTIONS') return empty(resolution.ok && !relaySite ? 204 : 403, cors);
     if (req.method !== 'POST') return text('Method not allowed', 405, { allow: 'GET, POST, OPTIONS' });
     if (!resolution.ok) return text(resolution.reason === 'unknown_site' ? 'Unknown site' : 'Forbidden', 403, cors);
+    if (relaySite) return text('Forbidden', 403, cors);
     const site = resolution.site;
-    const config = siteConfig(base, site);
 
     const ip = clientIp(req, ctx);
     if (!limiter.take(ip ?? 'unknown')) return text('Too many requests', 429, cors);
@@ -188,6 +219,7 @@ export function createCollectHandler(options: CollectOptions = {}): Handler {
       if (kind === 'chat') {
         const parsed = parseChat(await readJson(req, LIMITS.chatBodyBytes));
         if (!parsed.ok) return text(parsed.error, 400, cors);
+        if (!pathAllowed(site.settings.paths, parsed.value.page)) return empty(rejectPath('chat'), cors);
         // Text reaches the inbox only on sites that turned chat capture on; otherwise it is dropped here
         // (the counts still arrive as normal `chat` events).
         if (site.settings.chat_capture !== true) return empty(204, cors);
@@ -200,13 +232,10 @@ export function createCollectHandler(options: CollectOptions = {}): Handler {
       const body = await readJson(req, isReplay ? LIMITS.replayBodyBytes : LIMITS.collectBodyBytes);
       const reply = (result: number | CollectResponse) => (typeof result === 'number' ? empty(result, cors) : json(result, { headers: cors }));
       // The tracker may name its site; it must agree with the one its origin resolved to.
-      const named = body && typeof body === 'object' && typeof (body as { site?: unknown }).site === 'string' ? (body as { site: string }).site : null;
-      if (named && named !== site.id) {
-        const again = resolveSite(req, sites, base, named);
-        if (!again.ok) return text('Forbidden', 403, cors);
-        return reply(await ingest(db, again.site, siteConfig(base, again.site), req, body, ip, isReplay, ctx));
-      }
-      return reply(await ingest(db, site, config, req, body, ip, isReplay, ctx));
+      const named = record(body)?.site;
+      const target = typeof named === 'string' && named && named !== site.id ? resolveSite(req, sites, base, named) : resolution;
+      if (!target.ok || target.site.settings.ingest === 'relay') return text('Forbidden', 403, cors);
+      return reply(await ingest(db, target.site, siteConfig(base, target.site), req, body, ip, isReplay, ctx));
     } catch (err) {
       if (err instanceof HttpError) return text(err.message, err.status, cors);
       if (err instanceof SchemaNotReadyError) {
@@ -225,12 +254,54 @@ export function createCollectHandler(options: CollectOptions = {}): Handler {
  * exactly as 0.3 did; other sites by id, so their hosts share one id.
  */
 export async function cookielessIds(db: Db, site: Site, req: Request, ip: string | null, userAgent: string): Promise<{ vid: string; sid: string }> {
-  const key =
-    site.id === DEFAULT_SITE
-      ? (hostFromUrl(req.headers.get('origin')) ?? hostFromUrl(req.headers.get('referer')) ?? req.headers.get('host') ?? hostFromUrl(req.url) ?? '')
-      : `site:${site.id}`;
-  const vid = cookielessVid(await dailySalt(db, new Date(), site.id), key, ip ?? '', userAgent);
-  return { vid, sid: await cookielessSid(db, vid) };
+  const host = hostFromUrl(req.headers.get('origin')) ?? hostFromUrl(req.headers.get('referer')) ?? req.headers.get('host') ?? hostFromUrl(req.url) ?? '';
+  const now = new Date();
+  const vid = cookielessVid(await dailySalt(db, now, site.id), cookielessSiteKey(site.id, host), ip ?? '', userAgent);
+  return { vid, sid: await cookielessSid(db, vid, now) };
+}
+
+function rejectPath(kind: Parameters<typeof countPathRejection>[0]): number {
+  countPathRejection(kind);
+  return 403;
+}
+
+type Relayed = { netHash: string; ua: string; lang: string; enrich: RelayEnrichment };
+
+async function ingestRelay(req: Request, url: URL, db: Db | null): Promise<Response> {
+  if (req.method !== 'POST') return text('Method not allowed', 405, { allow: 'POST' });
+  const key = /^bearer (.+)$/i.exec(req.headers.get('authorization') ?? '')?.[1]?.trim();
+  if (!key) return text('Missing server key', 401);
+  if (!db) return text('Dossier is not configured', 503);
+  try {
+    await assertSchemaReady(db);
+    const site = await siteForServerKey(db, key);
+    if (!site) return text('Invalid server key', 401);
+    if (site.settings.ingest !== 'relay' || url.searchParams.getAll('site').some((named) => named !== site.id)) {
+      return text('Forbidden', 403);
+    }
+    if (!relayLimiter.take(hashServerKey(key))) return text('Too many requests', 429);
+    const wire = record(await readJson(req, LIMITS.collectBodyBytes + 4096));
+    if (!wire || typeof wire.site !== 'string') return text('Invalid relay envelope', 400);
+    if (wire.site !== site.id) return text('Forbidden', 403);
+    const ids = relayIds(wire.ids);
+    const enrich = parseRelayEnrichment(wire.enrich);
+    if (!ids || !enrich) return text('Invalid relay identity or enrichment', 400);
+    const parsed = parseRelayCollect(wire.body, ids);
+    if (!parsed.ok) return text(parsed.error, 400);
+    if (!collectPathAllowed(site.settings.paths, parsed.value)) return empty(rejectPath('relay'));
+    if (parsed.value.internal) return empty();
+    const config = siteConfig(getConfig(), site);
+    const relayed = { netHash: ids.net, ua: cleanString(wire.ua, 500) ?? '', lang: cleanString(wire.lang, 200) ?? '', enrich };
+    if (hasRelayAddressInMetadata(relayed.ua, relayed.lang, enrich.org)) return text('Personal address in relay metadata', 400);
+    const status = await inTransaction(db, (tx) => storeEvents(tx, site, req, parsed.value, null, config, undefined, relayed));
+    return status == null && record(wire.body)?.link_pending === true ? json({ link: false }) : empty(status ?? 204);
+  } catch (err) {
+    if (err instanceof HttpError) return text(err.message, err.status);
+    if (err instanceof SchemaNotReadyError) return text('Dossier is not migrated yet', 503);
+    // Driver errors may include a rejected parameter. Relay errors never log them.
+    logError('collect:relay', new Error('Relay ingest failed'));
+    return text('Relay ingest failed', 500);
+  }
 }
 
 /**
@@ -274,6 +345,7 @@ async function ingestEvents(
   if (!parsed.ok) throw new HttpError(400, parsed.error);
   const input = { ...parsed.value };
   if (input.internal) return 204;
+  if (!collectPathAllowed(site.settings.paths, input)) return rejectPath('browser');
 
   // `persist: 'link'` with a tag the browser has not kept yet: only a registered link makes
   // this a stored (non-cookieless) visit, and the answer tells the tracker whether to keep its ids.
@@ -283,42 +355,60 @@ async function ingestEvents(
     input.cookieless = !linkAnswer;
   }
 
-  const userAgent = (req.headers.get('user-agent') ?? '').slice(0, 500);
-  const acceptLanguage = (req.headers.get('accept-language') ?? '').slice(0, 200);
-
   // A cookieless browser stores nothing, so its ids are derived here from a daily salt of
   // this site, the site, the IP and the user agent. It never carries a cookie or fingerprint id.
   const cookieless = input.cookieless;
   if (cookieless) {
+    const userAgent = (req.headers.get('user-agent') ?? '').slice(0, 500);
     const ids = await cookielessIds(db, site, req, ip, userAgent);
     input.vid = ids.vid;
     input.sid = ids.sid;
     input.scid = null;
     input.fpid = null;
   }
+  const status = await storeEvents(db, site, req, input, ip, config, ctx);
+  return status ?? (linkAnswer == null ? 204 : { link: linkAnswer });
+}
+
+/** Native and relayed visits share classification, session writes and page rollups. */
+async function storeEvents(
+  db: Db,
+  site: Site,
+  req: Request,
+  input: CollectInput,
+  ip: string | null,
+  config: DossierConfig,
+  ctx?: RequestContext,
+  relay?: Relayed,
+): Promise<number | null> {
+  const cookieless = input.cookieless;
+  const userAgent = relay?.ua ?? (req.headers.get('user-agent') ?? '').slice(0, 500);
+  const acceptLanguage = relay?.lang ?? (req.headers.get('accept-language') ?? '').slice(0, 200);
   // What may be written to the database. The raw IP is only used in memory (rate limit, hashing, lookups).
-  const ipPolicy = cookieless ? stricter(config.ipStorage, 'truncated') : config.ipStorage;
+  const ipPolicy = relay ? 'none' : cookieless ? stricter(config.ipStorage, 'truncated') : config.ipStorage;
   const keptIp = storedIp(ip, ipPolicy);
 
   const existing = (
     await db.query<{
       site_id: string;
+      vid: string;
       is_bot: boolean | null;
       ipinfo: Record<string, unknown> | null;
       event_count: number;
       link_id: string | null;
       net_hash: string | null;
-    }>(`SELECT site_id, is_bot, ipinfo, event_count, link_id, net_hash FROM sessions WHERE sid = $1`, [input.sid])
+      net_asn: number | null;
+    }>(`SELECT site_id, vid, is_bot, ipinfo, event_count, link_id, net_hash, net_asn FROM sessions WHERE sid = $1`, [input.sid])
   ).rows[0];
   // Ids are global; one that already belongs to another site is never reused (no cross-site identity).
-  if (existing && existing.site_id !== site.id) return 204;
+  if (existing && (existing.site_id !== site.id || (relay && existing.vid !== input.vid))) return relay ? 403 : 204;
   const owner = (await db.query<{ site_id: string }>(`SELECT site_id FROM visitors WHERE vid = $1`, [input.vid])).rows[0];
-  if (owner && owner.site_id !== site.id) return 204;
+  if (owner && owner.site_id !== site.id) return relay ? 403 : 204;
 
   // Team networks are judged per request, on today's hash: a tab left open across UTC midnight
   // gets today's verdict for today's events, not the one its session started with.
-  const netHash = await networkHash(db, ip);
-  const teamNetwork = site.settings.team === true || (await isTeamNetwork(db, netHash));
+  const netHash = relay?.netHash ?? await networkHash(db, ip);
+  const teamNetwork = site.settings.team === true || (!relay && await isTeamNetwork(db, netHash));
 
   let highVelocity = false;
   if (keptIp && !existing) {
@@ -354,12 +444,16 @@ async function ingestEvents(
   const org = details?.org ?? (typeof existing?.ipinfo?.org === 'string' ? existing.ipinfo.org : null);
   const bot = computeBotScore({ ...botBase, org }, config.botThreshold);
 
-  const geo = vercelGeo(req) ?? cloudflareGeo(req) ?? (details ? { ...details } : null);
+  const geo = relay ? (relay.enrich.country ? { country: relay.enrich.country, source: 'relay' } : null)
+    : vercelGeo(req) ?? cloudflareGeo(req) ?? (details ? { ...details } : null);
   const device = { ...parseUserAgent(userAgent), screen: input.client.screen, tz: input.client.tz, lang: input.client.lang };
-  const linkId = await resolveLinkId(db, site.id, input.refTag);
+  const linkId = relay ? null : await resolveLinkId(db, site.id, input.refTag);
   // Local ASN lookup (in-process, no third party), once per session, in every privacy mode: only the network owner is stored.
-  const network = !existing && ip ? lookupNetwork(ip) : undefined;
-  const pageHost = hostFromUrl(req.headers.get('origin')) ?? hostFromUrl(req.headers.get('referer'));
+  const network = relay
+    ? relay.enrich.prefix ? (existing?.net_asn == null ? lookupNetwork(relay.enrich.prefix.split('/')[0]!) : undefined) : relay.enrich
+    : !existing && ip ? lookupNetwork(ip) : undefined;
+  const pageHost = relay ? (site.hosts.length === 1 && !site.hosts[0]!.startsWith('*.') ? site.hosts[0] : null)
+    : hostFromUrl(req.headers.get('origin')) ?? hostFromUrl(req.headers.get('referer'));
   const startedAt = input.events[0]?.ts ?? new Date();
 
   const { rows: ownedVisitor } = await db.query(
@@ -380,7 +474,7 @@ async function ingestEvents(
     [input.vid, makeDisplayName(input.vid), keptIp, userAgent, input.referrer, input.refTag, input.fpid, ptr, cookieless, site.id],
   );
   // Nothing inserted or updated: another site created this vid between the check above and now.
-  if (!ownedVisitor.length) return 204;
+  if (!ownedVisitor.length) return relay ? 403 : 204;
 
   const sessionRows = await insertSession(
     db,
@@ -405,7 +499,7 @@ async function ingestEvents(
        bot_score = GREATEST(COALESCE(sessions.bot_score, 0), EXCLUDED.bot_score),
        bot_reasons = CASE WHEN EXCLUDED.bot_score > COALESCE(sessions.bot_score, 0) THEN EXCLUDED.bot_reasons ELSE sessions.bot_reasons END,
        is_bot = COALESCE((SELECT bot_override FROM visitors WHERE vid = sessions.vid), COALESCE(sessions.is_bot, false) OR EXCLUDED.is_bot)
-     WHERE sessions.site_id = EXCLUDED.site_id
+     WHERE sessions.site_id = EXCLUDED.site_id AND (NOT $29::boolean OR sessions.vid = EXCLUDED.vid)
      RETURNING is_bot, event_count, link_id, staff`,
     [
       input.sid,
@@ -435,14 +529,18 @@ async function ingestEvents(
       teamNetwork,
       pageHost,
       network?.org ?? null,
-      network?.asn ?? null,
+      relay && (network?.asn ?? 0) > 0x7fffffff ? null : network?.asn ?? null,
+      Boolean(relay),
     ],
   );
   const session = sessionRows[0];
-  if (!session) return 204; // the sid belongs to another site (lost a race with its first request)
+  if (!session) {
+    if (relay) throw new HttpError(403, 'Conflicting relay identity');
+    return 204;
+  }
 
   // A person loading a team site marks their network as team for the day, on every site.
-  if (site.settings.team === true && netHash && !session.is_bot) await markTeamNetwork(db, netHash, `site:${site.id}`);
+  if (!relay && site.settings.team === true && netHash && !session.is_bot) await markTeamNetwork(db, netHash, `site:${site.id}`);
 
   if (keptIp) {
     await db.query(
@@ -461,10 +559,10 @@ async function ingestEvents(
     );
   }
 
-  await insertEvents(db, site.id, input, Number(session.event_count ?? 0), config.maxEventsPerSession, teamNetwork, netHash);
+  await insertEvents(db, site.id, input, Number(session.event_count ?? 0), config.maxEventsPerSession, teamNetwork, netHash, Boolean(relay));
 
   // The first request of a session that carries a named link may be news for the operator.
-  if (session.link_id && !session.is_bot && !existing?.link_id && config.notifyUrls.length) {
+  if (!relay && session.link_id && !session.is_bot && !existing?.link_id && config.notifyUrls.length) {
     await inBackground(
       notifyLinkVisit(db, config, {
         linkId: session.link_id,
@@ -486,13 +584,13 @@ async function ingestEvents(
     await storePageSummary(db, site.id, input, input.summary);
 
     // Low-traffic sites rarely have cron, so retention piggybacks on occasional requests.
-    if (Math.random() < 0.02) {
+    if (!relay && Math.random() < 0.02) {
       void getSettings(db)
         .then((settings) => pruneExpired(db, settings, 200))
         .catch((err) => logError('retention', err));
     }
   }
-  return linkAnswer == null ? 204 : { link: linkAnswer };
+  return null;
 }
 
 /**
@@ -570,19 +668,37 @@ async function insertEvents(
   cap: number,
   staff: boolean,
   netHash: string | null,
+  dedupe: boolean,
 ) {
   const room = Math.max(0, cap - already);
-  const events = input.events.slice(0, room);
-  if (!events.length) return;
+  if (!room || !input.events.length) return;
+  const events = dedupe ? input.events : input.events.slice(0, room);
   const values: unknown[] = [];
   const rows: string[] = [];
-  for (const e of events) {
+  for (const [ordinal, e] of events.entries()) {
     const i = values.length;
-    rows.push(`($${i + 1}, $${i + 2}, $${i + 3}, $${i + 4}, $${i + 5}, $${i + 6}::jsonb, $${i + 7}, $${i + 8}, $${i + 9}, $${i + 10})`);
+    rows.push(`($${i + 1}, $${i + 2}, $${i + 3}, $${i + 4}, $${i + 5}, $${i + 6}::jsonb, $${i + 7}, $${i + 8}, $${i + 9}, $${i + 10}${dedupe ? `, ${ordinal}` : ''})`);
     values.push(input.sid, input.vid, e.ts.toISOString(), e.type, e.seq, e.data ? JSON.stringify(e.data) : null, siteId, staff, input.page, netHash);
   }
-  await db.query(`INSERT INTO events (sid, vid, ts, type, seq, data, site_id, staff, page, net_hash) VALUES ${rows.join(', ')}`, values);
-  await db.query(`UPDATE sessions SET event_count = event_count + $2 WHERE sid = $1`, [input.sid, events.length]);
+  const columns = 'sid, vid, ts, type, seq, data, site_id, staff, page, net_hash';
+  if (!dedupe) {
+    await db.query(`INSERT INTO events (${columns}) VALUES ${rows.join(', ')}`, values);
+    await db.query(`UPDATE sessions SET event_count = event_count + $2 WHERE sid = $1`, [input.sid, events.length]);
+    return;
+  }
+  // The session upsert holds its row lock until the relay transaction commits. A retried batch
+  // can compare against the original events even when the first response was lost by a proxy.
+  await db.query(
+    `WITH incoming (${columns}, ord) AS (VALUES ${rows.join(', ')}), inserted AS (
+       INSERT INTO events (${columns})
+       SELECT i.sid, i.vid, i.ts::timestamptz, i.type, i.seq::int, i.data, i.site_id, i.staff::boolean, i.page, i.net_hash
+       FROM incoming i WHERE NOT EXISTS (
+         SELECT 1 FROM events e WHERE e.sid = i.sid AND e.ts = i.ts::timestamptz AND e.type = i.type
+           AND e.seq IS NOT DISTINCT FROM i.seq::int AND e.data IS NOT DISTINCT FROM i.data AND e.page IS NOT DISTINCT FROM i.page
+       ) ORDER BY i.ord LIMIT $${values.length + 1}::int RETURNING 1
+     ) UPDATE sessions SET event_count = event_count + (SELECT COUNT(*)::int FROM inserted) WHERE sid = $1`,
+    [...values, room],
+  );
 }
 
 async function ingestReplay(db: Db, site: Site, body: unknown, config: DossierConfig): Promise<number> {
@@ -590,6 +706,17 @@ async function ingestReplay(db: Db, site: Site, body: unknown, config: DossierCo
   if (!parsed.ok) throw new HttpError(400, parsed.error);
   const { vid, sid, chunkSeq, events } = parsed.value;
   if (!events.length) return 204;
+  if (hasPathRules(site.settings.paths)) {
+    const pages = events.flatMap((event) => {
+      const item = record(event);
+      return item?.type === 4 ? [record(item.data)?.href] : [];
+    });
+    const page = record(body)?.page;
+    if (page != null) pages.push(page);
+    if (!pages.length || !pages.every((value) => typeof value === 'string' && value && pathAllowed(site.settings.paths, value))) {
+      return rejectPath('replay');
+    }
+  }
   // Postgres jsonb cannot store NUL characters.
   const encoded = JSON.stringify(events).replace(/(?<!\\)\\u0000/g, '');
   const bytes = Buffer.byteLength(encoded);

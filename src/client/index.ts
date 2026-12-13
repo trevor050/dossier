@@ -23,6 +23,8 @@ export type ReplayOptions = {
 };
 
 export type DossierOptions = {
+  /** Send analytics through the host instead of the collector. Disables replay, fingerprinting and chat capture. */
+  transport?: (body: string, meta: { beacon: boolean }) => Promise<{ ok: boolean; json?: unknown } | null>;
   /** Collector URL. Default `/api/collect`. */
   endpoint?: string;
   /** Turn tracking off, e.g. `() => import.meta.env.DEV`. */
@@ -287,19 +289,20 @@ function start(options: DossierOptions): Dossier {
   const tag = params.tag ?? (stores ? storedTag : null);
 
   const endpoint = options.endpoint ?? '/api/collect';
+  const transport = options.transport;
   const replayEndpoint = withQuery(endpoint, { kind: 'replay' });
   const chatEndpoint = withQuery(endpoint, { kind: 'chat' });
   const idleAfterMs = options.idleAfterMs ?? 30_000;
   const sectionSelector = options.sections === false ? null : (options.sections ?? '[data-section], section[id]');
   // Replay and fingerprinting both need storage to work, and are identifying: never without it.
-  const replayOpts: ReplayOptions | null = !stores
+  const replayOpts: ReplayOptions | null = !stores || transport
     ? null
     : typeof options.replay === 'number'
       ? { sampleRate: options.replay }
       : options.replay && typeof options.replay === 'object'
         ? options.replay
         : null;
-  const fingerprint = stores && options.fingerprint === true;
+  const fingerprint = !transport && stores && options.fingerprint === true;
 
   // ---- identity -----------------------------------------------------------
   const vid = (() => {
@@ -439,6 +442,17 @@ function start(options: DossierOptions): Dossier {
     }).catch(() => null);
   }
 
+  async function postAnalytics(body: string, beacon: boolean, asked: boolean) {
+    try {
+      if (transport) return await transport(body, { beacon });
+      const res = await post(endpoint, body, beacon);
+      if (!asked || !res?.ok || !(res.headers.get('content-type') ?? '').includes('json')) return null;
+      return { ok: res.ok, json: await res.json() as unknown };
+    } catch {
+      return null;
+    }
+  }
+
   function send(opts: { summary?: boolean; beacon?: boolean; page?: string } = {}): Promise<void> {
     if (flushTimer) {
       clearTimeout(flushTimer);
@@ -448,9 +462,9 @@ function start(options: DossierOptions): Dossier {
     if (!queue.length && !opts.summary) return Promise.resolve();
     touchSession();
     const asked = pendingLink;
-    const done = post(endpoint, JSON.stringify(payload(Boolean(opts.summary), opts.page)), Boolean(opts.beacon)).then(async (res) => {
-      if (!asked || !pendingLink || !res?.ok || !(res.headers.get('content-type') ?? '').includes('json')) return;
-      const answer = (await res.json().catch(() => null)) as { link?: unknown } | null;
+    const done = postAnalytics(JSON.stringify(payload(Boolean(opts.summary), opts.page)), Boolean(opts.beacon), asked).then((res) => {
+      if (!asked || !pendingLink || !res?.ok) return;
+      const answer = res.json as { link?: unknown } | null;
       if (typeof answer?.link === 'boolean') settleLink(answer.link);
     });
     if (!firstFlush) firstFlush = done;
@@ -747,6 +761,7 @@ function start(options: DossierOptions): Dossier {
   function startPageView(previous: string) {
     // The URL has already changed: the outgoing report names the page it is about.
     void send({ summary: true, page: previous });
+    void flushReplay();
     clock = clock.next(now());
     dwell = dwell.next();
     pageviewId = randomId();
@@ -811,7 +826,7 @@ function start(options: DossierOptions): Dossier {
       replayTimer = null;
     }
     if (!replayOn || !replayQueue.length) return Promise.resolve();
-    const body = JSON.stringify({ vid, sid, chunk_seq: replayChunk++, events: replayQueue.splice(0, 2000) });
+    const body = JSON.stringify({ vid, sid, page: viewPath, chunk_seq: replayChunk++, events: replayQueue.splice(0, 2000) });
     return post(replayEndpoint, body, beacon).then((res) => {
       // 413/429: over the per-session budget or unknown session. Stop recording.
       if (res && (res.status === 413 || res.status === 429)) stopReplay();
@@ -873,7 +888,7 @@ function start(options: DossierOptions): Dossier {
     // Text and form fields go to the inbox only when the site asked for it, as their own request.
     const text = typeof e.text === 'string' ? e.text.slice(0, 2000) : undefined;
     const fields = chatFields(e.fields);
-    if (options.chatCapture !== true || (!text && !fields) || isOptedOut()) return;
+    if (transport || options.chatCapture !== true || (!text && !fields) || isOptedOut()) return;
     const body = {
       vid,
       sid: sid!,

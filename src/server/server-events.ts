@@ -5,6 +5,8 @@ import { joinSession, type JoinRule } from './join.js';
 import { assertSchemaReady, SchemaNotReadyError } from './migrations.js';
 import { isTeamNetwork, networkHashesBetween, networkHashOn } from './network.js';
 import { lookupNetwork } from './asn.js';
+import { countPathRejection, pathAllowed } from './paths.js';
+import { hasNetworkAddress } from './relay-payload.js';
 import { RateLimiter } from './security.js';
 import { siteForServerKey, type Site } from './sites.js';
 import { cleanString, type Result } from './validate.js';
@@ -178,7 +180,15 @@ export async function ingestServerEvents(req: Request, db: Db | null, _config: D
     if (!limiter.take(site.id)) return json({ error: 'too many requests' }, { status: 429 });
     const parsed = parseServerEvents(await readJson(req, SERVER_LIMITS.bodyBytes));
     if (!parsed.ok) return json({ error: parsed.error }, { status: 400 });
-    const stored = await storeServerEvents(db, site, parsed.value);
+    if (site.settings.ingest === 'relay' && parsed.value.some((event) => event.ip || hasNetworkAddress(JSON.stringify(event)))) {
+      return json({ error: 'relay server events must omit IPs' }, { status: 403 });
+    }
+    const events = parsed.value.filter((event) => {
+      if (pathAllowed(site.settings.paths, event.page)) return true;
+      countPathRejection('server');
+      return false;
+    });
+    const stored = await storeServerEvents(db, site, events);
     return json({ ok: true, site: site.id, events: stored });
   } catch (err) {
     if (err instanceof HttpError) return json({ error: err.message }, { status: err.status });

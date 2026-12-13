@@ -193,6 +193,46 @@ describe('persistence modes', () => {
     expect(sent[0]!.body.cookieless).toBe(true);
   });
 
+  it('sends transport payloads and beacon intent without network or storage writes in none mode', async () => {
+    const transport = vi.fn(async (_body: string, _meta: { beacon: boolean }) => ({ ok: true }));
+    const beacon = vi.fn(() => true);
+    setNavigator({ sendBeacon: beacon });
+    setUrl('/pilot');
+    const writes = await writesDuring(async () => {
+      handle = initDossier({ transport, persist: 'none', replay: 1, fingerprint: true, chatCapture: true, sections: false });
+      handle.chat({ event: 'message', text: 'private chat text' });
+      await handle.flush();
+      window.dispatchEvent(new Event('pagehide'));
+      handle.stop();
+      handle = null;
+    });
+    expect(writes).toEqual([]);
+    expect(sent).toEqual([]);
+    expect(beacon).not.toHaveBeenCalled();
+    expect(document.querySelector('script[src*="asset="]')).toBeNull();
+    expect(transport.mock.calls[0]?.[1]).toEqual({ beacon: false });
+    expect(transport.mock.calls.some(([, meta]) => meta.beacon)).toBe(true);
+    expect(JSON.parse(transport.mock.calls[0]![0])).toMatchObject({ page: '/pilot', cookieless: true });
+    expect(transport.mock.calls.some(([body]) => body.includes('private chat text'))).toBe(false);
+  });
+
+  it('uses a transport link answer and keeps replay, fingerprint and chat capture off even with storage enabled', async () => {
+    const transport = vi.fn(async (_body: string) => ({ ok: true, json: { link: true } }));
+    setUrl('/?to=recruiter');
+    handle = initDossier({ transport, persist: 'link', replay: 1, fingerprint: true, chatCapture: true, sections: false });
+    await handle.flush();
+    expect(JSON.parse(transport.mock.calls[0]![0])).toMatchObject({ link_pending: true });
+    expect(localStorage.getItem('dossier_to')).toBe('recruiter');
+    handle.stop();
+    setUrl('/');
+    handle = initDossier({ transport, replay: 1, fingerprint: true, chatCapture: true, sections: false });
+    handle.chat({ event: 'message', text: 'private chat text' });
+    await handle.flush();
+    expect(sent).toEqual([]);
+    expect(document.querySelector('script[src*="asset="]')).toBeNull();
+    expect(transport.mock.calls.some(([body]) => body.includes('private chat text'))).toBe(false);
+  });
+
   it("persist: 'link' keeps the visitor of a named link, on this and later visits", async () => {
     setUrl('/?to=recruiter');
     let first: Record<string, unknown> = {};

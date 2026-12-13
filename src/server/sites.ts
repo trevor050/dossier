@@ -3,6 +3,7 @@ import { parseGoals, type DossierConfig, type IpStorage, type NotifyFormat } fro
 import type { Db } from './db.js';
 import { hostFromUrl } from './http.js';
 import { safeEqual } from './security.js';
+import { parsePathPolicy, type PathPolicy } from './paths.js';
 
 /**
  * Sites
@@ -23,6 +24,9 @@ export const SITE_ID_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
 export type SiteSettings = {
   /** Mark every network that loads this site as a team network for the UTC day (e.g. a staff or demo host). */
   team?: boolean;
+  ingest?: 'browser' | 'relay';
+  paths?: PathPolicy;
+  relay_messages?: boolean;
   ip_storage?: IpStorage;
   /** Same syntax as DOSSIER_GOALS: `name:Label,other`. */
   goals?: string;
@@ -201,6 +205,9 @@ type SiteRow = {
 
 const SETTING_PARSERS: { [K in keyof SiteSettings]-?: (v: unknown) => SiteSettings[K] | undefined } = {
   team: (v) => (typeof v === 'boolean' ? v : v === 'true' ? true : v === 'false' ? false : undefined),
+  ingest: (v) => (v === 'browser' || v === 'relay' ? v : undefined),
+  paths: (v) => parsePathPolicy(parseJson(v)),
+  relay_messages: (v) => (typeof v === 'boolean' ? v : v === 'true' ? true : v === 'false' ? false : undefined),
   ip_storage: (v) => (v === 'full' || v === 'truncated' || v === 'none' ? v : undefined),
   goals: (v) => (typeof v === 'string' && parseGoals(v).length ? v : undefined),
   notify_url: (v) =>
@@ -399,7 +406,7 @@ export function siteConfig(base: DossierConfig, site: Site | null): DossierConfi
   const s = site.settings;
   return {
     ...base,
-    ...(s.ip_storage ? { ipStorage: s.ip_storage } : {}),
+    ...(s.ingest === 'relay' ? { ipStorage: 'none' as const } : s.ip_storage ? { ipStorage: s.ip_storage } : {}),
     ...(s.goals ? { goals: parseGoals(s.goals) } : {}),
     ...(s.notify_url ? { notifyUrls: s.notify_url.split(/[\s,]+/).filter((u) => /^https?:\/\//i.test(u)) } : {}),
     ...(s.notify_format ? { notifyFormat: s.notify_format } : {}),

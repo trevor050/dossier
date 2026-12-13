@@ -1,0 +1,150 @@
+import { createServer } from 'node:http';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createRelay, type RelayOptions } from '../src/relay.js';
+import { encodeIpOrg } from '../src/server/asn.js';
+
+const body = JSON.stringify({ vid: 'browser-visitor', sid: 'browser-session', scid: 'browser-cookie', fpid: 'browser-fingerprint',
+  ref_tag: 'private-link', page: '/pilot', ip: '203.0.113.42', user_id: 'private-account', events: [{ type: 'visit' }] });
+const visitor = { ip: '203.0.113.42', userAgent: 'Example browser', acceptLanguage: 'fr-CA', now: new Date('2026-03-01T23:59:59Z') };
+const config = (patch: Partial<RelayOptions> = {}): RelayOptions => ({
+  url: 'https://collector.example/api/collect?x=1', site: 'example', serverKey: `dsk_${'x'.repeat(43)}`,
+  dailySalt: async () => Buffer.alloc(32, 5), ...patch,
+});
+
+afterEach(() => vi.unstubAllGlobals());
+
+describe('relay SDK', () => {
+  it('sends only relay headers and server-derived visitor, session and network IDs', async () => {
+    const fetch = vi.fn(async (_url: URL, _opts: RequestInit) => new Response(null, { status: 204 }));
+    vi.stubGlobal('fetch', fetch);
+    const salt = vi.fn(config().dailySalt);
+    expect(await createRelay(config({ dailySalt: salt })).forward(body, visitor)).toEqual({ sent: true });
+    expect(salt).toHaveBeenCalledWith('2026-03-01');
+    const [url, request] = fetch.mock.calls[0]!;
+    expect(url.href).toBe('https://collector.example/api/collect?x=1&kind=relay');
+    expect(request).toMatchObject({ method: 'POST', redirect: 'error' });
+    expect(Object.fromEntries(new Headers(request.headers))).toEqual({
+      authorization: `Bearer ${config().serverKey}`, 'content-type': 'application/json',
+    });
+    const wire = JSON.parse(String(request.body));
+    expect(wire).toMatchObject({ site: 'example',
+      enrich: { prefix: '203.0.113.0/24' }, ua: visitor.userAgent, lang: visitor.acceptLanguage });
+    expect(wire.ids).toEqual({ vid: expect.stringMatching(/^cl_/), sid: expect.stringMatching(/^cs_/), net: expect.stringMatching(/^nh_/) });
+    expect(wire.body).toMatchObject({ vid: wire.ids.vid, sid: wire.ids.sid, page: '/pilot' });
+    for (const secret of [visitor.ip, 'browser-', 'private-link', 'private-account']) expect(String(request.body)).not.toContain(secret);
+  });
+
+  it('honors GPC and DNT before resolving a salt or making a request', async () => {
+    const fetch = vi.fn();
+    const dailySalt = vi.fn(config().dailySalt);
+    vi.stubGlobal('fetch', fetch);
+    const relay = createRelay(config({ dailySalt }));
+    expect(await relay.forward(body, { ...visitor, gpc: '1' })).toEqual({ sent: false, reason: 'gpc' });
+    expect(await relay.forward(body, { ...visitor, dnt: true })).toEqual({ sent: false, reason: 'dnt' });
+    expect(dailySalt).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('applies both wildcard types, denies before allowing and rejects traversal aliases', async () => {
+    const fetch = vi.fn(async () => new Response(null, { status: 204 }));
+    const dailySalt = vi.fn(config().dailySalt);
+    vi.stubGlobal('fetch', fetch);
+    const relay = createRelay(config({ dailySalt, paths: { allow: ['/', '/blog/**', '/docs/*'], deny: ['/blog/private/**'] } }));
+    const at = (page: string, extra = {}) => relay.forward(JSON.stringify({ ...JSON.parse(body), page, ...extra }), visitor);
+    for (const page of ['/school', '/blog/private', '/blog/deep/../private/x', '/blog%2Fprivate/x', '/docs/a/b']) {
+      expect(await at(page), page).toEqual({ sent: false, reason: 'path' });
+    }
+    expect(await at('/blog', { summary: { pages: ['/blog', '/school'] } })).toEqual({ sent: false, reason: 'path' });
+    expect(dailySalt).not.toHaveBeenCalled();
+    for (const page of ['/', '/blog', '/blog/deep/post?utm_source=example', '/docs/intro/']) expect(await at(page)).toEqual({ sent: true });
+    expect(fetch).toHaveBeenCalledTimes(4);
+  });
+
+  it('fails closed on missing, malformed or rejected salts and invalid tracker input', async () => {
+    const fetch = vi.fn();
+    vi.stubGlobal('fetch', fetch);
+    const failure = createRelay(config({ dailySalt: async () => { throw new Error('salt unavailable'); } }));
+    expect(await failure.forward(body, visitor)).toEqual({ sent: false, reason: 'salt' });
+    expect(await createRelay(config({ dailySalt: () => Buffer.alloc(0) })).forward(body, visitor)).toEqual({ sent: false, reason: 'salt' });
+    for (const value of ['{', '{}', 'a'.repeat(65_537)]) expect(await failure.forward(value, visitor)).toEqual({ sent: false, reason: 'invalid' });
+    expect(await failure.forward(body, { ...visitor, ip: 'not an IP' })).toEqual({ sent: false, reason: 'invalid' });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('drops unknown properties and blocks literal personal addresses in recognized tracker fields', async () => {
+    const fetch = vi.fn(async (_url: URL, _opts: RequestInit) => new Response(null, { status: 204 }));
+    vi.stubGlobal('fetch', fetch);
+    const relay = createRelay(config());
+    const input = JSON.parse(body);
+    const data = { userId: 'private-account', email: 'person@example.test', ip: visitor.ip };
+    expect(await relay.forward(JSON.stringify({ ...input, client: data, events: [{ type: 'custom', data }] }), visitor)).toEqual({ sent: true });
+    expect(String(fetch.mock.calls[0]![1].body)).not.toMatch(/private-account|person@example\.test|203\.0\.113\.42/);
+    for (const title of ['person%40example.test', visitor.ip, '2001:db8::a']) {
+      expect(await relay.forward(JSON.stringify({ ...input, events: [{ type: 'visit', data: { title } }] }), visitor)).toEqual({ sent: false, reason: 'invalid' });
+    }
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('accepts a 0.4 ASN table or explicit enrichment without forwarding a prefix', async () => {
+    const fetch = vi.fn(async (_url: URL, _opts: RequestInit) => new Response(null, { status: 204 }));
+    vi.stubGlobal('fetch', fetch);
+    const asnLookup = encodeIpOrg([{ start: visitor.ip, end: visitor.ip, asn: 64507, name: 'Example Network' }]);
+    const relay = createRelay(config({ asnLookup }));
+    expect(await relay.forward(body, visitor)).toEqual({ sent: true });
+    expect(await relay.forward(body, { ...visitor, enrich: { asn: 42, country: 'ca' } })).toEqual({ sent: true });
+    const enrichment = fetch.mock.calls.map(([, request]) => JSON.parse(String(request.body)).enrich);
+    expect(enrichment).toEqual([{ asn: 64507, org: 'Example Network' }, { asn: 42, country: 'CA' }]);
+  });
+
+  it('refuses redirects over real HTTP without attempting the destination', async () => {
+    const hits: string[] = [];
+    const server = createServer((req, res) => {
+      hits.push(req.url ?? '');
+      req.resume();
+      if (req.url?.startsWith('/collect')) res.writeHead(307, { location: '/other' }).end();
+      else res.writeHead(204).end();
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('Expected TCP address');
+      const url = `http://127.0.0.1:${address.port}/collect`;
+      expect(await createRelay(config({ url })).forward(body, visitor)).toEqual({ sent: false, reason: 'http' });
+      expect(hits).toEqual(['/collect?kind=relay']);
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    }
+  });
+
+  it('retries exactly once on 5xx and never throws on a network error', async () => {
+    const fetch = vi.fn<(_url: URL, _opts: RequestInit) => Promise<Response>>()
+      .mockResolvedValueOnce(new Response(null, { status: 503 })).mockResolvedValueOnce(new Response(null, { status: 204 }));
+    vi.stubGlobal('fetch', fetch);
+    const relay = createRelay(config());
+    expect(await relay.forward(body, visitor)).toEqual({ sent: true });
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(fetch.mock.calls[0]![1]).toEqual(fetch.mock.calls[1]![1]);
+    fetch.mockClear().mockResolvedValue(new Response(null, { status: 503 }));
+    expect(await relay.forward(body, visitor)).toEqual({ sent: false, reason: 'http' });
+    expect(fetch).toHaveBeenCalledTimes(2);
+    fetch.mockClear().mockRejectedValue(new Error('offline'));
+    expect(await relay.forward(body, visitor)).toEqual({ sent: false, reason: 'http' });
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('bounds both attempts and slow salt providers with one timeout', async () => {
+    const fetch = vi.fn<(_url: URL, _opts: RequestInit) => Promise<Response>>()
+      .mockResolvedValueOnce(new Response(null, { status: 503 })).mockImplementation(() => new Promise(() => {}));
+    vi.stubGlobal('fetch', fetch);
+    expect(await createRelay(config({ timeoutMs: 25 })).forward(body, visitor)).toEqual({ sent: false, reason: 'timeout' });
+    expect(fetch.mock.calls.map(([, init]) => init.signal?.aborted)).toEqual([true, true]);
+    fetch.mockClear();
+    let resolveSalt!: (salt: Buffer) => void;
+    const dailySalt = () => new Promise<Buffer>((resolve) => { resolveSalt = resolve; });
+    expect(await createRelay(config({ timeoutMs: 25, dailySalt })).forward(body, visitor)).toEqual({ sent: false, reason: 'timeout' });
+    resolveSalt(Buffer.alloc(32));
+    await Promise.resolve();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+});

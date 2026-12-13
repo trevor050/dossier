@@ -1,5 +1,8 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import type { Db } from './db.js';
+import { COOKIELESS_SESSION_GAP_MINUTES, cookielessBucketSid, utcDay } from './cookieless-ids.js';
+
+export { cookielessVid, utcDay } from './cookieless-ids.js';
 
 /**
  * Cookieless identity
@@ -22,14 +25,10 @@ import type { Db } from './db.js';
  * same person gets a new visitor id every day.
  */
 
-export const COOKIELESS_SESSION_GAP_MINUTES = 30;
+export { COOKIELESS_SESSION_GAP_MINUTES } from './cookieless-ids.js';
 const SALT_KEEP_DAYS = 1;
 
 const cache = new Map<string, string>();
-
-export function utcDay(now = new Date()): string {
-  return now.toISOString().slice(0, 10);
-}
 
 /** Salt scope for instance-wide network hashes (team networks, server event joins). Not a valid site id. */
 export const NETWORK_SALT_SCOPE = '_network';
@@ -90,15 +89,6 @@ export function clearSaltCache(): void {
   cache.clear();
 }
 
-function digest(...parts: string[]): string {
-  return createHash('sha256').update(parts.join('\u0000')).digest('base64url');
-}
-
-/** Visitor id for a cookieless visit. Prefixed so it can never collide with a browser-made id. */
-export function cookielessVid(salt: string, host: string, ip: string, userAgent: string): string {
-  return `cl_${digest(salt, host.toLowerCase(), ip, userAgent).slice(0, 24)}`;
-}
-
 /**
  * The session for a cookieless visitor: the one it was active in within the gap, or a
  * new id. A new id is a function of the visitor and the half-hour bucket, so two
@@ -113,6 +103,5 @@ export async function cookielessSid(db: Db, vid: string, now = new Date()): Prom
     [vid, COOKIELESS_SESSION_GAP_MINUTES],
   );
   if (rows[0]) return rows[0].sid;
-  const bucket = Math.floor(now.getTime() / (COOKIELESS_SESSION_GAP_MINUTES * 60_000));
-  return `cs_${digest(vid, String(bucket)).slice(0, 24)}`;
+  return cookielessBucketSid(vid, now);
 }
