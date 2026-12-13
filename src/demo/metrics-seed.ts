@@ -19,6 +19,7 @@ const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 
 export const DEMO_METRICS = {
+  version: 1,
   metrics: {
     signups: {
       label: 'Signups',
@@ -26,7 +27,14 @@ export const DEMO_METRICS = {
       kind: 'sum',
       grain: 'day',
       k: 3,
-      dims: { channel: { label: 'Channel', values: ['organic', 'referral', 'paid', 'partner'], labels: { organic: 'Organic', referral: 'Referral', paid: 'Paid', partner: 'Partner' } } },
+      timezone: TZ,
+      dims: {
+        channel: {
+          label: 'Channel',
+          values: ['organic', 'referral', 'paid', 'partner'],
+          labels: { organic: 'Organic', referral: 'Referral', paid: 'Paid', partner: 'Partner' },
+        },
+      },
       description: 'Completed account signups.',
     },
     active_writers: { label: 'Active writers', unit: 'count', kind: 'gauge', grain: 'day', description: 'Distinct accounts that edited a document that day.' },
@@ -49,14 +57,22 @@ export const DEMO_METRICS = {
       unit: 'count',
       kind: 'sum',
       grain: 'hour',
-      dims: { endpoint: { label: 'Endpoint', values: ['sync', 'search', 'export', 'share'], labels: { sync: 'Sync', search: 'Search', export: 'Export', share: 'Share' } } },
+      dims: {
+        endpoint: {
+          label: 'Endpoint',
+          values: ['sync', 'search', 'export', 'share'],
+          labels: { sync: 'Sync', search: 'Search', export: 'Export', share: 'Share' },
+        },
+      },
     },
     api_errors: {
       label: 'API errors',
       unit: 'count',
       kind: 'sum',
       grain: 'hour',
-      dims: { class: { label: 'Class', values: ['client', 'server', 'timeout'], labels: { client: 'Client (4xx)', server: 'Server (5xx)', timeout: 'Timeout' } } },
+      dims: {
+        class: { label: 'Class', values: ['client', 'server', 'timeout'], labels: { client: 'Client (4xx)', server: 'Server (5xx)', timeout: 'Timeout' } },
+      },
     },
     p95_latency_ms: { label: 'p95 latency', unit: 'ms', kind: 'gauge', grain: 'hour', description: 'Sync endpoint, 95th percentile.' },
     ai_spend_usd: {
@@ -64,7 +80,13 @@ export const DEMO_METRICS = {
       unit: 'usd',
       kind: 'sum',
       grain: 'day',
-      dims: { feature: { label: 'Feature', values: ['draft', 'summarize', 'translate'], labels: { draft: 'Drafting', summarize: 'Summaries', translate: 'Translation' } } },
+      dims: {
+        feature: {
+          label: 'Feature',
+          values: ['draft', 'summarize', 'translate'],
+          labels: { draft: 'Drafting', summarize: 'Summaries', translate: 'Translation' },
+        },
+      },
     },
     exports: {
       label: 'Exports',
@@ -72,7 +94,14 @@ export const DEMO_METRICS = {
       kind: 'sum',
       grain: 'day',
       k: 5,
-      dims: { format: { label: 'Format', values: ['pdf', 'docx', 'markdown', 'epub', 'html'], labels: { pdf: 'PDF', docx: 'Word', markdown: 'Markdown', epub: 'EPUB', html: 'HTML' } } },
+      timezone: TZ,
+      dims: {
+        format: {
+          label: 'Format',
+          values: ['pdf', 'docx', 'markdown', 'epub', 'html'],
+          labels: { pdf: 'PDF', docx: 'Word', markdown: 'Markdown', epub: 'EPUB', html: 'HTML' },
+        },
+      },
     },
     storage_bytes: { label: 'Stored attachments', unit: 'bytes', kind: 'gauge', grain: 'day' },
   },
@@ -80,59 +109,71 @@ export const DEMO_METRICS = {
     deploy: { label: 'Deploy', description: 'A production release.' },
     incident: { label: 'Incident', description: 'Opened by the on-call rotation.' },
     campaign: { label: 'Campaign', description: 'A marketing launch or newsletter.' },
+    guard: { label: 'Cost guard', description: 'Opened when a spending limit trips; resolved when spend is back under it.' },
   },
 };
 
-export const DEMO_BOARDS = [
-  {
-    id: 'growth',
-    label: 'Growth',
-    description: 'Signups, usage and revenue.',
-    panels: [
-      { type: 'stat', metric: 'signups' },
-      { type: 'stat', metric: 'active_writers', agg: 'last' },
-      { type: 'stat', metric: 'mrr_usd', title: 'MRR' },
-      { type: 'stacked', metric: 'signups', by: 'channel', title: 'Signups by channel', kinds: ['campaign'] },
-      { type: 'breakdown', metric: 'documents_created', by: 'template' },
-      { type: 'line', metric: 'active_writers', kinds: ['deploy', 'campaign'] },
-      { type: 'signals', kinds: ['campaign', 'deploy'], title: 'Launches and releases' },
-      { type: 'analytics', query: 'analytics.pulse', block: 'activity', span: 3 },
-      { type: 'analytics', query: 'analytics.funnels', block: 'funnel' },
-      { type: 'analytics', query: 'analytics.pulse', block: 'sources' },
-      { type: 'analytics', query: 'analytics.pulse', block: 'pages' },
-    ],
-  },
-  {
-    id: 'reliability',
-    label: 'Reliability',
-    description: 'API health. Thresholds match the on-call alert rules.',
-    panels: [
-      { type: 'stat', metric: 'p95_latency_ms', agg: 'last', title: 'p95 latency now', thresholds: { warn: 450, critical: 800, direction: 'above' } },
-      { type: 'stat', metric: 'api_errors', title: 'API errors' },
-      { type: 'stat', metric: 'api_requests', title: 'API requests' },
-      { type: 'line', metric: 'p95_latency_ms', agg: 'max', title: 'p95 latency, daily peak', thresholds: { warn: 450, critical: 800, direction: 'above' }, kinds: ['deploy', 'incident'] },
-      { type: 'signals', kinds: ['deploy', 'incident'] },
-      { type: 'stacked', metric: 'api_errors', by: 'class', kinds: ['incident'] },
-      { type: 'bar', metric: 'api_requests', note: 'All endpoints.' },
-      { type: 'table', metric: 'api_errors', by: 'class', span: 2 },
-      { type: 'breakdown', metric: 'api_requests', by: 'endpoint' },
-    ],
-  },
-  {
-    id: 'costs',
-    label: 'Costs',
-    description: 'What usage costs to serve.',
-    panels: [
-      { type: 'stat', metric: 'ai_spend_usd', thresholds: { warn: 2500, critical: 4000, direction: 'above' } },
-      { type: 'stat', metric: 'storage_bytes', agg: 'last' },
-      { type: 'stat', metric: 'exports' },
-      { type: 'stacked', metric: 'ai_spend_usd', by: 'feature', span: 2 },
-      { type: 'breakdown', metric: 'exports', by: 'format', note: 'Formats used by fewer than 5 exports are folded.' },
-      { type: 'line', metric: 'storage_bytes' },
-      { type: 'table', metric: 'ai_spend_usd', by: 'feature', span: 2 },
-    ],
-  },
-];
+export const DEMO_BOARDS = {
+  version: 1,
+  boards: [
+    {
+      id: 'growth',
+      label: 'Growth',
+      description: 'Signups, usage and revenue.',
+      panels: [
+        { type: 'stat', metric: 'signups' },
+        { type: 'stat', metric: 'active_writers', agg: 'last' },
+        { type: 'stat', metric: 'mrr_usd', title: 'MRR' },
+        { type: 'stacked', metric: 'signups', by: 'channel', title: 'Signups by channel', kinds: ['campaign'] },
+        { type: 'breakdown', metric: 'documents_created', by: 'template' },
+        { type: 'line', metric: 'active_writers', kinds: ['deploy', 'campaign'] },
+        { type: 'signals', kinds: ['campaign', 'deploy'], title: 'Launches and releases' },
+        { type: 'analytics', query: 'analytics.pulse', block: 'activity', span: 3 },
+        { type: 'analytics', query: 'analytics.funnels', block: 'funnel' },
+        { type: 'analytics', query: 'analytics.pulse', block: 'sources' },
+        { type: 'analytics', query: 'analytics.pulse', block: 'pages' },
+      ],
+    },
+    {
+      id: 'reliability',
+      label: 'Reliability',
+      description: 'API health. Thresholds match the on-call alert rules.',
+      panels: [
+        { type: 'stat', metric: 'p95_latency_ms', agg: 'last', title: 'p95 latency now', thresholds: { warn: 450, critical: 800, direction: 'above' } },
+        { type: 'stat', metric: 'api_errors', title: 'API errors' },
+        { type: 'stat', metric: 'api_requests', title: 'API requests' },
+        {
+          type: 'line',
+          metric: 'p95_latency_ms',
+          agg: 'max',
+          title: 'p95 latency, daily peak',
+          thresholds: { warn: 450, critical: 800, direction: 'above' },
+          kinds: ['deploy', 'incident'],
+        },
+        { type: 'signals', kinds: ['deploy', 'incident'] },
+        { type: 'stacked', metric: 'api_errors', by: 'class', kinds: ['incident'] },
+        { type: 'bar', metric: 'api_requests', note: 'All endpoints.' },
+        { type: 'table', metric: 'api_errors', by: 'class', span: 2 },
+        { type: 'breakdown', metric: 'api_requests', by: 'endpoint' },
+      ],
+    },
+    {
+      id: 'costs',
+      label: 'Costs',
+      description: 'What usage costs to serve.',
+      panels: [
+        { type: 'stat', metric: 'ai_spend_usd', thresholds: { warn: 2500, critical: 4000, direction: 'above' } },
+        { type: 'stat', metric: 'storage_bytes', agg: 'last' },
+        { type: 'stat', metric: 'exports' },
+        { type: 'stacked', metric: 'ai_spend_usd', by: 'feature', span: 2, kinds: ['guard'] },
+        { type: 'signals', kinds: ['guard'], title: 'Cost guards' },
+        { type: 'breakdown', metric: 'exports', by: 'format', note: 'Formats used by fewer than 5 exports are folded.' },
+        { type: 'line', metric: 'storage_bytes' },
+        { type: 'table', metric: 'ai_spend_usd', by: 'feature', span: 2 },
+      ],
+    },
+  ],
+};
 
 function rng(seed: number) {
   let a = seed;
@@ -170,8 +211,8 @@ export async function seedMetricsDemo(db: Db, now = Date.now()): Promise<void> {
   const r = rng(20261213);
   const noise = (spread: number) => 1 + (r() - 0.5) * 2 * spread;
   const set: MetricPoint[] = [];
-  const point = (metric: string, grain: MetricGrain, at: number, value: number, dims: Record<string, string> = {}) =>
-    set.push({ metric, bucket: truncate(at, grain, TZ), dims, key: dimsKey(dims), value });
+  const point = (metric: string, grain: MetricGrain, at: number, value: number, dims: Record<string, string> = {}, contributors: number | null = null) =>
+    set.push({ metric, bucket: truncate(at, grain, TZ), dims, key: dimsKey(dims), value, contributors });
 
   const start = now - DAYS * DAY;
   const incidentDay = now - 9 * DAY;
@@ -185,7 +226,8 @@ export async function seedMetricsDemo(db: Db, now = Date.now()): Promise<void> {
     const channels: Record<string, number> = { organic: 24, referral: 9, paid: 13, partner: 2.2 };
     for (const [channel, base] of Object.entries(channels)) {
       const v = Math.round(base * (1 + t * 0.5) * weekend * (channel === 'paid' ? launch : 1) * noise(0.3));
-      point('signups', 'day', at, Math.max(0, v), { channel });
+      // One signup is one person.
+      point('signups', 'day', at, Math.max(0, v), { channel }, Math.max(0, v));
     }
     point('active_writers', 'day', at, Math.round((1850 + t * 640) * (weekend === 1 ? 1 : 0.71) * noise(0.04)));
     const templates: Record<string, number> = { blank: 410, meeting_notes: 260, brief: 140, outline: 95, journal: 38 };
@@ -196,9 +238,14 @@ export async function seedMetricsDemo(db: Db, now = Date.now()): Promise<void> {
     for (const [feature, base] of Object.entries(features))
       point('ai_spend_usd', 'day', at, Math.round(base * (1 + t * 0.7) * weekend * noise(0.2) * 100) / 100, { feature });
     const formats: Record<string, number> = { pdf: 84, docx: 52, markdown: 31, epub: 0.12, html: 0.08 };
-    for (const [format, base] of Object.entries(formats))
-      point('exports', 'day', at, base < 1 ? Number(r() < base) : Math.max(0, Math.round(base * weekend * noise(0.35))), { format });
-    point('storage_bytes', 'day', at, Math.round((182 + t * 41 + (d < 30 ? 6 : 0)) * 1024 ** 3 * noise(0.005)));
+    for (const [format, base] of Object.entries(formats)) {
+      const v = base < 1 ? Number(r() < base) : Math.max(0, Math.round(base * weekend * noise(0.35)));
+      // Distinct accounts behind the exports (some export more than once a day).
+      point('exports', 'day', at, v, { format }, Math.ceil(v * 0.8));
+    }
+    // The storage job did not run 5 and 6 days ago: those days have no point (a gap, not 0 bytes).
+    const size = Math.round((182 + t * 41 + (d < 30 ? 6 : 0)) * 1024 ** 3 * noise(0.005));
+    if (d !== 5 && d !== 6) point('storage_bytes', 'day', at, size);
   }
   // Hour-grain metrics: traffic follows the US working day, the incident window doubles errors.
   for (let at = start; at <= now; at += HOUR) {
@@ -219,13 +266,19 @@ export async function seedMetricsDemo(db: Db, now = Date.now()): Promise<void> {
     point('api_errors', 'hour', at, Math.round(requests * (incident ? 0.012 : slowWeek ? 0.0009 : 0.0002) * noise(0.7)), { class: 'timeout' });
     point('p95_latency_ms', 'hour', at, Math.round((incident ? 1150 : slowWeek ? 520 : 270) * (0.85 + diurnal * 0.2) * noise(0.12)));
   }
-  for (let i = 0; i < set.length; i += 2000) await storeMetricPoints(db, DEMO_METRICS_SITE, 'set', set.slice(i, i + 2000));
+  for (let i = 0; i < set.length; i += 2000) await storeMetricPoints(db, DEMO_METRICS_SITE, { mode: 'set', source: 'default', points: set.slice(i, i + 2000) });
 
   const signals: SignalInput[] = [];
   const signal = (daysAgo: number, kind: string, title: string, severity: SignalInput['severity'] = 'info', extra: Partial<SignalInput> = {}) =>
-    signals.push({ at: now - daysAgo * DAY, kind, severity, title, count: null, link: null, key: `${kind}-${daysAgo}`, ...extra });
-  for (let d = 57; d > 0; d -= 3 + (d % 4)) signal(d + 0.3, 'deploy', `Release 4.${Math.round((60 - d) / 3)}`, 'info', { link: 'https://quillmark.example/changelog' });
-  signal(9, 'incident', 'Sync API returning 5xx after a database failover', 'critical', { count: 1 });
+    signals.push({ at: now - daysAgo * DAY, kind, severity, title, count: null, link: null, key: `${kind}-${daysAgo}`, state: null, ...extra });
+  for (let d = 57; d > 0; d -= 3 + (d % 4))
+    signal(d + 0.3, 'deploy', `Release 4.${Math.round((60 - d) / 3)}`, 'info', { link: 'https://quillmark.example/changelog' });
+  // Conditions: opened, then resolved with the same key (the failover lasted five hours).
+  signal(9, 'incident', 'Sync API returning 5xx after a database failover', 'critical', { key: 'sync-failover', state: 'open' });
+  signal(9 - 5 / 24, 'incident', 'Sync API returning 5xx after a database failover', null, { key: 'sync-failover', state: 'resolved' });
+  signal(16, 'guard', 'AI spend above the daily budget', 'warn', { key: 'ai-daily-budget', state: 'open' });
+  signal(15.6, 'guard', 'AI spend above the daily budget', null, { key: 'ai-daily-budget', state: 'resolved' });
+  signal(1.4, 'guard', 'AI spend above the daily budget', 'warn', { key: 'ai-daily-budget', state: 'open' });
   signal(3.5, 'incident', 'Elevated sync latency in one region', 'warn');
   signal(21, 'campaign', 'Spring templates launch', 'info', { link: 'https://quillmark.example/blog/templates' });
   signal(44, 'campaign', 'Partner newsletter', 'info');

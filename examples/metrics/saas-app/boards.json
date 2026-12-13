@@ -1,42 +1,45 @@
-[
-  {
-    "id": "business",
-    "label": "Business",
-    "description": "Signups, activity and revenue.",
-    "panels": [
-      { "type": "stat", "metric": "signups" },
-      { "type": "stat", "metric": "active_accounts", "agg": "last" },
-      { "type": "stat", "metric": "mrr_usd", "agg": "last" },
-      { "type": "stacked", "metric": "signups", "by": "plan", "kinds": ["experiment"] },
-      { "type": "breakdown", "metric": "signups", "by": "plan" },
-      { "type": "line", "metric": "mrr_usd", "span": 2 },
-      { "type": "stat", "metric": "churned_accounts", "thresholds": { "warn": 20, "critical": 40, "direction": "above" } },
-      { "type": "analytics", "query": "analytics.pulse", "block": "activity", "span": 3 },
-      { "type": "analytics", "query": "analytics.funnels", "block": "funnel" }
-    ]
-  },
-  {
-    "id": "platform",
-    "label": "Platform",
-    "panels": [
-      { "type": "stat", "metric": "p95_latency_ms", "agg": "last", "thresholds": { "warn": 400, "critical": 900, "direction": "above" } },
-      { "type": "stat", "metric": "api_errors" },
-      { "type": "stat", "metric": "queue_depth", "agg": "max", "thresholds": { "warn": 500, "critical": 2000, "direction": "above" } },
-      { "type": "line", "metric": "p95_latency_ms", "agg": "max", "thresholds": { "warn": 400, "critical": 900, "direction": "above" }, "kinds": ["deploy", "incident"] },
-      { "type": "signals", "kinds": ["deploy", "incident"] },
-      { "type": "stacked", "metric": "api_errors", "by": "status" },
-      { "type": "breakdown", "metric": "api_requests", "by": "route" },
-      { "type": "table", "metric": "api_errors", "by": "status", "span": 3 }
-    ]
-  },
-  {
-    "id": "ai-costs",
-    "label": "AI costs",
-    "panels": [
-      { "type": "stat", "metric": "llm_cost_usd", "thresholds": { "warn": 3000, "critical": 5000, "direction": "above" } },
-      { "type": "stacked", "metric": "llm_cost_usd", "by": "feature", "span": 2 },
-      { "type": "bar", "metric": "llm_cost_usd", "span": 2 },
-      { "type": "breakdown", "metric": "llm_cost_usd", "by": "feature" }
-    ]
-  }
-]
+{
+  "version": 1,
+  "boards": [
+    {
+      "id": "business",
+      "label": "Business",
+      "description": "Signups, activity and revenue.",
+      "panels": [
+        { "type": "stat", "metric": "signups" },
+        { "type": "stat", "metric": "active_accounts", "agg": "last" },
+        { "type": "stat", "metric": "mrr_usd", "agg": "last" },
+        { "type": "stacked", "metric": "signups", "by": "plan", "kinds": ["experiment"] },
+        { "type": "breakdown", "metric": "signups", "by": "plan" },
+        { "type": "line", "metric": "mrr_usd", "span": 2 },
+        { "type": "stat", "metric": "churned_accounts", "thresholds": { "warn": 20, "critical": 40, "direction": "above" } },
+        { "type": "analytics", "query": "analytics.pulse", "block": "activity", "span": 3 },
+        { "type": "analytics", "query": "analytics.funnels", "block": "funnel" }
+      ]
+    },
+    {
+      "id": "platform",
+      "label": "Platform",
+      "panels": [
+        { "type": "stat", "metric": "p95_latency_ms", "agg": "last", "thresholds": { "warn": 400, "critical": 900, "direction": "above" } },
+        { "type": "stat", "metric": "api_errors" },
+        { "type": "stat", "metric": "queue_depth", "agg": "max", "thresholds": { "warn": 500, "critical": 2000, "direction": "above" } },
+        { "type": "line", "metric": "p95_latency_ms", "agg": "max", "thresholds": { "warn": 400, "critical": 900, "direction": "above" }, "kinds": ["deploy", "incident"] },
+        { "type": "signals", "kinds": ["deploy", "incident"] },
+        { "type": "stacked", "metric": "api_errors", "by": "status" },
+        { "type": "breakdown", "metric": "api_requests", "by": "route" },
+        { "type": "table", "metric": "api_errors", "by": "status", "span": 3 }
+      ]
+    },
+    {
+      "id": "ai-costs",
+      "label": "AI costs",
+      "panels": [
+        { "type": "stat", "metric": "llm_cost_usd", "thresholds": { "warn": 3000, "critical": 5000, "direction": "above" } },
+        { "type": "stacked", "metric": "llm_cost_usd", "by": "feature", "span": 2 },
+        { "type": "bar", "metric": "llm_cost_usd", "span": 2 },
+        { "type": "breakdown", "metric": "llm_cost_usd", "by": "feature" }
+      ]
+    }
+  ]
+}
