@@ -383,6 +383,19 @@ describe('read routes and the module switch', () => {
     expect(boards.boards[0].panels[1]).toEqual({ type: 'stacked', metric: 'signups', by: 'plan' });
   });
 
+  test('the dashboard loads board code only when a board is opened', async () => {
+    const { NEXT_ASSETS, NEXT_HTML } = await import('../src/generated/next-assets.js');
+    const text = (name: string) => Buffer.from(NEXT_ASSETS[name]!.body, 'base64').toString('utf8');
+    const entry = NEXT_HTML.match(/next_asset=(assets\/index-[^"']+\.js)/)![1]!;
+    const lazy = Object.keys(NEXT_ASSETS).filter((n) => /^assets\/Boards-.*\.js$/.test(n));
+    expect(lazy).toHaveLength(1);
+    // The initial chunk only carries the tab list (from `sites`) and the lazy import.
+    for (const marker of ['metrics.series', 'metrics.breakdown', 'signals.list', 'dossier-boards-css']) {
+      expect(text(entry), marker).not.toContain(marker);
+      expect(text(lazy[0]!), marker).toContain(marker);
+    }
+  });
+
   test('a site without the module makes no metric queries on the alert path', async () => {
     const plain = (await getSite(db, 'plain'))!;
     const calls: string[] = [];

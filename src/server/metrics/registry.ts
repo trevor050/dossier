@@ -75,8 +75,8 @@ export type Board = { id: string; label: string; description?: string; panels: P
 
 /** Built-in analytics blocks a board can embed, per report route. */
 export const ANALYTICS_BLOCKS: Record<string, readonly string[]> = {
-  'analytics.pulse': ['activity', 'pages', 'sources', 'campaigns', 'places', 'devices', 'networks', 'actions', 'sections', 'hours', 'quality'],
-  'analytics.funnels': ['funnel'],
+  'analytics.pulse': ['activity', 'pages', 'sources', 'campaigns', 'places', 'devices', 'networks', 'engagement', 'hours', 'quality'],
+  'analytics.funnels': ['funnel', 'forms'],
 };
 
 export const NAME_RE = /^[a-z][a-z0-9_]{0,63}$/;
@@ -301,7 +301,7 @@ function parsePanel(x: unknown, p: string, registry?: MetricRegistry, kinds?: Si
     const query = oneOf(x.query, `${p}.query`, Object.keys(ANALYTICS_BLOCKS));
     const blocks = ANALYTICS_BLOCKS[query]!;
     panel.query = query;
-    panel.block = oneOf(x.block, `${p}.block`, blocks, blocks.length === 1 ? blocks[0] : undefined);
+    panel.block = oneOf(x.block, `${p}.block`, blocks, blocks[0]);
   } else if (x.query !== undefined || x.block !== undefined) {
     fail(`${p}.query`, 'only analytics panels take a query');
   }

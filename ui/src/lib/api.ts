@@ -251,16 +251,16 @@ export const useSiteVisits=(range:Range,seg:string|undefined,filters:Record<stri
   staleTime:STALE, refetchInterval:live ? STALE : false,
 });
 
-export type SiteInfo = { id: string; name: string; brand?: { logo: string | null; accent: string | null } };
+export type SiteInfo = { id: string; name: string; brand?: { logo: string | null; accent: string | null }; boards?: Array<{ id: string; label: string }> };
 /** The current site's name and brand (logo from site settings `brand_logo`; null = Dossier's default mark). */
 export const useSiteBrand = () =>
   useQuery({
     queryKey: ['sites'],
     queryFn: async () => {
-      if (fixtureMode !== 'off') return { name: 'Example Co', logo: null as string | null };
+      if (fixtureMode !== 'off') return { name: 'Example Co', logo: null as string | null, boards: [] as Array<{ id: string; label: string }> };
       const r = await get<{ sites: SiteInfo[] }>('sites');
       const site = r.sites.find((x) => x.id === SITE);
-      return { name: dashboard.name || site?.name || SITE, logo: site?.brand?.logo ?? null };
+      return { name: dashboard.name || site?.name || SITE, logo: site?.brand?.logo ?? null, boards: site?.boards ?? [] };
     },
     staleTime: 30 * STALE,
   });

@@ -1,9 +1,9 @@
-import { Users, MousePointer2, ChartNoAxesColumn, ShieldCheck, ChevronRight, Eye, FileText, GitCommitHorizontal, LayoutDashboard, Route, TriangleAlert } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { Users, MousePointer2, ChartNoAxesColumn, Gauge, ShieldCheck, ChevronRight, Eye, FileText, GitCommitHorizontal, LayoutDashboard, Route, TriangleAlert } from 'lucide-react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { DailyBars } from '../components/DailyBars';
 import { VisitDetail, visitMeta } from '../components/VisitDetail';
 import { Empty, ErrorNote, ListSkeleton, Segmented, Skeleton, cx } from '../components/ui';
-import { fixtureMode, useSiteVisits, useCompare, useSiteReport, useDeploys, useOverview, usePageDetail, type DeploysRaw } from '../lib/api';
+import { fixtureMode, useSiteBrand, useSiteVisits, useCompare, useSiteReport, useDeploys, useOverview, usePageDetail, type DeploysRaw } from '../lib/api';
 import { TZ, ago, cleanLabel, day, dayTime, int, pageLabel, plural, secs } from '../lib/format';
 import { patchQuery, useRoute } from '../lib/route';
 import { useLinkCodes } from '../lib/data';
@@ -31,6 +31,9 @@ import { audience } from '../lib/pulse';
 import { dashboard } from '../lib/dashboard';
 import { Analytics, VisitorLog } from './Analytics';
 import { SiteOverview } from './SiteOverview';
+
+/** Metrics boards are an opt-in module: their code loads only when a board is opened. */
+const Boards = lazy(() => import('./Boards'));
 
 const SECTIONS = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
@@ -68,19 +71,26 @@ function useSiteData(range: Range, lens: Lens, enabled: boolean) {
 
 }
 
-export function Site({ section }: { section: string | undefined }) {
+export function Site({ section, board }: { section: string | undefined; board?: string }) {
   const route = useRoute();
   const analytics = dashboard.preset === 'analytics';
   const sections = analytics ? ANALYTICS_SECTIONS : SECTIONS;
-  const lens: Lens = !analytics && dashboard.outreach && route.query.get('lens') === 'target' ? 'target' : 'all';
-  const sec = section === 'page' ? 'page' : section === 'raw' ? 'raw' : (sections.find((s) => s.id === section)?.id ?? 'overview');
+  const boards = useSiteBrand().data?.boards ?? [];
+  const sec = section === 'page' ? 'page' : section === 'raw' ? 'raw' : section === 'board' ? 'board' : (sections.find((s) => s.id === section)?.id ?? 'overview');
+  const lens: Lens = !analytics && sec !== 'board' && dashboard.outreach && route.query.get('lens') === 'target' ? 'target' : 'all';
+  const boardId = sec === 'board' ? (board ?? boards[0]?.id) : undefined;
+  const nav = useRef<HTMLElement>(null);
+  // Board tabs follow the built-in sections; on narrow screens keep the open one in view.
+  useEffect(() => {
+    if (boardId) nav.current?.querySelector('[aria-current="page"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [boardId, boards.length]);
   // Overview answers "how was this week"; page scorecards need more visits, so they default to 90 days.
   const selectedRange = route.query.get('r') as Range | null;
   const chosen = selectedRange && ['today','7d','30d','90d','all'].includes(selectedRange) ? selectedRange : null;
-  const fallback: Range = analytics ? dashboard.defaultRange : sec === 'overview' ? '7d' : '90d';
+  const fallback: Range = analytics ? dashboard.defaultRange : sec === 'overview' ? '7d' : sec === 'board' ? '30d' : '90d';
   const range = chosen || fallback;
   const summary = sec === 'audience' || sec === 'signals' || sec === 'overview';
-  const data = useSiteData(range, lens, !analytics || (!summary && sec !== 'visits' && sec !== 'raw'));
+  const data = useSiteData(range, lens, sec !== 'board' && (!analytics || (!summary && sec !== 'visits' && sec !== 'raw')));
   const keep = (extra: Record<string, string> = {}) => {
     const q = new URLSearchParams(extra);
     if (chosen) q.set('r', chosen);
@@ -99,7 +109,7 @@ export function Site({ section }: { section: string | undefined }) {
   return (
     <div className={analytics ? "analytics-site" : undefined}>
       <div className="mb-6 flex flex-wrap items-center justify-between gap-3 border-b border-rule">
-        <nav aria-label="Site" className="-mx-1 flex max-w-full gap-1 overflow-x-auto px-1 [scrollbar-width:none]">
+        <nav ref={nav} aria-label="Site" className="-mx-1 flex max-w-full gap-1 overflow-x-auto px-1 [scrollbar-width:none]">
           {sections.map((s) => {
             const cur = sec === s.id || (sec === 'page' && s.id === 'pages');
             return (
@@ -118,9 +128,27 @@ export function Site({ section }: { section: string | undefined }) {
               </a>
             );
           })}
+          {boards.map((b) => {
+            const cur = boardId === b.id;
+            return (
+              <a
+                key={'board:' + b.id}
+                href={`#/site/board/${encodeURIComponent(b.id)}${keep()}`}
+                aria-current={cur ? 'page' : undefined}
+                className={cx(
+                  'relative flex h-9 items-center gap-1.5 px-2 text-sm whitespace-nowrap transition-colors duration-[var(--dur-micro)] sm:px-2.5',
+                  cur ? 'font-medium text-ink' : 'text-muted hover:text-ink',
+                )}
+              >
+                <Gauge size={16} strokeWidth={1.5} aria-hidden className="hidden shrink-0 sm:block" />
+                {b.label}
+                {cur && <span className="absolute inset-x-2 -bottom-px h-0.5 rounded-full bg-ink" aria-hidden />}
+              </a>
+            );
+          })}
         </nav>
         <div className="flex flex-wrap items-center gap-2">
-          {!analytics && dashboard.outreach && <Segmented<Lens>
+          {!analytics && sec !== 'board' && dashboard.outreach && <Segmented<Lens>
             label="Who"
             value={lens}
             onChange={(v) => patchQuery({ lens: v === 'all' ? null : v })}
@@ -146,7 +174,11 @@ export function Site({ section }: { section: string | undefined }) {
 
       {lens === 'target' && data.visits.data && <TargetNote n={data.visits.data.total} />}
 
-      {sec === 'raw' ? (
+      {sec === 'board' ? (
+        <Suspense fallback={<ListSkeleton rows={6} />}>
+          <Boards id={boardId} range={range} />
+        </Suspense>
+      ) : sec === 'raw' ? (
         <Explore section={route.query.get('t') ?? 'sources'} embedded siteRange={range} />
       ) : analytics && (sec === 'overview' || sec === 'audience' || sec === 'signals') ? (
         <Analytics section={sec} range={range} key={sec + range} />
@@ -171,7 +203,7 @@ export function Site({ section }: { section: string | undefined }) {
       ) : (
         <Visits data={data} />
       )}
-      {sec !== 'raw' && (!analytics || sec === 'problems') && (
+      {sec !== 'raw' && sec !== 'board' && (!analytics || sec === 'problems') && (
         <p className="mt-12 text-sm text-muted">
           <a className="link" href={`#/site/raw${keep()}`}>
             Raw tables
