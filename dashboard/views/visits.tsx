@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'preact/hooks';
 import { useApi } from '../lib.js';
+import { dashboard } from '../config.js';
 import { registerView, type ViewContext } from '../registry.js';
 import { go, link } from '../state.js';
 import { Chips, dur, Empty, Loading, N, RangeLine, Story, type StoryData } from '../ui.js';
@@ -69,7 +70,7 @@ function VisitsView({ ctx }: { ctx: ViewContext }) {
           </select>
         </label>
       </div>
-      <Chips label="Quick segments" value={ctx.segment} options={QUICK} onPick={(v) => go({ seg: v || null }, { keep: true })} />
+      <Chips label="Quick segments" value={ctx.segment} options={QUICK.filter(([key]) => dashboard.outreach || key !== 'target')} onPick={(v) => go({ seg: v || null }, { keep: true })} />
       {filters.length > 0 && (
         <p class="active-filters">
           {filters.map((f) => (

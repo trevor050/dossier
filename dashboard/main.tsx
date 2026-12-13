@@ -5,7 +5,10 @@ import { ApiError, api, ago, post, setSite, setSiteOrigin, useNow, useRefresh } 
 import { allStrips, allViews, viewFor, type RangeKey, type SiteInfo, type Status, type ViewContext } from './registry.js';
 import { go, hv, link, useHash } from './state.js';
 import { SEGMENT_LABELS, SegmentSelect } from './segments.js';
+import { dashboard } from './config.js';
 import './views/index.js';
+
+const allowedView = (id: string) => (dashboard.inbox || id !== 'inbox') && (dashboard.outreach || !['prospects', 'campaigns', 'accounts'].includes(id));
 
 function readPref<T>(key: string, fallback: T): T {
   try {
@@ -88,10 +91,14 @@ function Login({ onDone }: { onDone: () => void }) {
     setError(null);
     try {
       await post('login', { token });
-      onDone();
+      const status = await api<Status>('status');
+      if (!status.authed) { setError('Sign-in succeeded, but the session cookie was not saved. Check your browser cookie settings.'); return; }
+      if (new URLSearchParams(location.search).get('ui') !== 'classic') location.reload();
+      else onDone();
     } catch (err) {
       const code = err instanceof ApiError ? err.code : 'error';
-      setError(code === 'too_many_attempts' ? 'Too many attempts. Wait a few minutes.' : 'That token did not match.');
+      setError(code === 'too_many_attempts' ? 'Too many attempts. Wait a few minutes.'
+        : code === 'invalid_token' ? 'That token did not match.' : 'Could not confirm sign-in. Please try again.');
     } finally {
       setBusy(false);
     }
@@ -133,7 +140,7 @@ const DEFAULT_ACCENT_2 = '#e8d27f';
 /** The tab a site opens on when the URL names none: the last one used, else Overview. */
 function defaultTab(): string {
   const remembered = readPref<string>('tab', 'brief');
-  return viewFor(remembered) && !viewFor(remembered)?.hidden ? remembered : 'brief';
+  return viewFor(remembered) && !viewFor(remembered)?.hidden && allowedView(viewFor(remembered)!.id) ? remembered : 'brief';
 }
 
 function Brand({ site }: { site: SiteInfo }) {
@@ -205,7 +212,8 @@ function Shell({ status }: { status: Status }) {
   setSiteOrigin(firstHost ? `https://${firstHost}` : null);
 
   const t = hash.t ?? defaultTab();
-  const view = viewFor(t) ?? viewFor('brief') ?? allViews()[0]!;
+  const candidate = viewFor(t);
+  const view = (candidate && allowedView(candidate.id) ? candidate : undefined) ?? viewFor('brief') ?? allViews()[0]!;
   useEffect(() => {
     if (!view.hidden) writePref('tab', view.id);
   }, [view.id]);
@@ -216,7 +224,7 @@ function Shell({ status }: { status: Status }) {
   const host = hosts.includes(hash.h ?? '') ? hash.h! : '';
   const bots = hash.b === '1';
   const staff = hash.staff === '1';
-  const segment = SEGMENT_LABELS.has(hash.seg ?? '') ? hash.seg! : '';
+  const segment = SEGMENT_LABELS.has(hash.seg ?? '') && (dashboard.outreach || hash.seg !== 'target') ? hash.seg! : '';
   const quality = hash.qt === 'all' || hash.qt === 'engaged' ? hash.qt : '';
   const ctx: ViewContext = {
     status,
@@ -252,7 +260,7 @@ function Shell({ status }: { status: Status }) {
     location.reload();
   };
   const activeTab = view.tab ?? view.id;
-  const tabs = allViews().filter((v) => !v.hidden && (!v.when || v.when(ctx)));
+  const tabs = allViews().filter((v) => allowedView(v.id) && !v.hidden && (!v.when || v.when(ctx)));
   const age = Math.max(0, now - at);
 
   return (
@@ -286,7 +294,7 @@ function Shell({ status }: { status: Status }) {
                 <option value={k}>{k === 'today' || k === 'all' ? l : `Last ${l}`}</option>
               ))}
             </select>
-            <SegmentSelect value={segment} onPick={(v) => go({ seg: v || null }, { keep: true })} />
+            <SegmentSelect outreach={dashboard.outreach} value={segment} onPick={(v) => go({ seg: v || null }, { keep: true })} />
             <QualitySelect value={quality} class="wide-only" />
             {hosts.length > 1 && (
               <select class={`pick wide-only ${host ? 'on' : ''}`} value={host} onChange={(e) => go({ h: (e.target as HTMLSelectElement).value || null }, { keep: true })} aria-label="Host">
@@ -419,7 +427,7 @@ function Shell({ status }: { status: Status }) {
           </div>
         </div>
       )}
-      {allStrips().map((s) => (
+      {dashboard.outreach && allStrips().map((s) => (
         <s.component ctx={ctx} />
       ))}
       <main class="page" key={`${site.id}:${view.id}`}>

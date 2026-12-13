@@ -4,6 +4,7 @@ import { CopyButton, Empty, ErrorNote, LinkButton, ListSkeleton, StagePath, cx }
 import { useInbox, useProspect, useVisitStories } from '../lib/api';
 import { VisitDetail } from '../components/VisitDetail';
 import { useGraph, useTasks } from '../lib/data';
+import { dashboard } from '../lib/dashboard';
 import { isHidden, useLocal } from '../lib/local';
 import { TaskRow } from './Today';
 import { day, dayTime, plural, secs } from '../lib/format';
@@ -21,7 +22,8 @@ export function Entity({ kind, id }: { kind: 'org' | 'person'; id: string }) {
   const person = kind === 'person' ? graph?.people.get(id) : null;
   const people = org ? org.people : person ? [person] : [];
   const name = org?.name ?? person?.name ?? person?.email ?? id;
-  const inbox = useInbox(org?.name ?? person?.email ?? undefined);
+  const inboxSearch = org?.name ?? person?.email ?? undefined;
+  const inbox = useInbox(inboxSearch, dashboard.inbox && !!inboxSearch);
   const lead = people[0] ?? null;
   const { tasks } = useTasks();
   const local = useLocal();
@@ -75,7 +77,7 @@ export function Entity({ kind, id }: { kind: 'org' | 'person'; id: string }) {
           </>
         )}
         <h2 className="mt-10 mb-3 font-medium">Timeline</h2>
-        <Timeline people={people} inbox={inbox.data?.items ?? []} />
+        <Timeline people={people} inbox={dashboard.inbox ? inbox.data?.items ?? [] : []} />
       </div>
 
       <aside className="flex min-w-0 flex-col gap-8 text-sm">

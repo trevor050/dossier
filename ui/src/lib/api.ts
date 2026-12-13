@@ -1,3 +1,4 @@
+import { dashboard } from './dashboard';
 import { useQueries, useQuery } from '@tanstack/react-query';
 import type {
   AcquisitionData,
@@ -79,7 +80,8 @@ export async function get<T>(route: string, params: Record<string, string | numb
     throw new ApiError(res.status, res.status === 401 ? 'Signed out' : body.slice(0, 160) || res.statusText);
   }
   const data = await res.json();
-  if (data.timezone) configureTimezone(data.timezone);
+  const tz = data.timezone || data.tz || data.window?.tz;
+  if (tz) configureTimezone(tz);
   if (data.page_groups)configurePages(data.page_groups);
   if (data.team) { configureTeam(data.team, data.site_name ?? ''); serverMe = data.me ?? null; resolveMe(); }
   return data as T;
@@ -87,17 +89,17 @@ export async function get<T>(route: string, params: Record<string, string | numb
 
 const STALE = 60_000;
 
-export const useSends = () => useQuery({ queryKey: ['sends'], queryFn: () => get<{ sends: Send[] }>('sends'), staleTime: STALE });
-export const useSendAnalytics = () =>
-  useQuery({ queryKey: ['send_analytics'], queryFn: () => get<{ sends: SendAnalytics[] }>('send_analytics'), staleTime: STALE });
-export const useProspects = () =>
-  useQuery({ queryKey: ['prospects'], queryFn: () => get<ProspectsData>('prospects', { range: 'all' }), staleTime: STALE });
+export const useSends = (enabled = true) => useQuery({enabled,  queryKey: ['sends'], queryFn: () => get<{ sends: Send[] }>('sends'), staleTime: STALE });
+export const useSendAnalytics = (enabled = true) =>
+  useQuery({enabled,  queryKey: ['send_analytics'], queryFn: () => get<{ sends: SendAnalytics[] }>('send_analytics'), staleTime: STALE });
+export const useProspects = (enabled = true) =>
+  useQuery({enabled,  queryKey: ['prospects'], queryFn: () => get<ProspectsData>('prospects', { range: 'all' }), staleTime: STALE });
 export const useProspect = (pid: string | null) =>
   useQuery({ queryKey: ['prospect', pid], queryFn: () => get<ProspectDetail>('prospect', { id: pid! }), enabled: !!pid, staleTime: STALE });
-export const useCampaigns = () =>
-  useQuery({ queryKey: ['campaigns'], queryFn: () => get<CampaignsData>('campaigns', { range: 'all' }), staleTime: STALE });
-export const useInbox = (q?: string) =>
-  useQuery({ queryKey: ['inbox', q ?? ''], queryFn: () => get<InboxData>('inbox', { q, limit: 100 }), staleTime: STALE });
+export const useCampaigns = (enabled = true) =>
+  useQuery({enabled,  queryKey: ['campaigns'], queryFn: () => get<CampaignsData>('campaigns', { range: 'all' }), staleTime: STALE });
+export const useInbox = (q?: string, enabled = true) =>
+  useQuery({enabled,  queryKey: ['inbox', q ?? ''], queryFn: () => get<InboxData>('inbox', { q, limit: 100 }), staleTime: STALE });
 export const useOverview = (range: Range, seg?: string) =>
   useQuery({ queryKey: ['overview', range, seg ?? ''], queryFn: () => get<OverviewData>('analytics.overview', { range, seg }), staleTime: STALE });
 export const useContent = (range: Range, seg?: string) =>
@@ -185,7 +187,7 @@ export async function postTask(id:string,patch:TaskPatch) {
 }
 
 export type SiteData = {total:number;stories?:VisitsData['stories'];summary:{visits:number;people:number;converted:number;deep:number};pages:Array<PageStat & {verdict?:string;from:PageDetail['from'];clicks:PageDetail['clicks'];strip:Strip|null}>;strips:Strip[];paths:{converting:PathRow[];convertingTotal:number;leaving:PathRow[];leavingTotal:number};problems:Problem[];quality:QualityData;truncated:boolean};
-export const useSiteReport=(range:Range,seg?:string)=>useQuery({queryKey:['site-report',SITE,range,seg??''],queryFn:async()=>{
+export const useSiteReport=(range:Range,seg?:string,enabled=true)=>useQuery({enabled,queryKey:['site-report',SITE,range,seg??''],queryFn:async()=>{
   if (fixtureMode==='off') return get<SiteData>('analytics.site',{range,seg});
   const [visits,attention,quality]=await Promise.all([get<VisitsData>('analytics.visits',{range,seg}),get<AttentionData>('analytics.attention',{range,seg}),get<QualityData>('analytics.quality',{range,seg})]);
   const pages=pageStats(viewsOf(visits.stories));
@@ -193,7 +195,7 @@ export const useSiteReport=(range:Range,seg?:string)=>useQuery({queryKey:['site-
 },staleTime:STALE});
 export const useCompare=(at:string|undefined,days:number,seg?:string,path?:string)=>useQuery({queryKey:['compare',SITE,at,days,seg??'',path??''],enabled:!!at&&fixtureMode==='off',queryFn:()=>get<{comparisons:Compare[]}>('analytics.compare',{at,days,seg,path}),staleTime:STALE});
 
-export const useServerGraph=()=>useQuery({queryKey:['graph',SITE],queryFn:async()=>{
+export const useServerGraph=(enabled = true)=>useQuery({enabled, queryKey:['graph',SITE],queryFn:async()=>{
   const data=await get<{orgs:Org[];people:Person[];sends:Send[];signals:SendAnalytics[];prospects:ProspectRow[];non_cold_arms:string[]}>('outreach.graph');
   configureArms(data.non_cold_arms);
   return data;
@@ -205,8 +207,10 @@ export const useVisitStories = (sids: string[]) =>
     queries: sids.map((sid) => ({ queryKey: ['visit-story', SITE, sid], queryFn: () => get<VisitsData>('analytics.visits', { range: 'all', sid }), staleTime: STALE })),
     combine: (rs) => new Map(rs.flatMap((r) => r.data?.stories ?? []).map((s) => [s.sid, s] as const)),
   });
-export const useSiteVisits=(range:Range,seg:string|undefined,filters:{page_group?:string;path_id?:string;sid?:string;mode?:string},offset=0)=>useQuery({
- queryKey:['site-visits',SITE,range,seg??'',filters,offset],queryFn:()=>get<VisitsData>('analytics.visits',{range,seg,...filters,offset}),staleTime:STALE,
+export const useSiteVisits=(range:Range,seg:string|undefined,filters:Record<string,string|undefined>,offset=0,live=false)=>useQuery({
+  queryKey:['site-visits',SITE,range,seg??'',filters,offset],
+  queryFn:()=>get<VisitsData>('analytics.visits',{range,seg,...filters,offset}),
+  staleTime:STALE, refetchInterval:live ? STALE : false,
 });
 
 export type SiteInfo = { id: string; name: string; brand?: { logo: string | null; accent: string | null } };
@@ -218,7 +222,7 @@ export const useSiteBrand = () =>
       if (fixtureMode !== 'off') return { name: 'Example Co', logo: null as string | null };
       const r = await get<{ sites: SiteInfo[] }>('sites');
       const site = r.sites.find((x) => x.id === SITE);
-      return { name: site?.name ?? SITE, logo: site?.brand?.logo ?? null };
+      return { name: dashboard.name || site?.name || SITE, logo: site?.brand?.logo ?? null };
     },
     staleTime: 30 * STALE,
   });

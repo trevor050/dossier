@@ -40,13 +40,13 @@ export const SEGMENT_GROUPS: Array<{ label: string; options: Array<[string, stri
 
 export const SEGMENT_LABELS = new Map(SEGMENT_GROUPS.flatMap((g) => g.options));
 
-export function SegmentSelect({ value, onPick, id }: { value: string; onPick: (v: string) => void; id?: string }) {
+export function SegmentSelect({ value, onPick, id, outreach = true }: { value: string; onPick: (v: string) => void; id?: string; outreach?: boolean }) {
   return (
     <select id={id} class={`pick ${value ? 'on' : ''}`} value={value} onChange={(e) => onPick((e.target as HTMLSelectElement).value)} aria-label="Segment">
       <option value="">Everyone</option>
       {SEGMENT_GROUPS.map((g) => (
         <optgroup label={g.label}>
-          {g.options.map(([k, l]) => (
+          {g.options.filter(([k]) => outreach || k !== 'target').map(([k, l]) => (
             <option value={k}>{l}</option>
           ))}
         </optgroup>

@@ -44,6 +44,32 @@ npm run demo        # http://localhost:8787/api/admin, sample site at http://loc
 
 Other ways to run it (plain Node with `npx dossier serve`, Vercel functions, Cloudflare Tunnel and Access) are covered in [docs/self-host.md](docs/self-host.md) and [docs/setup.md](docs/setup.md).
 
+## Analytics dashboard
+
+Set `DOSSIER_DASHBOARD_PRESET=analytics` to open a traffic report with Inbox and Outreach off. The original `full` preset remains the default. Override either module with `DOSSIER_DASHBOARD_INBOX` or `DOSSIER_DASHBOARD_OUTREACH` (`true` or `false`). These switches change navigation and presentation only. They do not change collection or API permissions.
+
+For an embedded dashboard, pass the defaults to the admin handler. Explicit options take precedence over environment flags. Site settings override default labels and time zone.
+
+```ts
+import { createAdminHandler } from '@trevor050/dossier/server';
+
+export const admin = createAdminHandler({
+  dashboard: {
+    preset: 'analytics',
+    name: 'Example journal',
+    defaultRange: '30d',
+    timezone: 'Europe/London',
+    actions: ['article_opened', 'subscribed'],
+    labels: { 'event:article_opened': 'Article opened' },
+    subjects: { article_opened: { atlas: 'An atlas of tides' } },
+  },
+});
+```
+
+Send `track('article_opened', { subject: 'atlas' })` from the tracker. Use stable public codes. The report splits an action on a page by subject only when all its codes have configured titles. Omit `actions` to discover custom events automatically. An empty array hides them from the report. Choose `today`, `7d`, `30d`, `90d` or `all` for the initial range.
+
+Use **All traffic** to narrow Overview, Audience and Engagement by source, campaign, location, network or device. Select a chart point, row or hour to inspect the visits behind it. Hours use the site time zone. The previous period ends at the same local time and appears only when tracking covers it. People counts are estimates based on distinct visitor IDs. Network names indicate where traffic came from and do not establish an employer. The filtered visits list explains exclusions.
+
 ## Add the tracker
 
 Serve the collector from your own domain (proxy a path to Dossier) and add:

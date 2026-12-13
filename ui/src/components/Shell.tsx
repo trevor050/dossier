@@ -2,6 +2,7 @@ import { ChartNoAxesColumn, ChevronDown, Inbox, ListTodo, Moon, ScanEye, Search,
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { fixtureMode, useSiteBrand } from '../lib/api';
 import { useGraph } from '../lib/data';
+import { dashboard } from '../lib/dashboard';
 import { clearLast, undoLast, useLocal } from '../lib/local';
 import { STAGES, SITE_NAME } from '../lib/model';
 import { useRoute } from '../lib/route';
@@ -14,15 +15,62 @@ const NAV = [
   { id: 'inbox', label: 'Inbox', href: '#/inbox', icon: Inbox },
 ] as const;
 
-export function Shell({ children, counts }: { children: ReactNode; counts: Partial<Record<string, number>> }) {
+export function Shell(props: { children: ReactNode; counts: Partial<Record<string, number>> }) {
+  return dashboard.preset === 'analytics' ? <AnalyticsShell {...props} /> : <FullShell {...props} />;
+}
+
+function AnalyticsShell({ children }: { children: ReactNode }) {
+  const route = useRoute();
+  useEffect(() => {
+    window.scrollTo({top:0});
+  }, [route.path.join('/'), route.query.get('offset')]);
+  const theme = useTheme();
+  const brand = useSiteBrand();
+  const [access, setAccess] = useState(false);
+  const [demo, setDemo] = useState(false);
+  useEffect(() => {
+    if (fixtureMode !== 'off') return;
+    fetch(`${location.pathname}?api=status`, { credentials: 'same-origin' })
+      .then((r) => r.json()).then((status) => { setAccess(status.auth_via === 'access'); setDemo(status.demo === true); }).catch(() => {});
+  }, []);
+  const signOut = async () => {
+    if (access) { location.href = '/cdn-cgi/access/logout'; return; }
+    await fetch(`${location.pathname}?api=logout`, { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: '{}' });
+    location.reload();
+  };
+  return (
+    <div className="min-h-dvh">
+      <header className="sticky top-0 z-30 border-b border-rule bg-header backdrop-blur-xl">
+        <div className="mx-auto flex h-14 max-w-[1200px] items-center gap-3 px-4 md:px-6">
+          <a href="#/" aria-label="Dossier home" className="flex items-center gap-2 text-md font-semibold">
+            {brand.data?.logo ? <img src={brand.data.logo} alt="" width={28} height={28} className="size-7 rounded-[7px] object-contain" /> : <span className="grid size-7 place-items-center rounded-[7px] bg-primary text-primary-ink"><ScanEye size={16} aria-hidden /></span>}
+            Dossier
+          </a>
+          <span className="text-rule-2" aria-hidden>/</span>
+          <span className="truncate text-sm text-muted">{brand.data?.name ?? SITE_NAME}</span>
+          {(dashboard.outreach || dashboard.inbox) && <nav aria-label="Additional features" className="ml-2 flex gap-3 text-sm text-muted">{dashboard.outreach && <a href="#/outreach">Outreach</a>}{dashboard.inbox && <a href="#/inbox">Inbox</a>}</nav>}
+          <div className="ml-auto flex items-center gap-3">
+            <button type="button" onClick={() => theme.set(theme.effective === 'dark' ? 'light' : 'dark')} className="grid size-8 place-items-center text-muted" aria-label={theme.effective === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}>{theme.effective === 'dark' ? <Sun size={16} /> : <Moon size={16} />}</button>
+            {fixtureMode === 'off' && !demo && <button type="button" onClick={() => void signOut()} className="text-sm text-muted hover:text-ink">Sign out</button>}
+          </div>
+        </div>
+      </header>
+      <main className="mx-auto max-w-[1200px] px-4 pt-6 pb-16 md:px-6 md:pt-8">{children}</main>
+    </div>
+  );
+}
+
+function FullShell({ children, counts }: { children: ReactNode; counts: Partial<Record<string, number>> }) {
   const route = useRoute();
   const local = useLocal();
   const [searching, setSearching] = useState(false);
   const theme = useTheme();
   const brand = useSiteBrand();
-  const active = route.path[0] === 'org' || route.path[0] === 'person' ? 'outreach' : (route.path[0] ?? 'today');
+  const nav = NAV.filter((n) => (n.id !== 'today' || dashboard.preset !== 'analytics') && (n.id !== 'outreach' || dashboard.outreach) && (n.id !== 'inbox' || dashboard.inbox));
+  const active = route.path[0] === 'org' || route.path[0] === 'person' ? 'outreach' : (route.path[0] ?? (dashboard.preset === 'analytics' ? 'site' : 'today'));
 
   useEffect(() => {
+    if (!dashboard.outreach) return;
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
@@ -62,7 +110,7 @@ export function Shell({ children, counts }: { children: ReactNode; counts: Parti
             {brand.data?.name ?? SITE_NAME}
           </span>
           <nav aria-label="Main" className="ml-2 hidden items-center gap-0.5 md:flex">
-            {NAV.map((n) => (
+            {nav.map((n) => (
               <a
                 key={n.id}
                 href={n.href}
@@ -80,7 +128,7 @@ export function Shell({ children, counts }: { children: ReactNode; counts: Parti
           </nav>
           <div className="ml-auto flex items-center gap-2">
             {fixtureMode !== 'off' && <span className="hidden text-xs text-warn sm:inline">Synthetic data</span>}
-            <button
+            {dashboard.outreach && <button
               type="button"
               onClick={() => setSearching(true)}
               className="flex h-8 items-center gap-2 rounded-[var(--radius-input)] border border-rule bg-cotton px-2.5 text-sm text-muted shadow-[0_1px_1px_rgb(0_0_0/0.03)] transition-[border-color,color] duration-[var(--dur-micro)] hover:border-rule-2 hover:text-ink md:w-60"
@@ -89,7 +137,7 @@ export function Shell({ children, counts }: { children: ReactNode; counts: Parti
               <Search size={15} strokeWidth={1.5} aria-hidden />
               <span className="hidden md:inline">Find an org or person</span>
               <kbd className="ml-auto hidden rounded border border-rule bg-paper-2 px-1.5 font-sans text-[11px] leading-4 text-muted md:inline">⌘K</kbd>
-            </button>
+            </button>}
             <button
               type="button"
               onClick={() => theme.set(theme.effective === 'dark' ? 'light' : 'dark')}
@@ -122,13 +170,13 @@ export function Shell({ children, counts }: { children: ReactNode; counts: Parti
       <main className="mx-auto max-w-[1200px] px-4 pt-6 pb-16 md:px-6 md:pt-8">{children}</main>
 
       <nav aria-label="Main" className="fixed inset-x-0 bottom-0 z-30 border-t border-rule bg-header pb-[env(safe-area-inset-bottom)] backdrop-blur-xl backdrop-saturate-150 md:hidden">
-        <div className="grid grid-cols-4">
-          {NAV.map((n) => (
+        <div className="flex">
+          {nav.map((n) => (
             <a
               key={n.id}
               href={n.href}
               aria-current={active === n.id ? 'page' : undefined}
-              className={cx('relative flex h-16 flex-col items-center justify-center gap-1 text-[11px] transition-colors duration-[var(--dur-micro)] active:scale-[0.97]', active === n.id ? 'font-medium text-ink' : 'text-muted')}
+              className={cx('relative flex h-16 flex-1 flex-col items-center justify-center gap-1 text-[11px] transition-colors duration-[var(--dur-micro)] active:scale-[0.97]', active === n.id ? 'font-medium text-ink' : 'text-muted')}
             >
               {active === n.id && <span className="absolute top-0 h-0.5 w-8 rounded-full bg-ink" aria-hidden />}
               <span className="relative">

@@ -173,6 +173,8 @@ export type Story = {
   last: string;
   engaged: number | null;
   who: {
+    tier?: string;
+    tier_reason?: string;
     name: string | null;
     org: string | null;
     segment: string | null;
@@ -188,6 +190,7 @@ export type Story = {
   conversions: string[];
 };
 export type VisitsData = {
+  truncated?: boolean;
   total: number;
   summary: { visits: number; people: number; median_engaged: number | null; pages_per_visit: number; converted: number };
   stories: Story[];

@@ -1,0 +1,620 @@
+/* The analytics workspace uses the same paper, type and axes as the full dashboard. */
+.analytics-site {
+  container-type: inline-size;
+}
+.analytics-site > div:first-child {
+  padding-bottom: 5px;
+  margin-bottom: 18px;
+}
+.analytics-site > div:first-child nav a {
+  font-size: 13px;
+  padding-inline: 8px;
+}
+.analytics-site > div:first-child nav a > span {
+  bottom: -5px;
+}
+.analytics-site > div:first-child nav {
+  padding-bottom: 5px;
+  margin-bottom: -5px;
+}
+.pulse {
+  font-size: 14px;
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+}
+.pulse :where(button, select) {
+  cursor: pointer;
+}
+.pulse :where(h2) {
+  font-weight: 590;
+  font-size: 17px;
+  letter-spacing: -0.032em;
+  line-height: 1.32;
+}
+.pulse .period,
+.pulse .period > div,
+.pulse .rank-head,
+.pulse .chart-bar,
+.pulse .chart-note,
+.pulse .log-tools,
+.pulse .filter-list {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.pulse .period,
+.pulse .rank-head,
+.pulse .chart-note,
+.pulse .log-tools {
+  justify-content: space-between;
+  gap: 8px;
+}
+.pulse .period {
+  color: var(--color-muted);
+  font-size: 13px;
+  margin: 0 0 18px;
+}
+.pulse .period > div {
+  gap: 5px;
+}
+.pulse .period strong,
+.pulse .period a:hover,
+.pulse .rank-more:hover,
+.pulse .inline-link:hover {
+  color: var(--color-ink);
+}
+.pulse .period button {
+  padding: 6px;
+  margin: -6px -4px -6px 2px;
+}
+.pulse .period button:hover {
+  color: var(--color-accent-2);
+}
+.pulse .inline-link,
+.pulse .rank-more {
+  color: var(--color-accent-2);
+  font-size: 13px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.pulse .metrics,
+.pulse .pulse-totals {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  border-block: 1px solid var(--color-rule);
+}
+.pulse .pulse-totals {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.pulse .metrics button,
+.pulse .pulse-totals a {
+  text-align: left;
+  padding: 15px 19px 17px;
+  position: relative;
+}
+.pulse .metrics button::after,
+.pulse .pulse-totals a::after {
+  content: '';
+  width: 1px;
+  position: absolute;
+  right: 0;
+  inset-block: 18px;
+  background: var(--color-rule);
+}
+.pulse .metrics button:last-child::after,
+.pulse .pulse-totals a:last-child::after {
+  display: none;
+}
+.pulse .metrics button[aria-pressed='true'] {
+  box-shadow: 0 -2px var(--color-bar);
+  background: linear-gradient(to bottom, var(--color-accent-wash), transparent);
+}
+.pulse .metric-name,
+.pulse .pulse-totals a > span {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--color-muted);
+  font-size: 13px;
+  font-weight: 480;
+}
+.pulse .metrics button:hover,
+.pulse .pulse-totals a:hover {
+  background-color: var(--color-paper-2);
+}
+.pulse [aria-pressed='true'] .metric-name,
+.pulse .pulse-totals a:hover > span {
+  color: var(--color-accent-2);
+}
+.pulse .metric-number,
+.pulse-totals b {
+  margin-top: 5px;
+  display: flex;
+  align-items: baseline;
+  gap: 9px;
+  flex-wrap: wrap;
+  line-height: 1.1;
+  font-size: clamp(22px, 3.5cqi, 39px);
+  font-weight: 545;
+  letter-spacing: -0.045em;
+}
+.pulse .delta {
+  display: inline-flex;
+  align-items: center;
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0;
+  color: var(--color-muted);
+}
+.pulse .delta[data-direction='1'] {
+  color: var(--color-good);
+}
+.pulse .delta[data-direction='-1'] {
+  color: var(--color-bad);
+}
+.pulse .chart-bar,
+.pulse .chart-note,
+.pulse .subline {
+  font-size: 12px;
+  color: var(--color-muted);
+}
+.pulse .chart-bar {
+  gap: 14px;
+  margin: 21px 0 0;
+}
+.pulse .chart-bar span {
+  color: var(--color-ink-2);
+}
+.pulse .sample-line {
+  width: 17px;
+  border-top: 2px solid var(--color-bar);
+  display: inline-block;
+}
+.pulse .compare {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.pulse .compare[aria-pressed='false'] {
+  text-decoration: line-through;
+}
+.pulse .dashed {
+  border-top: 1.5px dashed var(--color-faint);
+}
+.pulse .plot {
+  height: clamp(150px, 19cqi, 221px);
+  margin: 26px 8px 39px 43px;
+  position: relative;
+  isolation: isolate;
+}
+.pulse .plot-svg,
+.pulse .hit-range {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+.pulse .gridline {
+  position: absolute;
+  width: 100%;
+  border-top: 1px solid var(--color-rule);
+}
+.pulse .gridline > span,
+.pulse .plot-tick {
+  position: absolute;
+  font-size: 11px;
+  white-space: nowrap;
+  color: var(--color-muted);
+}
+.pulse .gridline > span {
+  right: calc(100% + 10px);
+  transform: translateY(-55%);
+}
+.pulse .plot-tick {
+  top: calc(100% + 10px);
+}
+.pulse .hit-range {
+  display: flex;
+}
+.pulse .chart-hit {
+  flex: 1;
+  position: relative;
+}
+.pulse .chart-hit[data-active]::before {
+  content: '';
+  position: absolute;
+  left: 50%;
+  height: 100%;
+  border-left: 1px dashed var(--color-muted);
+}
+.pulse .chart-dot {
+  position: absolute;
+  left: 50%;
+  width: 8px;
+  height: 8px;
+  transform: translate(-50%, -50%);
+  background: var(--color-bar);
+  border-radius: 50%;
+  border: 1.5px solid var(--color-paper);
+}
+.pulse .chart-hit[data-active] .chart-dot {
+  box-shadow: 0 0 0 4px var(--color-accent-wash);
+  width: 11px;
+  height: 11px;
+}
+.pulse .plot-tip {
+  position: absolute;
+  top: 0;
+  transform: translateX(-50%);
+  pointer-events: none;
+  background: var(--color-cotton);
+  box-shadow: var(--shadow-pop);
+  border-radius: 7px;
+  padding: 9px 12px;
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--color-muted);
+  width: max-content;
+  max-width: 180px;
+}
+.pulse .plot-tip strong {
+  color: var(--color-ink);
+  font-weight: 550;
+}
+.pulse .plot-tip div:last-child {
+  color: var(--color-accent-2);
+}
+.pulse .pulse-columns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 30px clamp(24px, 5cqi, 68px);
+  margin-top: 26px;
+}
+.pulse .pulse-block {
+  border-top: 1px solid var(--color-rule-2);
+  padding-top: 17px;
+  min-width: 0;
+}
+.pulse .rank-head {
+  min-height: 27px;
+}
+.pulse select {
+  max-width: 48%;
+  background-color: transparent;
+  font-size: 12px;
+  font-weight: 470;
+  color: var(--color-ink-2);
+  padding: 4px;
+}
+.pulse option {
+  background: var(--color-paper);
+}
+.pulse .subline {
+  margin-top: 6px;
+}
+.pulse .rank {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) repeat(2, minmax(3.6em, max-content));
+  gap: 0 12px;
+  margin-top: 14px;
+}
+.pulse .rank[data-cols='3'] {
+  grid-template-columns: minmax(0, 1fr) repeat(3, minmax(3.45em, max-content));
+}
+.pulse .rank-row,
+.pulse .rank-labels {
+  grid-column: 1/-1;
+  display: grid;
+  grid-template-columns: subgrid;
+  align-items: center;
+  text-align: right;
+  font-size: 13px;
+}
+.pulse .rank-labels {
+  font-size: 12px;
+  color: var(--color-muted);
+  padding-bottom: 5px;
+}
+.pulse .rank-row {
+  padding: 2px 0;
+  line-height: 1.33;
+  color: var(--color-ink-2);
+}
+.pulse .rank-name {
+  position: relative;
+  text-align: left;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.pulse .rank-name span {
+  display: block;
+  position: relative;
+  padding: 8px 9px;
+  color: var(--color-ink);
+  font-weight: 490;
+}
+.pulse .rank-row span:nth-child(2) {
+  color: var(--color-ink);
+  font-weight: 550;
+}
+.pulse .rank-name i {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: color-mix(in srgb, var(--color-bar) 13%, transparent);
+  border-radius: 3px;
+}
+.pulse .rank-row:hover .rank-name i {
+  background: color-mix(in srgb, var(--color-bar) 21%, transparent);
+}
+.pulse .rank-row:hover .rank-name span,
+.pulse .traffic-line:hover strong {
+  color: var(--color-accent-2);
+}
+.pulse .rank-row small,
+.pulse .traffic-line small {
+  display: block;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--color-muted);
+  margin-top: 3px;
+}
+.pulse .rank-more {
+  padding: 9px 0 2px;
+}
+.pulse .pulse-empty {
+  font-size: 14px;
+  color: var(--color-muted);
+  padding: 18px 0;
+}
+.pulse .traffic-line {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 64px 45px;
+  font-size: 13px;
+  gap: 7px;
+  align-items: baseline;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--color-rule);
+}
+.pulse .traffic-line strong,
+.pulse .traffic-line b {
+  font-weight: 530;
+}
+.pulse .traffic-line > :nth-child(2) {
+  text-align: right;
+  color: var(--color-muted);
+  font-size: 12px;
+}
+.pulse .traffic-line b {
+  text-align: right;
+}
+.pulse .heat-grid {
+  margin: 18px 0;
+}
+.pulse .hour-row {
+  display: grid;
+  grid-template-columns: 32px repeat(24, minmax(0, 1fr));
+  align-items: center;
+  gap: 3px;
+  margin-bottom: 3px;
+}
+.pulse .hour-row span,
+.pulse .axis-hours {
+  font-size: 11px;
+  color: var(--color-muted);
+}
+.pulse .hour-row a,
+.pulse .hour-row i {
+  border-radius: 2px;
+  height: clamp(14px, 1.7cqi, 28px);
+  background: var(--color-paper-3);
+}
+.pulse .hour-row a:hover {
+  outline: 1px solid var(--color-ink);
+}
+.pulse .axis-hours {
+  margin: 7px 0 0 35px;
+  display: grid;
+  grid-template-columns: repeat(4, 1fr) auto;
+}
+.pulse .latest {
+  margin-top: 32px;
+}
+.pulse .latest .rank-head {
+  margin-bottom: 12px;
+}
+.pulse .log-tools {
+  margin-bottom: 15px;
+}
+.pulse .log-tools nav,
+.pulse .log-tools form,
+.pulse .filter-list a,
+.pulse .pager a {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.pulse .log-tools nav {
+  flex-wrap: wrap;
+  gap: 3px;
+}
+.pulse .log-tools nav a {
+  color: var(--color-muted);
+  font-size: 13px;
+  font-weight: 480;
+  padding: 7px 11px;
+  border-radius: 6px;
+}
+.pulse .log-tools nav a:hover,
+.pulse .log-tools [aria-current='page'] {
+  color: var(--color-ink);
+  background: var(--color-paper-3);
+}
+.pulse .log-tools form {
+  padding: 7px 10px;
+  color: var(--color-muted);
+  border: 1px solid var(--color-rule-2);
+  border-radius: 6px;
+  font-size: 13px;
+}
+.pulse .log-tools input {
+  color: var(--color-ink);
+  outline: none;
+}
+.pulse .log-tools form:focus-within {
+  outline: 2px solid var(--color-focus);
+}
+.pulse .filter-list {
+  gap: 8px;
+  margin-bottom: 18px;
+}
+.pulse .filter-list a {
+  padding: 4px 8px;
+  font-size: 12px;
+  border-radius: 5px;
+  background: var(--color-accent-wash);
+  color: var(--color-accent-2);
+  overflow-wrap: anywhere;
+}
+.pulse .filter-list a:last-child {
+  background: none;
+}
+.pulse .pager {
+  gap: 16px !important;
+}
+@container (max-width:1099px) {
+  .analytics-site > div:first-child {
+    gap: 12px;
+    padding-bottom: 10px;
+  }
+  .analytics-site > div:first-child nav {
+    width: 100%;
+    margin: 0;
+    padding-inline: 0;
+    border-bottom: 1px solid var(--color-rule);
+  }
+}
+@container (max-width:740px) {
+  .pulse .pulse-columns {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 24px;
+  }
+  .pulse .metrics button,
+  .pulse .pulse-totals a {
+    padding: 12px 8px;
+  }
+  .pulse .metric-number {
+    gap: 3px;
+  }
+}
+@container (max-width:540px) {
+  .analytics-site > div:first-child nav a {
+    padding-inline: 6px;
+  }
+  .pulse .metric-number {
+    font-size: 21px;
+    align-items: flex-start;
+    flex-direction: column;
+  }
+  .pulse .metrics button {
+    padding: 10px 3px;
+    overflow-wrap: anywhere;
+  }
+  .pulse .metric-name {
+    font-size: 11px;
+    min-height: 32px;
+    align-items: flex-start;
+  }
+  .pulse .pulse-totals a > span {
+    font-size: 12px;
+  }
+  .pulse .pulse-totals svg {
+    display: none;
+  }
+  .pulse .chart-bar {
+    gap: 8px;
+    font-size: 11px;
+  }
+  .pulse .chart-bar .sample-line {
+    width: 11px;
+  }
+  .pulse .plot-tick[data-mid] {
+    display: none;
+  }
+  .pulse .plot {
+    margin-left: 30px;
+  }
+  .pulse .period {
+    font-size: 12px;
+  }
+  .pulse .rank,
+  .pulse .rank[data-cols='3'] {
+    column-gap: 8px;
+  }
+  .pulse .rank[data-cols='3'] {
+    grid-template-columns: minmax(0, 1fr) repeat(3, minmax(2.35em, max-content));
+  }
+  .pulse .log-tools nav a {
+    padding: 6px 7px;
+  }
+  .pulse .log-tools form,
+  .pulse .log-tools input {
+    width: 100%;
+    min-width: 0;
+  }
+  .pulse .hour-row {
+    gap: 2px;
+  }
+}
+.pulse .period .active-scope,
+.pulse .period select {
+  margin: -4px 6px -4px 0;
+  max-width: min(64vw, 300px);
+  padding: 4px 6px;
+  border-radius: 5px;
+  color: var(--color-ink-2);
+  background-color: var(--color-paper-2);
+  font-size: 13px;
+}
+.pulse .period .active-scope {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-wrap: anywhere;
+  background: var(--color-accent-wash);
+  color: var(--color-accent-2);
+}
+.pulse .period .active-scope svg {
+  flex: none;
+}
+@container (max-width:540px) {
+  .analytics-site > div:first-child nav {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 0;
+  }
+  .analytics-site > div:first-child nav a {
+    font-size: clamp(11px, 3.6cqi, 13px);
+    justify-content: center;
+    padding: 0;
+    letter-spacing: -0.02em;
+  }
+  .analytics-site > div:first-child nav a > span {
+    bottom: 0;
+  }
+  .pulse .period select {
+    font-size: 12px;
+    width: 88px;
+  }
+  .pulse .period > div:first-child > span:last-child {
+    font-size: 11px;
+  }
+  .pulse .period .active-scope {
+    max-width: 100%;
+  }
+  .pulse .metric-name {
+    min-height: 16px;
+    font-size: clamp(9px, 3cqi, 11px);
+  }
+}

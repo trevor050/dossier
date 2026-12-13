@@ -5,6 +5,7 @@ import { visitTrail } from '../components/VisitDetail';
 import { Button, CopyButton, Empty, ErrorNote, LinkButton, ListSkeleton, Menu, Segmented, cx } from '../components/ui';
 import { useTasks } from '../lib/data';
 import { useOverview, useSiteVisits } from '../lib/api';
+import { dashboard } from '../lib/dashboard';
 import { delta, type Delta } from '../lib/delta';
 import { int, plural, secs } from '../lib/format';
 import { TZ, tomorrow, ago, day, dayTime, until } from '../lib/format';
@@ -14,11 +15,20 @@ import { patchQuery, useRoute } from '../lib/route';
 
 type Filter = 'all' | 'mine' | 'outreach' | 'inbox' | 'site';
 
+const filters: { value: Filter; label: string }[] = [
+  { value: 'all', label: 'All' },
+  { value: 'mine', label: 'Mine' },
+  { value: 'outreach', label: 'Outreach' },
+  { value: 'inbox', label: 'Inbox' },
+  { value: 'site', label: 'Site' },
+];
+const visibleFilters = filters.filter(({ value }) => value === 'outreach' || value === 'inbox' ? dashboard[value] : true);
+
 export function Today() {
   const { tasks, upcoming, loading, error, partial, refetch, graph } = useTasks();
   const local = useLocal();
   const route = useRoute();
-  const filter = (route.query.get('f') as Filter) || 'all';
+  const filter = visibleFilters.find(({ value }) => value === route.query.get('f'))?.value ?? 'all';
   const ownerOf = (t: Task) => local.tasks[t.id]?.owner ?? t.owner;
   const open = tasks.filter((t) => !isHidden(local.tasks[t.id]));
   const counts: Record<Filter, number> = {
@@ -52,13 +62,7 @@ export function Today() {
             label="Filter tasks"
             value={filter}
             onChange={(v) => patchQuery({ f: v === 'all' ? null : v })}
-            options={[
-              { value: 'all', label: 'All', count: counts.all },
-              { value: 'mine', label: 'Mine', count: counts.mine },
-              { value: 'outreach', label: 'Outreach', count: counts.outreach },
-              { value: 'inbox', label: 'Inbox', count: counts.inbox },
-              { value: 'site', label: 'Site', count: counts.site },
-            ]}
+            options={visibleFilters.map((item) => ({ ...item, count: counts[item.value] }))}
           />
         </div>
 
@@ -153,6 +157,12 @@ export function Today() {
   );
 }
 
+function taskHrefEnabled(href: string) {
+  if (/^#\/inbox(?:[/?]|$)/.test(href)) return dashboard.inbox;
+  if (/^#\/(outreach|org|person)(?:[/?]|$)/.test(href)) return dashboard.outreach;
+  return true;
+}
+
 export function TaskRow({ task: t, rank, state, me }: { task: Task; rank: number; state: TaskState | undefined; me: string }) {
   const [draft, setDraft] = useState(false);
   const [leaving, setLeaving] = useState(false);
@@ -163,7 +173,10 @@ export function TaskRow({ task: t, rank, state, me }: { task: Task; rank: number
     setLeaving(true);
     setTimeout(commit, 170);
   };
-  const primaryLink = !t.draft ? t.links[0] : undefined;
+  const links = t.links.filter((l) => taskHrefEnabled(l.href));
+  const primaryLink = !t.draft ? links[0] : undefined;
+  const whoHref = t.whoHref && taskHrefEnabled(t.whoHref) ? t.whoHref : null;
+  const crm = dashboard.outreach ? t.crm : null;
   const mailto = useMemo(() => (t.draft ? `mailto:${encodeURIComponent(t.draft.to ?? '')}?subject=${encodeURIComponent(t.draft.subject)}&body=${encodeURIComponent(t.draft.body)}` : null), [t.draft]);
   const when = t.kind === 'send_due' ? (t.due ? `due ${until(new Date(t.due).toISOString())}` : 'today') : t.group === 'site' ? null : ago(new Date(t.at).toISOString());
 
@@ -181,8 +194,8 @@ export function TaskRow({ task: t, rank, state, me }: { task: Task; rank: number
               <span className="font-semibold">{t.headline}</span>
             ) : (
               <>
-                {t.whoHref ? (
-                  <a href={t.whoHref} className="font-semibold hover:underline hover:decoration-rule-2 hover:underline-offset-3">
+                {whoHref ? (
+                  <a href={whoHref} className="font-semibold hover:underline hover:decoration-rule-2 hover:underline-offset-3">
                     {t.who}
                   </a>
                 ) : (
@@ -225,8 +238,8 @@ export function TaskRow({ task: t, rank, state, me }: { task: Task; rank: number
                 Draft
               </Button>
             )}
-            {t.crm && (
-              <LinkButton href={t.crm} external className="max-sm:hidden">
+            {crm && (
+              <LinkButton href={crm} external className="max-sm:hidden">
                 CRM
                 <ExternalLink size={13} aria-hidden />
               </LinkButton>
@@ -236,7 +249,7 @@ export function TaskRow({ task: t, rank, state, me }: { task: Task; rank: number
                 {primaryLink.label}
               </a>
             )}
-            {t.links
+            {links
               .filter((l) => l !== primaryLink)
               .map((l) => (
                 <LinkButton key={l.href} href={l.href} className="max-sm:hidden">
@@ -268,8 +281,8 @@ export function TaskRow({ task: t, rank, state, me }: { task: Task; rank: number
               items={[
                 { label: <MenuLabel icon={AlarmClock}>Snooze until tomorrow</MenuLabel>, onSelect: () => finish({ state: 'snoozed', until: tomorrow() }) },
                 { label: <MenuLabel icon={CircleSlash}>Not relevant</MenuLabel>, onSelect: () => finish({ state: 'dismissed' }) },
-                ...(t.crm ? [{ label: <MenuLabel icon={ExternalLink}>Open in CRM</MenuLabel>, onSelect: () => window.open(t.crm!, '_blank', 'noopener') }] : []),
-                ...t.links.map((l) => ({ label: l.label, onSelect: () => (location.hash = l.href.slice(1)) })),
+                ...(crm ? [{ label: <MenuLabel icon={ExternalLink}>Open in CRM</MenuLabel>, onSelect: () => window.open(crm, '_blank', 'noopener') }] : []),
+                ...links.map((l) => ({ label: l.label, onSelect: () => (location.hash = l.href.slice(1)) })),
               ]}
             />
           </div>
