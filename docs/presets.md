@@ -16,7 +16,17 @@ Dossier serves very different sites: a personal portfolio that sends named links
 
 "Off" means invisible: no dashboard tab, no setup step, no tracker bytes, no queries on the module's tables on hot paths, and its routes answer 404 rather than empty data. Database tables are shared and still created by `dossier migrate`.
 
-Tracker features are lazy too: form tracking, Web Vitals, error capture and chat hooks load as separate chunks only when their option is on, so a preset that does not use them ships none of their code. `npm run size` reports the gzipped tracker per preset.
+Tracker features are lazy too: form tracking, Web Vitals, error capture and chat hooks load as separate chunks only when their option is on, so a preset that does not use them ships none of their code. Error capture is on by default but its chunk is requested on the first error, so page loads without errors never fetch it; events from before a chunk loads are buffered and reported with their original time. Script-tag installs fetch chunks from the collector (`?asset=errors.js`), bundler installs through dynamic `import()`.
+
+`npm run size` reports the gzipped tracker per preset (CI fails when a preset exceeds its budget):
+
+| Preset | Core + every chunk it may load | First load (without on-demand chunks) | Budget |
+| --- | --- | --- | --- |
+| `personal`, `analytics` | 9,814 B | 8,803 B | 10,300 B |
+| `business` | 11,225 B | 10,214 B | 11,750 B |
+| `product` | 10,737 B | 9,726 B | 11,250 B |
+
+For comparison, the 0.5.1 tracker was a single 10,313 B script with every feature inline.
 
 ## Presets
 
@@ -68,7 +78,8 @@ A site with neither `preset` nor `modules` behaves exactly as in 0.5.1: every mo
 | `resolveModules(settings)` | Modules on for a site's stored settings (preset, then `modules`, relay from `ingest`) |
 | `parseModules(value)` | Validate a `modules` value (object or JSON string) |
 | `withPresetDefaults(settings)` | Stored settings over the preset's defaults |
-| `trackerChunks(tracker)` | Tracker chunks a set of tracker options loads (the size budget measures exactly these) |
+| `trackerChunks(tracker)` | Tracker chunks a set of tracker options may load (the size budget measures exactly these) |
+| `ON_DEMAND_CHUNKS` | Chunks requested only when first needed (`errors`), left out of the first-load figure |
 | `trackerSnippet(name, endpoint?)` | The install snippet for a preset |
 
 `dossier init --preset <name>` builds on these definitions.
