@@ -1,0 +1,29 @@
+/* Styles for the embed's shadow root: the app's styles (fonts excluded, the host's font is used),
+   view stylesheets imported from JS (vite.embed.config.ts empties those imports), then the embed root.
+   scope-css.ts rewrites the compiled CSS for the shadow root at build time. */
+@import '../styles.css';
+@import '../analytics.css';
+
+@layer dossier-reset {
+  /* Nothing inherited from the host page reaches the UI except custom properties. */
+  .dossier-embed {
+    all: initial;
+    display: block;
+    container-type: inline-size;
+  }
+}
+
+.dossier-main {
+  padding: var(--dossier-padding, 20px 16px 32px);
+}
+@media (width >= 48rem) {
+  .dossier-main {
+    padding: var(--dossier-padding, 24px 24px 40px);
+  }
+}
+
+/* Tab bars scroll sideways (overflow-x: auto), which clips an outset focus ring: draw it inside. */
+.dossier-embed nav a:focus-visible,
+.dossier-embed [role='radiogroup'] :focus-visible {
+  outline-offset: -2px;
+}

@@ -36,6 +36,7 @@ function resolveMe() {
   setMe(me, accessName);
 }
 export function loadAccessIdentity() {
+  if (__DOSSIER_EMBED__) return;
   fetch('/cdn-cgi/access/get-identity', { credentials: 'same-origin' })
     .then((r) => (r.ok ? r.json() : null))
     .then((j: { name?: unknown } | null) => {
@@ -44,18 +45,33 @@ export function loadAccessIdentity() {
     .catch(() => { /* not behind Access: the server's match stands */ });
 }
 
-export const fixtureMode: 'off' | 'demo' | 'worst' | 'empty' = (() => {
-  const p = new URLSearchParams(location.search).get('fixtures');
-  if (p === 'worst' || p === 'empty') return p;
-  if (p === '1' || p === 'demo' || import.meta.env.VITE_FIXTURES === '1') return 'demo';
-  return 'off';
-})();
+export const fixtureMode: 'off' | 'demo' | 'worst' | 'empty' = __DOSSIER_EMBED__
+  ? 'off'
+  : (() => {
+      const p = new URLSearchParams(location.search).get('fixtures');
+      if (p === 'worst' || p === 'empty') return p;
+      if (p === '1' || p === 'demo' || import.meta.env.VITE_FIXTURES === '1') return 'demo';
+      return 'off';
+    })();
 
-export const SITE = new URLSearchParams(location.search).get('site') ?? import.meta.env.VITE_SITE ?? document.querySelector<HTMLMetaElement>('meta[name="dossier-default-site"]')?.content ?? 'default';
+export let SITE: string = __DOSSIER_EMBED__
+  ? 'default'
+  : new URLSearchParams(location.search).get('site') ?? import.meta.env.VITE_SITE ?? document.querySelector<HTMLMetaElement>('meta[name="dossier-default-site"]')?.content ?? 'default';
 export const ATTIO_URL: string | null = import.meta.env.VITE_ATTIO_URL ?? null;
 
+/**
+ * Embed mode (`@trevor050/dossier/embed`): the host owns the network. Every request is
+ * `fetcher(route, { site, ...params })`; the host proxies it to the admin API (`?api=<route>&...params`).
+ */
+export type Fetcher = (route: string, params: Record<string, string>) => Promise<unknown>;
+let hostFetcher: Fetcher | null = null;
+export function configureEmbedClient(site: string, fetcher: Fetcher) {
+  SITE = site;
+  hostFetcher = fetcher;
+}
+
 /** Same-origin admin API. In production Dossier serves this app at its admin path. */
-const BASE = import.meta.env.DEV ? '/api/admin' : location.pathname;
+const base = () => (import.meta.env.DEV ? '/api/admin' : location.pathname);
 
 export class ApiError extends Error {
   constructor(
@@ -72,19 +88,40 @@ export async function get<T>(route: string, params: Record<string, string | numb
     await new Promise((r) => setTimeout(r, 180));
     return fixture(route, params, fixtureMode) as T;
   }
-  const q = new URLSearchParams({ api: route, site: SITE });
-  for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== '') q.set(k, String(v));
-  const res = await fetch(`${BASE}?${q}`, { credentials: 'same-origin' });
-  if (!res.ok) {
-    const body = await res.text().catch(() => '');
-    throw new ApiError(res.status, res.status === 401 ? 'Signed out' : body.slice(0, 160) || res.statusText);
-  }
-  const data = await res.json();
+  const q: Record<string, string> = { site: SITE };
+  for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== '') q[k] = String(v);
+  const data = __DOSSIER_EMBED__ ? await viaHost(route, q) : await sameOrigin(route, q);
   const tz = data.timezone || data.tz || data.window?.tz;
   if (tz) configureTimezone(tz);
   if (data.page_groups)configurePages(data.page_groups);
   if (data.team) { configureTeam(data.team, data.site_name ?? ''); serverMe = data.me ?? null; resolveMe(); }
   return data as T;
+}
+
+type Json = any;
+
+async function sameOrigin(route: string, q: Record<string, string>): Promise<Json> {
+  const res = await fetch(`${base()}?${new URLSearchParams({ api: route, ...q })}`, { credentials: 'same-origin' });
+  if (!res.ok) {
+    const body = await res.text().catch(() => '');
+    throw new ApiError(res.status, res.status === 401 ? 'Signed out' : body.slice(0, 160) || res.statusText);
+  }
+  return res.json();
+}
+
+/** The host's fetcher; a rejection with a numeric `status` becomes an ApiError like a failed fetch. */
+async function viaHost(route: string, q: Record<string, string>): Promise<Json> {
+  if (!hostFetcher) throw new ApiError(0, 'Dossier embed is not mounted.');
+  let data: unknown;
+  try {
+    data = await hostFetcher(route, q);
+  } catch (err) {
+    const status = typeof (err as { status?: unknown } | null)?.status === 'number' ? (err as { status: number }).status : 0;
+    const message = err instanceof Error ? err.message : String(err);
+    throw new ApiError(status, status === 401 ? 'Signed out' : message.slice(0, 160) || 'Request failed');
+  }
+  if (!data || typeof data !== 'object') throw new ApiError(0, `No data for ${route}.`);
+  return data;
 }
 
 const STALE = 60_000;
@@ -181,7 +218,8 @@ export const useServerTasks = () => useQuery({queryKey:['tasks',SITE],enabled:fi
 },staleTime:5000,refetchInterval:10000});
 
 export async function postTask(id:string,patch:TaskPatch) {
-  const res=await fetch(`${BASE}?${new URLSearchParams({api:'task',site:SITE})}`,{method:'POST',credentials:'same-origin',headers:{'content-type':'application/json'},
+  if (__DOSSIER_EMBED__) throw new ApiError(403,'The embedded dashboard is read-only.');
+  const res=await fetch(`${base()}?${new URLSearchParams({api:'task',site:SITE})}`,{method:'POST',credentials:'same-origin',headers:{'content-type':'application/json'},
     body:JSON.stringify({id,...patch})});
   if (!res.ok) throw new ApiError(res.status,'Could not save task state. Your change was rolled back.');
 }
