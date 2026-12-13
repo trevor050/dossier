@@ -2,12 +2,13 @@ import { getConfig, MIN_ADMIN_TOKEN_LENGTH, type DossierConfig } from '../server
 import { databaseUrl, type Db } from '../server/db.js';
 import { appliedMigrations, LATEST_MIGRATION, MIGRATIONS, PrereleaseSchemaError, assertSchemaReady } from '../server/migrations.js';
 import { getSettings } from '../server/retention.js';
-import { DEFAULT_SITE, invalidateSites, loadSites, moduleOn, siteModules, type Site } from '../server/sites.js';
+import { DEFAULT_SITE, hostMatches, invalidateSites, loadSites, moduleOn, siteModules, type Site } from '../server/sites.js';
 import { checkSetting, SETTING_KEYS } from '../schemas/site-settings.js';
 import { suggest } from '../schemas/validator.js';
 import { alertsMode } from '../server/alerts/engine.js';
 import { CliError, EXIT, collectUrl, formatChecks, isPgliteUrl, openDb, parseArgs, type Check } from './common.js';
 import { metricsChecks, relayChecks } from './doctor-modules.js';
+import { privacyUpgradeChanges } from './upgrade-notices.js';
 import { privacyOf } from './site-agent.js';
 
 const USAGE = `Usage: dossier doctor [--site <id>] [--url <collector url>] [--offline] [--json]
@@ -18,6 +19,9 @@ Checks an install and says what to change. Exit code 0 when no check failed, 1 w
   --site <id>    check one site (default: every site)
   --url <u>      the collector URL to probe (default: DOSSIER_COLLECT_URL, or DOSSIER_PUBLIC_URL + /api/collect)
   --offline      skip network checks (collector reachability, CORS, page CSP)
+  --page-url <u> a page of the site to probe for CORS and CSP, comma separated (default: the root
+                 of each listed host; env DOSSIER_PAGE_URL). Use it for a page on another port or
+                 path, e.g. http://localhost:3000/contact
 
 Check ids are stable: database.*, auth.*, env.*, retention, collector.*, site.<id>.*`;
 
@@ -28,6 +32,8 @@ export type DoctorOptions = {
   siteId?: string;
   url?: string | null;
   offline?: boolean;
+  /** Pages to probe for CORS and CSP instead of the root of each listed host. */
+  pageUrls?: string[];
   env?: NodeJS.ProcessEnv;
   fetch?: Fetcher;
 };
@@ -106,6 +112,15 @@ async function siteChecks(db: Db, site: Site, raw: Record<string, unknown>, conf
   const privacy = privacyOf(site);
   const relay = privacy.ingest === 'relay';
 
+  const upgrade = privacyUpgradeChanges(site);
+  if (upgrade.length) {
+    checks.push({
+      id: `${p}.upgrade.privacy`,
+      status: 'info',
+      message: `0.6 privacy changes for this site: ${upgrade.join('; ')}`,
+      data: { changes: upgrade },
+    });
+  }
   if (relay) checks.push(...(await relayChecks(db, site)));
   else if (site.id === DEFAULT_SITE) {
     const hosts = [...site.hosts, ...config.allowedHosts];
@@ -217,7 +232,7 @@ export function cspProblems(csp: string, pageOrigin: string, collectorOrigin: st
   return out;
 }
 
-async function networkChecks(sites: Site[], url: string, config: DossierConfig, doFetch: Fetcher): Promise<Check[]> {
+async function networkChecks(sites: Site[], url: string, config: DossierConfig, doFetch: Fetcher, pageUrls: string[] = []): Promise<Check[]> {
   const checks: Check[] = [];
   const get = (u: string, init?: RequestInit) => doFetch(u, { ...init, redirect: 'manual', signal: AbortSignal.timeout(8000) });
   let collectorOrigin: string;
@@ -238,46 +253,79 @@ async function networkChecks(sites: Site[], url: string, config: DossierConfig, 
     checks.push({ id: 'collector.script', status: 'fail', message: `cannot reach ${url}: ${err instanceof Error ? err.message : err}`, fix: 'Deploy first, or pass --url, or use --offline to skip network checks.' });
     return checks;
   }
-  for (const site of sites) {
-    const privacy = privacyOf(site);
-    if (privacy.ingest === 'relay') continue;
-    const hosts = site.id === DEFAULT_SITE ? [...site.hosts, ...config.allowedHosts] : site.hosts;
-    for (const host of hosts.filter((h) => !h.startsWith('*.')).slice(0, 5)) {
-      const origin = /^(localhost|127\.)/.test(host) ? `http://${host}` : `https://${host}`;
-      const id = `site.${site.id}.origin.${host}`;
+  // Pages to probe: the given page URLs (any port or path), else the root of each listed host.
+  const probes: Array<{ site: Site; host: string; page: URL }> = [];
+  if (pageUrls.length) {
+    for (const raw of pageUrls) {
+      let page: URL;
       try {
-        const res = await get(url, { method: 'OPTIONS', headers: { origin, 'access-control-request-method': 'POST' } });
-        const acao = res.headers.get('access-control-allow-origin');
-        checks.push(
-          origin === collectorOrigin || (res.status === 204 && acao === origin)
-            ? { id, status: 'pass', message: `collector accepts browser events from ${origin}` }
-            : {
-                id,
-                status: 'fail',
-                message: `collector refused a preflight from ${origin} (${res.status}${acao ? `, allow-origin ${acao}` : ''})`,
-                fix: `The deployed collector does not list ${host} for site "${site.id}": apply the site config against the database the deployment uses, and wait 30 s for its cache.`,
-              },
-        );
-      } catch (err) {
-        checks.push({ id, status: 'warn', message: `preflight failed: ${err instanceof Error ? err.message : err}` });
-      }
-      try {
-        const page = await get(`${origin}/`);
-        const csp = page.headers.get('content-security-policy');
-        const problems = csp ? cspProblems(csp, origin, collectorOrigin) : [];
-        checks.push(
-          problems.length
-            ? {
-                id: `site.${site.id}.csp.${host}`,
-                status: 'fail',
-                message: `${origin}/ sends a Content-Security-Policy whose ${problems.join(' and ')} does not allow ${collectorOrigin}`,
-                fix: `Add ${collectorOrigin} to ${problems.join(' and ')} in the site's CSP, or serve the collector from the site's own origin (proxy /api/collect).`,
-              }
-            : { id: `site.${site.id}.csp.${host}`, status: 'pass', message: csp ? 'page CSP allows the collector' : 'page sends no CSP header' },
-        );
+        page = new URL(raw);
       } catch {
-        checks.push({ id: `site.${site.id}.csp.${host}`, status: 'skip', message: `could not load ${origin}/ to read its CSP` });
+        checks.push({ id: 'page_url', status: 'fail', message: `not a URL: ${raw}`, fix: 'Pass --page-url http(s)://host[:port]/path' });
+        continue;
       }
+      const host = page.host.toLowerCase();
+      const site = sites.find((s) => (s.id === DEFAULT_SITE ? [...s.hosts, ...config.allowedHosts] : s.hosts).some((h) => hostMatches(h, host)));
+      if (!site) {
+        checks.push({
+          id: `page_url.${host}`,
+          status: 'fail',
+          message: `no site lists ${host}${page.port ? ' (hosts match with their port)' : ''}`,
+          fix: `Add "${host}" to the site's hosts in dossier/site.json and run dossier site apply.`,
+        });
+        continue;
+      }
+      if (privacyOf(site).ingest !== 'relay') probes.push({ site, host, page });
+    }
+  } else {
+    for (const site of sites) {
+      if (privacyOf(site).ingest === 'relay') continue;
+      const hosts = site.id === DEFAULT_SITE ? [...site.hosts, ...config.allowedHosts] : site.hosts;
+      for (const host of hosts.filter((h) => !h.startsWith('*.')).slice(0, 5)) {
+        probes.push({ site, host, page: new URL(/^(localhost|127\.)/.test(host) ? `http://${host}/` : `https://${host}/`) });
+      }
+    }
+  }
+  for (const { site, host, page } of probes) {
+    const origin = page.origin;
+    const id = `site.${site.id}.origin.${host}`;
+    try {
+      const res = await get(url, { method: 'OPTIONS', headers: { origin, 'access-control-request-method': 'POST' } });
+      const acao = res.headers.get('access-control-allow-origin');
+      checks.push(
+        origin === collectorOrigin || (res.status === 204 && acao === origin)
+          ? { id, status: 'pass', message: `collector accepts browser events from ${origin}` }
+          : {
+              id,
+              status: 'fail',
+              message: `collector refused a preflight from ${origin} (${res.status}${acao ? `, allow-origin ${acao}` : ''})`,
+              fix: `The deployed collector does not list ${host} for site "${site.id}": apply the site config against the database the deployment uses, and wait 30 s for its cache.`,
+            },
+      );
+    } catch (err) {
+      checks.push({ id, status: 'warn', message: `preflight failed: ${err instanceof Error ? err.message : err}` });
+    }
+    try {
+      const res = await get(page.href);
+      const csp = res.headers.get('content-security-policy');
+      const problems = csp ? cspProblems(csp, origin, collectorOrigin) : [];
+      checks.push(
+        problems.length
+          ? {
+              id: `site.${site.id}.csp.${host}`,
+              status: 'fail',
+              message: `${page.href} sends a Content-Security-Policy whose ${problems.join(' and ')} does not allow ${collectorOrigin}`,
+              fix: `Add ${collectorOrigin} to ${problems.join(' and ')} in the site's CSP, or serve the collector from the site's own origin (proxy /api/collect).`,
+            }
+          : { id: `site.${site.id}.csp.${host}`, status: 'pass', message: csp ? `${page.href}: CSP allows the collector` : `${page.href} sends no CSP header` },
+      );
+    } catch {
+      checks.push({
+        id: `site.${site.id}.csp.${host}`,
+        status: 'skip',
+        message: `could not load ${page.href} to read its CSP`,
+        fix: 'If the site runs on another port or path, pass it: --page-url http://host:port/path (or DOSSIER_PAGE_URL).',
+      });
     }
   }
   return checks;
@@ -368,7 +416,7 @@ export async function runDoctor(opts: DoctorOptions = {}): Promise<Check[]> {
         message: 'no collector URL to probe',
         fix: 'Pass --url https://<host>/api/collect, or set DOSSIER_PUBLIC_URL / DOSSIER_COLLECT_URL, to check reachability, CORS and CSP.',
       });
-    } else checks.push(...(await networkChecks(sites, target, config, opts.fetch ?? fetch)));
+    } else checks.push(...(await networkChecks(sites, target, config, opts.fetch ?? fetch, opts.pageUrls ?? splitList(env.DOSSIER_PAGE_URL))));
   } catch (err) {
     if (err instanceof PrereleaseSchemaError) checks.push({ id: 'database.migrations', status: 'fail', message: err.message, fix: 'Recreate the database, then dossier migrate.' });
     else throw err;
@@ -388,13 +436,18 @@ function redactUrl(url: string): string {
   }
 }
 
+function splitList(v: string | undefined): string[] {
+  return (v ?? '').split(',').map((x) => x.trim()).filter(Boolean);
+}
+
 export async function doctorCommand(argv: string[]): Promise<number> {
-  const args = parseArgs(argv, { booleans: ['offline'], strings: ['site', 'url'] }, USAGE);
+  const args = parseArgs(argv, { booleans: ['offline'], strings: ['site', 'url', 'page-url'] }, USAGE);
   if (args.bool('help')) {
     console.log(USAGE);
     return EXIT.ok;
   }
-  const checks = await runDoctor({ siteId: args.str('site'), url: args.str('url'), offline: args.bool('offline') });
+  const pageUrls = args.str('page-url');
+  const checks = await runDoctor({ siteId: args.str('site'), url: args.str('url'), offline: args.bool('offline'), ...(pageUrls ? { pageUrls: splitList(pageUrls) } : {}) });
   const failed = checks.filter((c) => c.status === 'fail');
   const environment = failed.some((c) => c.id === 'database.url' || c.id === 'database.reachable');
   if (args.json) console.log(JSON.stringify({ ok: !failed.length, checks }, null, 2));

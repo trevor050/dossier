@@ -37,7 +37,7 @@ A site with signed-in users on the same origin is `product`, whatever its size: 
 | Vercel + Neon | The site already deploys on Vercel | `https://<site>/api/collect` (`init --vercel` adds `api/collect.ts` and `api/admin.ts`; `vercel integration add neon` creates the database) |
 | Docker + Postgres | There is a server or VPS | `docker compose up -d` with the repo's `docker-compose.yml`; the container runs `serve --migrate` |
 | Cloud Run + Cloud SQL | The backend runs on Google Cloud, typical for `product` | The repo's `Dockerfile` as a Cloud Run service (`serve --migrate`), `DATABASE_URL` pointing at Cloud SQL, IAM-only invocation; the backend sends a Google ID token in `Authorization` and the site key in `X-Dossier-Key` |
-| Local trial | Before choosing, or to prove the config on this machine | `DATABASE_URL=pglite:./.dossier/db`, `npx dossier serve` on `http://localhost:8787/api/collect`. PGlite serves one process: stop `serve` before any other `dossier` command, and verify with `--in-process` |
+| Local trial | Before choosing, or to prove the config on this machine | `DATABASE_URL=pglite:./.dossier/db`, `npx dossier serve` on `http://localhost:8787/api/collect`, and the site's local address as its host with the port (`--host localhost:3000`). PGlite serves one process: stop `serve` before any other `dossier` command, and verify with `--in-process` |
 
 Docs: `setup.md` (Vercel), `self-host.md` (Docker, Cloud Run as an isolated relay instance). Check: you can state the collector URL the deployment will have.
 
@@ -116,7 +116,7 @@ Deploy with the environment from step 6, then:
 npx dossier doctor --site <id> --json
 ```
 
-Doctor reads `DOSSIER_COLLECT_URL`, else derives the collector from `DOSSIER_PUBLIC_URL`, and probes it: the tracker script, CORS for each host, each page's CSP. Check: exit 0. Each failed check carries a `fix`; apply it and run doctor again. `warn` lines (no path policy on a relay site, a metric never received) are worth fixing before calling the install done.
+Doctor reads `DOSSIER_COLLECT_URL`, else derives the collector from `DOSSIER_PUBLIC_URL`, and probes it: the tracker script, CORS for each host, each page's CSP. It loads the root of each host; `--page-url http://localhost:3000/contact` probes a specific page instead. `info` lines such as `site.<id>.upgrade.privacy` list behavior that changed in 0.6; read them, nothing needs fixing. Check: exit 0. Each failed check carries a `fix`; apply it and run doctor again. `warn` lines (no path policy on a relay site, a metric never received) are worth fixing before calling the install done.
 
 ## 10. Verify end to end
 

@@ -60,6 +60,30 @@ exports.telemetry = onRequest({ secrets: ['DOSSIER_SERVER_KEY'] }, async (req, r
 
 Resolve authentication before forwarding. Keep host account identifiers and personal data out of URLs, referrers, error strings and custom event properties. `forward()` returns `{ sent, reason? }`, refuses redirects, and retries once on 5xx or 429 within the same timeout. A 429 retry waits 100 ms. When `reason` is `'invalid'`, the result includes a machine-readable `detail` such as `body_json`, `body_ids`, or `content_type`. Relay validation failures from the collector use JSON with `error: 'invalid'` and a `detail` such as `ids` or `enrichment`. Record failure counts without recording request bodies.
 
+### Test the relay by hand
+
+`dossier verify --site <id> --json` with `DOSSIER_SERVER_KEY` set sends a complete test visit through `createRelay` and deletes it afterwards; use it first. To exercise your own forwarding code, call `forward()` with the smallest body the collector stores, one landing (`visit`) event:
+
+<!-- minimal-body -->
+```js
+const body = JSON.stringify({
+  vid: 'manual-test-visitor',
+  sid: 'manual-test-session',
+  page: '/pricing',
+  events: [{ type: 'visit', ts: new Date().toISOString(), seq: 0, data: { path: '/pricing', title: 'Pricing' } }],
+});
+const result = await relay.forward(body, {
+  ip: '192.0.2.10', // a documentation address, never a real visitor
+  userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+});
+// { sent: true }
+```
+
+- `vid` and `sid` are 6 to 128 characters of `A-Z a-z 0-9 _ -` (`detail: 'body_ids'` otherwise). The SDK replaces them with relay-derived ids, so any valid value works.
+- `page` must pass the path policy (`reason: 'path'` otherwise) and is where the visit lands. A `ts` older than a day or more than five minutes ahead is replaced by the arrival time.
+- Use a browser user agent: tool user agents (curl, headless browsers) are stored as bot visits, which the dashboard hides by default.
+- The visit shows under the site's visits within a few seconds and stays until retention prunes it (`verify` deletes its own), so send hand-made visits to a staging site when that matters.
+
 ### Invoke a Cloud Run service that requires IAM
 
 Grant the telemetry backend’s runtime service account `roles/run.invoker` on the Dossier service. Install `google-auth-library` v10 or later in the host backend and use the service’s Cloud Run URL as the ID token audience, without the collector path. The client uses the runtime’s Application Default Credentials and refreshes its token when needed. [Cloud Run service-to-service authentication](https://docs.cloud.google.com/run/docs/authenticating/service-to-service)

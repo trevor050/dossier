@@ -39,7 +39,7 @@ Check: `npx dossier validate dossier/site.json` prints `ok`. Every key and value
 
 ## 3. Run Dossier
 
-To try the whole flow on this machine first, skip Docker: `DATABASE_URL=pglite:./.dossier/db`, `DOSSIER_PUBLIC_URL=http://localhost:8787`, run `npx dossier migrate`, `site apply` and `site key`, then `npx dossier serve` and your site with `--host localhost` in the config. PGlite serves one process: stop `serve` before other `dossier` commands, and run `verify --in-process`.
+To try the whole flow on this machine first, skip Docker: `DATABASE_URL=pglite:./.dossier/db`, `DOSSIER_PUBLIC_URL=http://localhost:8787`, run `npx dossier migrate`, `site apply` and `site key`, then `npx dossier serve` and your site, with the site's local address including its port as the host (`--host localhost:3000`; hosts match with their port). PGlite serves one process: stop `serve` before other `dossier` commands, and run `verify --in-process`.
 
 For production:
 

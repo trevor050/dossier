@@ -1,8 +1,10 @@
+import { readFileSync } from 'node:fs';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { Check } from '../src/cli/common.js';
 import { runDoctor } from '../src/cli/doctor.js';
 import { runVerify } from '../src/cli/verify.js';
 import { relayTestPage, VERIFY_SOURCE } from '../src/cli/verify-modules.js';
+import { createRelay } from '../src/relay.js';
 import { createCollectHandler } from '../src/server/collect.js';
 import { clearSaltCache } from '../src/server/cookieless.js';
 import { createPgliteDb, type Db } from '../src/server/db.js';
@@ -130,6 +132,31 @@ describe('verify: relay sites', () => {
     const refusing = (async () => new Response('', { status: 500 })) as typeof fetch;
     const r = await runVerify({ db, siteId: 'relay', url: 'https://collector.example/api/collect', serverKey: keys.relay, fetch: refusing, waitMs: 0 });
     expect(byId(r.checks, 'verify.accepted')).toMatchObject({ status: 'fail', message: expect.stringContaining('http') });
+  });
+
+  it('the minimal relay body in docs/relay.md is accepted and stored', async () => {
+    const doc = readFileSync(new URL('../docs/relay.md', import.meta.url), 'utf8');
+    const block = /<!-- minimal-body -->\s*```js\n([\s\S]*?)```/.exec(doc)?.[1];
+    expect(block).toBeTruthy();
+    const json = /const body = JSON\.stringify\((\{[\s\S]*?\})\);/.exec(block!)?.[1];
+    const body = Function(`return (${json});`)() as { page: string };
+    const handler = createCollectHandler({ db });
+    const relay = createRelay({
+      url: 'https://dossier.example/api/collect',
+      serverKey: keys.relay,
+      site: 'relay',
+      dailySalt: () => Buffer.alloc(32, 7),
+      paths: { allow: ['/', '/pricing', '/blog/**'] },
+      fetch: ((u: string | URL | Request, init?: RequestInit) => handler(new Request(String(u), init))) as typeof fetch,
+    });
+    const ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+    expect(await relay.forward(JSON.stringify(body), { ip: '192.0.2.10', userAgent: ua })).toEqual({ sent: true });
+    const { rows } = await db.query<{ n: number; vid: string }>(
+      `SELECT count(*)::int AS n, min(s.vid) AS vid FROM events e JOIN sessions s ON s.sid = e.sid WHERE e.site_id = 'relay' AND e.type = 'visit' AND e.page = $1`,
+      [body.page],
+    );
+    expect(rows[0]!.n).toBe(1);
+    expect(rows[0]!.vid).toMatch(/^cl_/);
   });
 
   it('relayTestPage: picks a page the path policy accepts', async () => {

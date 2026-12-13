@@ -140,6 +140,43 @@ describe('dossier doctor', () => {
     expect(good.filter((c) => c.status === 'fail')).toEqual([]);
   });
 
+  it('collector.*: probes the port a host carries, and the exact pages given with --page-url', async () => {
+    await createSite(db, { id: 'local', hosts: ['localhost:3000'], settings: { persist: 'none' } });
+    invalidateSites(db);
+    const seen: Array<{ url: string; origin?: string }> = [];
+    const fake = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      if (url === 'https://dossier.example/api/collect' && (init?.method ?? 'GET') === 'GET') return new Response('x', { status: 200, headers: { 'content-type': 'application/javascript' } });
+      if (init?.method === 'OPTIONS') {
+        const origin = (init.headers as Record<string, string>).origin!;
+        seen.push({ url, origin });
+        return new Response(null, { status: 204, headers: { 'access-control-allow-origin': origin } });
+      }
+      seen.push({ url });
+      return new Response('<html>', { status: 200, headers: { 'content-security-policy': "default-src 'self'" } });
+    }) as typeof fetch;
+
+    const byHost = await runDoctor({ db, env: baseEnv, siteId: 'local', fetch: fake });
+    expect(seen).toEqual([{ url: 'https://dossier.example/api/collect', origin: 'http://localhost:3000' }, { url: 'http://localhost:3000/' }]);
+    expect(byId(byHost, 'site.local.csp.localhost:3000')).toMatchObject({ status: 'fail', message: expect.stringContaining('http://localhost:3000/') });
+
+    seen.length = 0;
+    const byPage = await runDoctor({ db, env: baseEnv, siteId: 'local', fetch: fake, pageUrls: ['http://localhost:3000/contact', 'http://localhost:4000/'] });
+    expect(seen).toEqual([{ url: 'https://dossier.example/api/collect', origin: 'http://localhost:3000' }, { url: 'http://localhost:3000/contact' }]);
+    expect(byId(byPage, 'site.local.origin.localhost:3000')!.status).toBe('pass');
+    expect(byId(byPage, 'page_url.localhost:4000')).toMatchObject({ status: 'fail', fix: expect.stringContaining('"localhost:4000"') });
+  });
+
+  it('site.<id>.upgrade.privacy: lists the 0.6 privacy changes that apply to a native site', async () => {
+    const checks = await runDoctor({ db, env: baseEnv, siteId: 'blog', offline: true });
+    expect(byId(checks, 'site.blog.upgrade.privacy')).toMatchObject({
+      status: 'info',
+      message: expect.stringContaining('persist=none now forces native analytics to be cookieless'),
+    });
+    const changes = (byId(checks, 'site.blog.upgrade.privacy')!.data as { changes: string[] }).changes;
+    expect(changes.some((c) => c.startsWith('GPC and DNT'))).toBe(true);
+  });
+
   it('cspProblems: reads default-src as the fallback and accepts host sources', () => {
     expect(cspProblems("default-src 'self'", 'https://a.example', 'https://a.example')).toEqual([]);
     expect(cspProblems("default-src 'self'", 'https://a.example', 'https://d.example')).toEqual(['script-src', 'connect-src']);
