@@ -138,7 +138,9 @@ export function ruleMoments(rule: RuleRow, moments: readonly Moment[], now: numb
     seen.add(m.key);
     if (t.subjects === 'named' && !m.named) continue;
     if (!passes(spec.conditions, m)) continue;
-    const urgent = t.urgent ?? (t.subjects === 'named' ? false : m.urgent);
+    // Metric thresholds and staleness share moments across rules with the same trigger; each rule's own severity decides urgency.
+    const own = t.type === 'metric' || t.type === 'metric_stale' ? t.severity === 'critical' : m.urgent;
+    const urgent = t.urgent ?? (t.subjects === 'named' ? false : own);
     out.push({ ...m, urgent, force: t.force ?? (t.subjects === 'named' ? false : m.force || urgent) });
   }
   return out;
@@ -455,7 +457,7 @@ export async function runAlerts(db: Db, opts: EngineOptions = {}): Promise<RunSu
       const triggers = rules.flatMap((r) => r.spec.triggers);
       const windowHours = Math.max(...rules.map((r) => r.spec.window_hours));
       const { moments, ctx } = await detectMoments(db, site, { now, windowHours, triggers });
-      moments.push(...(await metricMoments(db, site, triggers, now)));
+      moments.push(...(await metricMoments(db, site, triggers, now, windowHours)));
       const results: RuleRunResult[] = [];
       for (const rule of rules) {
         results.push(await runRule(db, site, rule, moments, ctx, { now, env, mode, fetch: fetchFn, dashboard: dashboardFor(env, opts.dashboard) }));
@@ -481,7 +483,7 @@ export async function testRule(db: Db, site: Site, ruleId: string, opts: EngineO
   const env = opts.env ?? process.env;
   const now = opts.now ?? Date.now();
   const { moments, ctx } = await detectMoments(db, site, { now, windowHours: rule.spec.window_hours, triggers: rule.spec.triggers });
-  moments.push(...(await metricMoments(db, site, rule.spec.triggers, now)));
+  moments.push(...(await metricMoments(db, site, rule.spec.triggers, now, rule.spec.window_hours)));
   const ms = ruleMoments(rule, moments, now).sort((a, b) => b.at - a.at);
   const dashboard = dashboardFor(env, opts.dashboard);
   let msg: Message | null = null;

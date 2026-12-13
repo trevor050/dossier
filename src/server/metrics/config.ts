@@ -8,6 +8,7 @@ import {
   parseBoardsDoc,
   parseMetricsFile,
   parseSignalKindsFile,
+  pinRegistry,
   registryOf,
   type Board,
   type MetricRegistry,
@@ -37,37 +38,13 @@ export function boardProblems(boards: Board[], metrics: MetricRegistry, kinds: S
   }
 }
 
-/**
- * Pin each metric's time zone and grain. A new metric takes the site's time zone unless the file
- * names one; an existing metric keeps its zone and grain (stored buckets were cut with them), and
- * a file that tries to change either is refused: define a new metric instead.
- */
-function pin(next: MetricRegistry, current: MetricRegistry, siteTz: string): MetricRegistry {
-  for (const [name, def] of Object.entries(next)) {
-    const old = current[name];
-    if (old) {
-      const zone = old.timezone ?? siteTz;
-      if (def.timezone && def.timezone !== zone) {
-        throw new MetricConfigError(`metrics.${name}.timezone: is ${zone} and cannot change (stored days were cut in it); define a new metric for ${def.timezone}`);
-      }
-      if (def.grain !== old.grain) {
-        throw new MetricConfigError(`metrics.${name}.grain: is ${old.grain} and cannot change (stored buckets were cut with it); define a new metric`);
-      }
-      def.timezone = zone;
-    } else {
-      def.timezone ??= siteTz;
-    }
-  }
-  return next;
-}
-
 export type DefineResult = { metrics: number; signal_kinds: number; warnings: string[] };
 
 /** Replace the site's registry and/or signal kinds (whichever the file has). `dryRun` validates only. */
 export async function defineMetrics(db: Db, siteId: string, raw: unknown, opts: { dryRun?: boolean } = {}): Promise<DefineResult> {
   const site = await siteOrThrow(db, siteId);
   const file = parseMetricsFile(raw);
-  const metrics = file.metrics === undefined ? registryOf(site) : pin(file.metrics, registryOf(site), site.settings.timezone || 'UTC');
+  const metrics = file.metrics === undefined ? registryOf(site) : pinRegistry(file.metrics, registryOf(site), site.settings.timezone || 'UTC');
   const kinds = file.signal_kinds === undefined ? kindsOf(site) : file.signal_kinds;
   const warnings = boardProblems(boardsOf(site), metrics, kinds).map((p) => `existing boards no longer validate: ${p}`);
   if (!opts.dryRun) {

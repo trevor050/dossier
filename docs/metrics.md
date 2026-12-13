@@ -40,9 +40,9 @@ The registry, the signal kinds and the boards are each a versioned JSON document
 | `signal_kinds` | `{"version": 1, "kinds": {...}}` | `dossier signals define` (file: `{"version": 1, "signal_kinds": {...}}`) or the metrics file |
 | `boards` | `{"version": 1, "boards": [...]}` | `dossier boards set` |
 
-Writing is strict, through the CLI and through `dossier site set` alike: `version` is required, an unknown field is refused with its path and the nearest known name (`boards.boards[0].panels[2].metirc: unknown field (did you mean "metric"?)`), and a document of a newer version than this Dossier understands is refused. A typo fails loudly instead of being dropped.
+Writing is strict, through the metrics CLI and `dossier site add`/`dossier site set` alike: `version` is required, an unknown field is refused with its path and the nearest known name (`boards.boards[0].panels[2].metirc: unknown field (did you mean "metric"?)`), and a document of a newer version than this Dossier understands is refused. A typo fails loudly instead of being dropped.
 
-Reading is lenient in one way: fields, panel types and versions this Dossier does not know are kept as stored. A document written by a newer Dossier survives being read, and re-saved alongside other settings, by an older one; the dashboard skips panel types it does not know. A document that is invalid in any other way reads as unset.
+Reading is lenient in one way: fields, panel types and versions this Dossier does not know are kept as stored. A document written by a newer Dossier survives being read, and re-saved alongside other settings, by an older one; the dashboard skips panel types it does not know. A document that is invalid in any other way reads as unset. A settings write that does not touch a document leaves it exactly as stored, so changing a site's time zone or hosts never rewrites, trims or drops a metrics document, even one this Dossier cannot read. Every write path that does touch the registry applies the same pinning as `dossier metrics define` (see [The registry](#the-registry)): grains and time zones of existing metrics cannot change, and a new metric takes the site's time zone after that write.
 
 Each document is capped at 256 KiB and 8 levels of nesting. Board layout is flow only (`span`), never coordinates.
 
@@ -67,8 +67,16 @@ Each document is capped at 256 KiB and 8 levels of nesting. Board layout is flow
     "p95_latency_ms": { "label": "p95 latency", "unit": "ms", "kind": "gauge", "grain": "hour" }
   },
   "signal_kinds": {
-    "deploy": { "label": "Deploy" },
-    "incident": { "label": "Incident", "description": "Opened by on-call." }
+    "deploy": { "label": "Deploy", "title": "Release {version}", "fields": { "version": { "type": "number" } } },
+    "incident": {
+      "label": "Incident",
+      "description": "Opened by on-call.",
+      "title": "{service}: {symptom}",
+      "fields": {
+        "service": { "values": ["api", "web"], "labels": { "api": "API", "web": "Web app" } },
+        "symptom": { "values": ["errors", "outage"], "labels": { "outage": "unavailable" } }
+      }
+    }
   }
 }
 ```
@@ -82,10 +90,12 @@ Each document is capped at 256 KiB and 8 levels of nesting. Board layout is flow
 | `grain` | `hour`, `day` | Storage bucket. A point's `at` is truncated to it. Fixed once defined. |
 | `timezone` | IANA zone | The zone buckets are cut in. Defaults to the site's time zone when the metric is first defined and is fixed afterwards. See [Time zones](#time-zones). |
 | `dims` | up to 4 | Dimensions. With `values`, only those values are accepted (and colors follow that order). Without, a value is 1 to 64 characters of `a-z 0-9 _ . : -`. `labels` maps values to display text. |
-| `k` | 0 to 1000, default 0 | Minimum number of contributors behind a published figure. Points must then carry `contributors`. Any unit. See [k-suppression](#k-suppression). |
+| `k` | 0 to 1000, default 0 | Minimum number of contributors behind a published figure. Points must then carry `contributors`, and every dimension must list its `values`: an open value could carry an identifier (an email, an account name) straight into the dashboard. Any unit. See [k-suppression](#k-suppression). |
 | `description` | text | Shown under the metric in the registry route. |
 
-Limits: 200 metrics, 4 dimensions per metric, 200 listed values per dimension, 100 signal kinds.
+Signal kinds take `label`, `description`, and optionally a title template, `title` with `fields` (see [Signal titles](#signal-titles)).
+
+Limits: 200 metrics, 4 dimensions per metric, 200 listed values per dimension, 100 signal kinds, 8 fields per signal kind.
 
 Changing the registry never rewrites stored points. Redefining a metric may change its label, dimensions, `k` and description, but not its `grain` or `timezone`: stored buckets were cut with them, so a change is refused and needs a new metric name. Removing a metric hides it; `dossier metrics delete <metric> --site my-site [--before ISO]` removes its points. If saved boards no longer match the new registry, `define` prints a warning for each affected panel; those panels show an error until the boards are set again.
 
@@ -109,12 +119,12 @@ Changing the registry never rewrites stored points. Redefining a metric may chan
   - `add` adds to the stored value and needs an `Idempotency-Key` header (see below). Refused for metrics with `k`.
 - `source` names the producer, 1 to 64 characters of `a-z 0-9 _ . : -`, default `default`. Each source owns its own part of every cell, and reads add the sources up. Two instances that each `set` their own count (`"source": "web-1"`, `"source": "web-2"`) never overwrite each other.
 - `at` is an ISO 8601 date or epoch milliseconds, truncated to the metric's grain in the metric's time zone. Up to five minutes in the future and three years in the past.
-- `value` is a finite number within ±10^15. Values are stored as exact decimals with six places, so sums of money do not drift.
+- `value` is a finite number within ±10^15, or a decimal string such as `"12.345678"` (at most six decimal places) when the producer keeps exact amounts. Values are fixed-point decimals with six places from parsing through `add` merging, storage, sums and alert thresholds, so sums of money do not drift. A number is first rounded to six places. A cell whose stored value would pass ±10^18 (for example after many `add` batches) refuses the request with `422`, and nothing of it is stored.
 - `contributors` is the number of distinct people (or accounts, or whatever the metric protects) behind the value: required for metrics with `k`, a whole number, at least 1 unless the value is 0. Optional elsewhere.
 - Every point names every dimension of its metric. A point without `plan` is refused rather than stored as a separate "unknown" cell, so totals never double count.
-- The request is all or nothing, in one transaction: one invalid point refuses the batch with `400 {"error":"points[3]: dims.plan must be one of free, team, business"}`.
+- The request is all or nothing, in one transaction: one invalid point refuses the batch with `400 {"error":"points[3]: dims.plan must be one of free, team, business"}`. Metric and signal writes therefore need a database adapter with transactions (the built-in Postgres and PGlite adapters have them); a custom `Db` without `transaction` is refused with `503` before anything is written.
 
-Limits per request: 256 KB body, 1,000 points, 500 stored cells (dimension combinations times sources) per metric and bucket, 300 requests per minute per site. Answers: `200 {"ok":true,"site":"my-site","mode":"set","source":"billing","points":2}`, `400` invalid, `401` missing or unknown key, `403` key of another site, `404` the site has no registry, `413` body too large, `422` a reused `Idempotency-Key`, `429` rate limited.
+Limits per request: 256 KB body, 1,000 points, 500 stored cells (dimension combinations times sources) per metric and bucket, 300 requests per minute per site. The cell limit counts the cells a bucket would hold after the request: a point replaces a stored cell only when metric, bucket, dimension values and source all match. Requests writing the same metric and bucket are serialized, so two concurrent batches cannot pass the limit together. Answers: `200 {"ok":true,"site":"my-site","mode":"set","source":"billing","points":2}`, `400` invalid, `401` missing or unknown key, `403` key of another site, `404` the site has no registry, `413` body too large, `422` a reused `Idempotency-Key` or a value out of range, `429` rate limited, `503` no transaction support.
 
 Node:
 
@@ -164,6 +174,13 @@ So a producer that dies shows as a gap rather than as a quiet day, and an alert 
 
 Daily buckets depend on the time zone they are cut in. Each metric pins one: the site's time zone when the metric is first defined, or the `timezone` the registry names. It cannot change afterwards, so changing the site's time zone never shifts a metric's stored days: a daily metric keeps being bucketed and read in its own zone (`metrics.series` reports it as `tz`). Hourly metrics are re-bucketed into the site's current zone when read, which is exact for whole-hour offsets.
 
+Buckets start at the first instant of their local day or hour, including across offset changes:
+
+- A day whose midnight is skipped (America/Havana springs forward at midnight) starts at the first local time that exists, 01:00.
+- A day with a repeated hour is one bucket of 25 hours; a day that loses an hour is 23 hours.
+- An hour shortened or lengthened by a 30-minute change (Australia/Lord_Howe) is its own bucket from the change on.
+- A repeated local hour (01:00 to 02:00 on a fall-back night) is stored as two buckets, one per offset. Hourly display keys are local wall-clock hours, so the two show as one display hour holding both.
+
 ## Signals
 
 `POST /api/collect?kind=signals`, same key:
@@ -172,7 +189,26 @@ Daily buckets depend on the time zone they are cut in. Each metric pins one: the
 { "kind": "deploy", "title": "Release 4.20", "at": "2026-12-13T14:05:00Z", "severity": "info", "link": "https://example.com/changelog", "key": "release-4.20" }
 ```
 
-Or `{"signals": [ ... ]}` for up to 100, stored in one transaction. `kind` must be registered. `title` (up to 120 characters) is required. `at` defaults to now. `severity` is `info` (default), `warn` or `critical`. `link` is an http(s) URL. `count` (1 to 10^9) is optional for grouped occurrences. `key` makes a signal idempotent: sending the same kind and key again updates it instead of adding another. Answer: `200 {"ok":true,"site":"my-site","signals":[17]}` (ids).
+Or `{"signals": [ ... ]}` for up to 100, stored in one transaction. `kind` must be registered. A title is required: a free `title` (up to 120 characters), or `fields` for a kind with a template (below). `at` defaults to now. `severity` is `info` (default), `warn` or `critical`. `link` is an http(s) URL. `count` (1 to 10^9) is optional for grouped occurrences. `key` makes a signal idempotent: sending the same kind and key again updates it instead of adding another. Answer: `200 {"ok":true,"site":"my-site","signals":[17]}` (ids).
+
+### Signal titles
+
+A signal title is text a producer writes and the dashboard and alerts show. On a site with any metric that has `k`, free text is not accepted: an incident titled with a customer's name would publish what k-suppression withholds elsewhere. Every kind then needs a title template, and producers send typed `fields` instead of a title:
+
+```json
+{ "kind": "incident", "key": "inc-212", "state": "open", "severity": "critical", "fields": { "service": "api", "symptom": "outage" } }
+```
+
+renders "API: unavailable" from the template `"{service}: {symptom}"`.
+
+| Field type | Accepts | Rendered as |
+| --- | --- | --- |
+| text (default) | One of the field's `values` (required) | Its `labels` entry, else the value |
+| `"type": "number"` | A finite number within ±10^15 | `1,200` |
+
+Every placeholder must name a declared field, every field must be used, and a kind with fields needs a `title`. A template without placeholders is a fixed title and takes no `fields`. Sending a `title` for a kind with a template is refused (`400 title: incident builds its title from fields ...`), as is a free title for a kind without one on a site with k metrics. A resolve may leave out both and keeps the title it opened with.
+
+Sites without k metrics may keep free titles on kinds without a template. `key` and `link` are never shown as text in either case, but keep them free of personal data too.
 
 ### Conditions
 
@@ -193,9 +229,9 @@ Dossier keeps one record per site, kind and key, with when it opened (`at`), whe
 | `resolved`, open | Resolves at `at` (never before it opened). Title and severity may be left out to keep the open ones. |
 | `resolved`, no record | Stored as already resolved. |
 
-`state` needs a `key`. Signals without `state` behave as plain markers. Open conditions are listed first in signals panels (with "Open" and how long ago they opened), resolved ones show how long they lasted, and charts draw both as bands from opening to resolution (to the end of the chart while open). `signals.list` returns conditions that overlap the period even if they opened before it, plus `open`, the number still open.
+`state` needs a `key`. Signals without `state` behave as plain markers. Every change (an open, a resolve, a re-open, a new or updated marker) is also appended to an immutable transition log, which alerts read, so a condition that opens, resolves and opens again between two alert passes fires for each step. Open conditions are listed first in signals panels (with "Open" and how long ago they opened), resolved ones show how long they lasted, and charts draw both as bands from opening to resolution (to the end of the chart while open). `signals.list` returns conditions that overlap the period even if they opened before it, plus `open`, the number still open.
 
-`dossier signals delete --site my-site [--kind deploy] [--before ISO]` removes them.
+`dossier signals delete --site my-site [--kind deploy] [--before ISO]` removes them (and their transitions). A flag given without its value, such as a trailing `--before`, is refused before the command touches the database.
 
 ## Reading
 
@@ -216,7 +252,8 @@ How values combine:
 - Within one bucket, cells are added across sources and across the dimensions that are not shown (`signups` per day = the sum over plans).
 - **Sum metrics** add up over time. A bucket without data is a gap, not 0. The period figure is the total, or with `agg` the average display bucket with data (`avg`), the busiest one (`max`) or the latest (`last`).
 - **Gauges** are never added over time. A display bucket and the period take `agg`: `last` (default, the latest stored value), `avg` or `max`. `agg=sum` on a gauge is refused (400).
-- With `by`, the six largest values are series and the rest are folded into `Other`. Breakdowns show up to 20 rows.
+- With `by`, the six largest values are series and the rest are folded into `Other`. Breakdowns show up to 20 rows. The folded groups have the reserved ids `#other` (Other) and `#fewer` (withheld by k-suppression); no dimension value can contain `#`, so a stored value such as `_other` stays its own series.
+- On a k metric, values are ranked only by figures that may be published: values whose period figure is withheld follow in name order, and a value withheld in every bucket is left out of `series` (its label too).
 
 ## k-suppression
 
@@ -227,17 +264,21 @@ How contributors combine:
 - Within one bucket, contributors add up across dimension values and sources. Producers must make cells partition people: within one bucket, a person counts toward one cell.
 - Across buckets they do not add up, because one person active in five hours is still one person. A figure built from several buckets counts the most contributors of any one of its buckets (sum metrics), or the fewest of any of its snapshots (gauges). These are the safe bounds: the true number of distinct people behind a sum is at least the busiest bucket's.
 
-The rule, applied to each set of figures that add up to a published total (the dimension values of one bucket, the rows of a breakdown, the buckets of a period):
+The rule, applied to each set of figures that add up to a published total (the dimension values of one bucket, the rows of a breakdown, the buckets of a period), and to the response as a whole:
 
 1. Every figure with fewer than k contributors is withheld. A figure of 0 with 0 contributors is shown: "nobody" reveals nobody.
 2. If exactly one figure is withheld, or the people behind the withheld figures together are fewer than k, the shown figure with the fewest contributors is withheld too. Repeat until the withheld figures are two or more with at least k contributors together (or nothing is left).
-3. Withheld figures are folded into one row, "Fewer than k each", shown with its count of values and its sum. If no such group can be formed, the folded value and the total are withheld as well.
+3. Withheld figures are folded into one row, "Withheld", shown with its count of values and its sum. It can include a large figure withheld under step 2. If no such group can be formed, the folded value and the total are withheld as well.
 
 Step 2 is what stops subtraction. Without it, a total of 40 with visible rows 20 and 17 gives away the hidden row (3). With it, a second row is withheld, so the reader knows only that two rows add up to 20, not how they split.
 
+A series response publishes several overlapping sets: bucket totals, each value's figure per bucket, the folded row per bucket, and the period figure (which adds the bucket totals). They are suppressed together until no set changes: a withheld bucket total withholds every figure of that bucket, a bucket whose withheld cells cannot be folded withholds its total, and the period figure is withheld when the buckets it adds cannot all be published. With `avg`, `max` and `last` the period figure is published only when it cannot be used to rebuild a withheld bucket. So no combination of fields in one response determines a figure that fewer than k people stand behind.
+
 `add` is refused for k metrics: contributors are distinct counts and cannot be incremented. Send each cell's current value and contributors with `set`.
 
-The guarantee holds within one response. Different views of the same data (a 7-day and an 8-day range, a breakdown and its series) can still be compared against each other to narrow a hidden value. If that matters for a metric, keep its dimensions coarse, raise k, or leave the dimension out. Alerts never fire on a figure below k.
+**Threat model.** k-suppression protects the figures of one response, and protects small groups from casual exposure: a chart, a table, a shared screenshot, an alert message. It does not protect against a reader who requests many responses and differences them. Two ranges that differ by one day, a breakdown next to its series, or a reading before and after a known change can narrow a hidden value, sometimes to the exact number. That is accepted because everyone who can read metrics is an operator of the site who is already trusted with its admin access. If a metric needs protection from its own operators, Dossier is the wrong place for it: aggregate it further before sending, keep its dimensions coarse, raise k, or leave the dimension out.
+
+Alerts never fire on a figure below k.
 
 ## Boards
 
@@ -318,11 +359,11 @@ Three rule trigger types (see [alerts.md](alerts.md)) read the module. Each only
 | --- | --- |
 | `metric`, `by?` | With `by`, each dimension value is checked and throttled separately. |
 | `op`, `value` | `above` or `below` the value. |
-| `window_minutes` | 1 minute to 31 days, default 60, rounded up to at least one grain. Buckets that start inside the window are combined like a stat panel: sums add up, gauges take `agg` (default `last`). |
-| `severity` | `info` (default), `warn` or `critical`. Critical skips the throttle. |
+| `window_minutes` | 1 minute to 31 days, default 60, rounded up to at least one grain. Buckets that start inside the window are combined like a stat panel: sums add up, gauges take `agg` (default `last`). `avg`, `max` and `last` reduce over the metric's own buckets (an hourly metric's hours), never over the window as one merged figure. |
+| `severity` | `info` (default), `warn` or `critical`. Critical makes the rule's message urgent and skips the throttle. Urgency comes from the trigger of the rule that matched, so two rules sharing a trigger can differ. |
 
-A window without any stored point has no figure and never fires, so `below` stays quiet while a producer is down (that is what `metric_stale` is for). A breach fires once per window period and is then throttled per subject (`metric:<name>[:<value>]`) like any other alert. Messages read "API errors totals 14 over the last 1 h, above 10" or "Queue depth is 150, above 100" and link to the boards. Figures below the metric's k never fire. Rules that name a metric the site no longer has stay quiet.
+A window without any stored point has no figure and never fires, so `below` stays quiet while a producer is down (that is what `metric_stale` is for). A breach fires once per window period and is then throttled per subject (`metric:<name>[:<value>]`) like any other alert. A breach is dated at the start of the newest bucket with data, so its time stays the same between evaluations and a rule's quiet interval (and its maximum) can elapse. When a rule is first evaluated, breaches dated before its backfill window count as already handled, like every other trigger. Messages read "API errors totals 14 over the last 1 h, above 10" or "Queue depth is 150, above 100" and link to the boards. Figures below the metric's k never fire. Rules that name a metric the site no longer has stay quiet.
 
-`metric_stale` fires when no point of `metric` arrived for `minutes` (5 minutes to 31 days), from any producer or only from `source`. It fires once per silence (keyed by the last receipt) and again only after points resumed and stopped again. A metric that never received a point has no silence to report. Subject: `metric:<name>:stale`.
+`metric_stale` fires when no point of `metric` arrived for `minutes` (5 minutes to 31 days), from any producer or only from `source`. It fires once per silence (keyed by the last receipt) and again only after points resumed and stopped again. A metric that never received a point has no silence to report. It is dated when the silence reached `minutes`. Subject: `metric:<name>:stale`.
 
-`signal` fires for signals of `kinds` (default all) at or above `severity` (default all): once for each plain signal, and once each time a condition opens or re-opens; repeating an open never fires again. With `"resolve": true` it also fires when a condition resolves. Critical signals are urgent. Subject: `signal:<kind>:<key>`.
+`signal` fires for signals of `kinds` (default all) at or above `severity` (default all): once for each plain signal, and once each time a condition opens or re-opens; repeating an open never fires again. With `"resolve": true` it also fires when a condition resolves. Critical signals are urgent. Signals are read from the transition log over the rule's `window_hours` (default 24, up to 7 days), so every step between two passes fires, including steps of a condition that has since changed again. Subject: `signal:<kind>:<key>`.

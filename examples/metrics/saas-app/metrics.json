@@ -46,8 +46,30 @@
     "queue_depth": { "label": "Job queue depth", "unit": "count", "kind": "gauge", "grain": "hour" }
   },
   "signal_kinds": {
-    "deploy": { "label": "Deploy" },
-    "incident": { "label": "Incident" },
-    "experiment": { "label": "Experiment", "description": "A feature flag rollout or A/B test." }
+    "deploy": {
+      "label": "Deploy",
+      "title": "{service} deployed (build {build})",
+      "fields": {
+        "service": { "values": ["api", "web", "worker"], "labels": { "api": "API", "web": "Web app", "worker": "Worker" } },
+        "build": { "type": "number" }
+      }
+    },
+    "incident": {
+      "label": "Incident",
+      "title": "{service}: {symptom}",
+      "fields": {
+        "service": { "values": ["api", "web", "worker"], "labels": { "api": "API", "web": "Web app", "worker": "Worker" } },
+        "symptom": { "values": ["errors", "latency", "outage"], "labels": { "errors": "elevated errors", "latency": "slow responses", "outage": "unavailable" } }
+      }
+    },
+    "experiment": {
+      "label": "Experiment",
+      "description": "A feature flag rollout or A/B test.",
+      "title": "{flag} at {percent}%",
+      "fields": {
+        "flag": { "values": ["new_editor", "smart_search"], "labels": { "new_editor": "New editor", "smart_search": "Smart search" } },
+        "percent": { "type": "number" }
+      }
+    }
   }
 }

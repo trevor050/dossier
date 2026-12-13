@@ -83,8 +83,9 @@ export type Registry = {
 };
 
 /** Series ids the server uses for folded rows. */
-export const OTHER = '_other';
-export const FEWER = '_fewer';
+/** Server group ids for folded values (`#` never appears in a dimension value). */
+export const OTHER = '#other';
+export const FEWER = '#fewer';
 
 const live = (range: Range) => ({ staleTime: 30_000, refetchInterval: range === 'today' ? 60_000 : (false as const) });
 

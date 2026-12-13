@@ -3,7 +3,7 @@
  * Categorical slots: the dataviz reference palette, checked with its validator against
  * --color-paper in both modes (light #f9f9fb: contrast WARN, so every multi-series chart carries a
  * legend with values and a table panel exists; dark #0b0b0c: pass). Do not hand-pick colors here.
- * Folded rows ("Other", "Fewer than k") are neutral gray or hatch, never a categorical slot.
+ * Folded rows ("Other", "Withheld") are neutral gray or hatch, never a categorical slot.
  */
 .boards {
   container-type: inline-size;

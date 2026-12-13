@@ -28,6 +28,7 @@ import {
 import type { Range, Story } from '../lib/types';
 import { Explore } from './Explore';
 import { audience } from '../lib/pulse';
+import { boardRoute } from '../lib/board-route';
 import { dashboard } from '../lib/dashboard';
 import { Analytics, VisitorLog } from './Analytics';
 import { SiteOverview } from './SiteOverview';
@@ -75,10 +76,14 @@ export function Site({ section, board }: { section: string | undefined; board?: 
   const route = useRoute();
   const analytics = dashboard.preset === 'analytics';
   const sections = analytics ? ANALYTICS_SECTIONS : SECTIONS;
-  const boards = useSiteBrand().data?.boards ?? [];
-  const sec = section === 'page' ? 'page' : section === 'raw' ? 'raw' : section === 'board' ? 'board' : (sections.find((s) => s.id === section)?.id ?? 'overview');
+  const brand = useSiteBrand();
+  const boards = brand.data?.boards ?? [];
+  // A board link (or an old #/boards bookmark) mounts the boards module only once the site is known
+  // to have boards; without any it falls back to the overview and calls no board endpoints.
+  const boardView = section === 'board' ? boardRoute(board, { pending: brand.isPending, boards }) : 'fallback';
+  const sec = section === 'page' ? 'page' : section === 'raw' ? 'raw' : boardView !== 'fallback' ? 'board' : (sections.find((s) => s.id === section)?.id ?? 'overview');
   const lens: Lens = !analytics && sec !== 'board' && dashboard.outreach && route.query.get('lens') === 'target' ? 'target' : 'all';
-  const boardId = sec === 'board' ? (board ?? boards[0]?.id) : undefined;
+  const boardId = typeof boardView === 'object' ? boardView.id : undefined;
   const nav = useRef<HTMLElement>(null);
   // Board tabs follow the built-in sections; on narrow screens keep the open one in view.
   useEffect(() => {
@@ -175,9 +180,13 @@ export function Site({ section, board }: { section: string | undefined; board?: 
       {lens === 'target' && data.visits.data && <TargetNote n={data.visits.data.total} />}
 
       {sec === 'board' ? (
-        <Suspense fallback={<ListSkeleton rows={6} />}>
-          <Boards id={boardId} range={range} />
-        </Suspense>
+        boardId ? (
+          <Suspense fallback={<ListSkeleton rows={6} />}>
+            <Boards id={boardId} range={range} />
+          </Suspense>
+        ) : (
+          <ListSkeleton rows={6} />
+        )
       ) : sec === 'raw' ? (
         <Explore section={route.query.get('t') ?? 'sources'} embedded siteRange={range} />
       ) : analytics && (sec === 'overview' || sec === 'audience' || sec === 'signals') ? (

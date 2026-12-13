@@ -2,6 +2,7 @@ import { addDays, dayKey, hourKey, parseRange, resolveWindow, type RangeKey } fr
 import type { Db } from '../db.js';
 import type { Site } from '../sites.js';
 import { boardsOn, metricsOn, moduleOn, signalsOn } from './ingest.js';
+import { fromDb, sumMicro, toNumber, type Micro } from './decimal.js';
 import { displayKey, fold, suppress, suppressOne, type Cell, type Fold } from './math.js';
 import { AGGS, boardsOf, DOC_VERSION, kindsOf, metricZone, NAME_RE, registryOf, valueLabel, type Agg, type MetricDef } from './registry.js';
 
@@ -31,8 +32,14 @@ export class MetricsReadError extends Error {
 /** Series values beyond this many get folded into "Other". */
 export const TOP_SERIES = 6;
 export const TOP_ROWS = 20;
-export const OTHER = '_other';
-export const FEWER = '_fewer';
+/**
+ * Internal group ids. `#` is not allowed in dimension values (VALUE_RE), so no stored value can
+ * collide with them.
+ */
+export const OTHER = '#other';
+export const FEWER = '#fewer';
+
+const num = (x: Micro | null): number | null => (x === null ? null : toNumber(x));
 
 export type MetricInfo = Pick<MetricDef, 'label' | 'unit' | 'kind' | 'grain' | 'k' | 'description'> & {
   id: string;
@@ -78,7 +85,8 @@ const tzOf = (site: Site) => site.settings.timezone || 'UTC';
 function keysBetween(from: Date, to: Date, hourly: boolean, tz: string): string[] {
   const out: string[] = [];
   if (hourly) {
-    for (let t = from.getTime(); t <= to.getTime(); t += 3_600_000) out.push(hourKey(t, tz));
+    // Quarter-hour steps: a local hour shortened to 30 minutes by an offset change is never skipped.
+    for (let t = from.getTime(); t <= to.getTime(); t += 900_000) out.push(hourKey(t, tz));
     out.push(hourKey(to, tz));
     return [...new Set(out)];
   }
@@ -109,13 +117,13 @@ async function frame(db: Db, site: Site, metric: string, def: MetricDef, rangePa
 }
 
 async function loadCells(db: Db, siteId: string, metric: string, by: string | null, p: Period): Promise<Cell[]> {
-  const { rows } = await db.query<{ bucket: Date | string; v: string; value: number | string; c: number | string }>(
-    `SELECT bucket, ${by ? `COALESCE(dims->>$5::text, '')` : `''`} AS v, sum(value)::float8 AS value, COALESCE(sum(contributors), 0)::int AS c
+  const { rows } = await db.query<{ bucket: Date | string; v: string; value: string; c: number | string }>(
+    `SELECT bucket, ${by ? `COALESCE(dims->>$5::text, '')` : `''`} AS v, sum(value)::text AS value, COALESCE(sum(contributors), 0)::bigint AS c
        FROM metric_points WHERE site_id = $1 AND metric = $2 AND bucket >= $3::timestamptz AND bucket <= $4::timestamptz
       GROUP BY 1, 2 ORDER BY 1`,
     [siteId, metric, p.from.toISOString(), p.to.toISOString(), ...(by ? [by] : [])],
   );
-  return rows.map((r) => ({ bucket: new Date(r.bucket).getTime(), v: r.v, value: Number(r.value), c: Number(r.c) }));
+  return rows.map((r) => ({ bucket: new Date(r.bucket).getTime(), v: r.v, value: fromDb(r.value), c: Number(r.c) }));
 }
 
 function lookup(site: Site, metric: string | null, by: string | null, aggParam: string | null): { id: string; def: MetricDef; by: string | null; agg: Agg } {
@@ -137,32 +145,39 @@ function lookup(site: Site, metric: string | null, by: string | null, aggParam: 
  * A published total series (the fold's '' value) with its range figure. Sum metrics publish both
  * the buckets and their total, so the buckets get complementary suppression (see `suppress`; the
  * people behind hidden buckets together = the most behind any of their grain buckets); gauges
- * publish snapshots that do not add up across time, so each bucket and the figure are checked on
- * their own. Buckets without data stay null and never count as hidden.
+ * publish snapshots that do not add up across time, so each bucket is checked on its own.
+ * `forced` buckets are hidden because another part of the same response (a category column) needs
+ * them hidden. The range figure is withheld whenever it, together with the visible buckets, would
+ * pin down a hidden one. Buckets without data stay null and never count as hidden.
  */
-function totals(def: MetricDef, agg: Agg, f: Fold): { values: Array<number | null>; stat: number | null; hidden: boolean } {
+function totals(def: MetricDef, agg: Agg, f: Fold, forced: ReadonlySet<number> = new Set()): { values: Array<Micro | null>; stat: Micro | null; hidden: boolean } {
   const row = f.series.get('')!;
   const raw = f.range.get('')!;
   if (def.k <= 0) return { values: row, stat: raw, hidden: false };
   const rowC = f.seriesC.get('')!;
   const rawC = f.rangeC.get('')!;
+  let stat: Micro | null = suppressOne(raw, rawC, def.k);
+  let values: Array<Micro | null>;
   if (def.kind === 'gauge') {
-    const values = row.map((v, i) => suppressOne(v, rowC[i]!, def.k));
-    return { values, stat: suppressOne(raw, rawC, def.k), hidden: values.some((v, i) => v === null && row[i] !== null) };
+    values = row.map((v, i) => (v === null || forced.has(i) ? null : suppressOne(v, rowC[i]!, def.k)));
+  } else {
+    const s = suppress(
+      row.map((v) => v ?? 0n),
+      rowC,
+      def.k,
+      (hidden) => f.groupC([''], f.keyGrains.filter((_, i) => hidden[i]).flat()),
+      row.map((v, i) => v !== null && forced.has(i)),
+    );
+    values = s.shown.map((v, i) => (row[i] === null ? null : v));
+    // A sum (or average over a known number of buckets) minus the visible buckets is the hidden group.
+    if (s.foldedCount && (agg === 'sum' || agg === 'avg') && s.total === null) stat = null;
   }
-  const s = suppress(
-    row.map((v) => v ?? 0),
-    rowC,
-    def.k,
-    (hidden) => f.groupC([''], f.keyGrains.filter((_, i) => hidden[i]).flat()),
-  );
-  const values = s.shown.map((v, i) => (row[i] === null ? null : v));
-  const hidden = s.foldedCount > 0;
-  let stat: number | null = suppressOne(raw, rawC, def.k);
+  const hidden = values.some((v, i) => v === null && row[i] !== null);
   if (hidden && stat !== null) {
-    if (agg === 'sum' || agg === 'avg') stat = s.total === null ? null : raw;
-    else if (agg === 'last') stat = values.filter((_, i) => row[i] !== null).at(-1) ?? null;
-    else stat = values.some((v) => v === raw) ? raw : null;
+    const last = row.reduce<number>((at, v, i) => (v === null ? at : i), -1);
+    if (agg === 'last') stat = last >= 0 && values[last] !== null ? stat : null;
+    else if (agg === 'max') stat = values.some((v) => v !== null && v === raw) ? stat : null;
+    else if (def.kind === 'gauge') stat = null; // an average of snapshots with one hidden reveals it
   }
   return { values, stat, hidden };
 }
@@ -193,8 +208,10 @@ export async function seriesReport(db: Db, site: Site, q: { metric: string | nul
 
   const all = await loadCells(db, site.id, id, by, f.current);
   const totalFold = fold(def, all.map((c) => ({ ...c, v: '' })), f.current.keys, keyOf, agg, ['']);
-  const cur = totals(def, agg, totalFold);
-  suppressed ||= cur.hidden;
+  const totalRow = totalFold.series.get('')!;
+  // Buckets hidden because a category column of the same bucket cannot be published otherwise.
+  const forced = new Set<number>();
+  let cur = totals(def, agg, totalFold, forced);
 
   let previous: SeriesReport['previous'] = null;
   let prevStat: number | null = null;
@@ -203,41 +220,74 @@ export async function seriesReport(db: Db, site: Site, q: { metric: string | nul
     const pf = fold(def, cells, f.previous.keys, (b) => displayKey(b, f.hourly, f.tz), agg, ['']);
     const p = totals(def, agg, pf);
     suppressed ||= p.hidden;
-    previous = { keys: f.previous.keys, total: p.values };
-    prevStat = p.stat;
+    previous = { keys: f.previous.keys, total: p.values.map(num) };
+    prevStat = num(p.stat);
   }
 
   const series: SeriesReport['series'] = [];
   if (by) {
     const dd = def.dims[by]!;
     const distinct = [...new Set(all.map((c) => c.v))];
-    const rank = fold(def, all, f.current.keys, keyOf, agg, distinct).range;
-    const ordered = distinct.sort((a, b) => (rank.get(b) ?? -Infinity) - (rank.get(a) ?? -Infinity) || a.localeCompare(b));
+    const rank = fold(def, all, f.current.keys, keyOf, agg, distinct);
+    // Only values that could be shown compete for a named series, ranked by size; the rest follow in
+    // name order (their size must not decide what is named) and land in Other.
+    const shown = (v: string) => def.k <= 0 || (rank.rangeC.get(v) ?? 0) >= def.k;
+    const size = (v: string) => rank.range.get(v) ?? 0n;
+    const big = distinct.filter(shown).sort((a, b) => (size(b) > size(a) ? 1 : size(b) < size(a) ? -1 : a.localeCompare(b)));
+    const small = distinct.filter((v) => !shown(v)).sort((a, b) => a.localeCompare(b));
+    const ordered = [...big, ...small];
     const top = ordered.slice(0, TOP_SERIES);
     const groups = ordered.length > TOP_SERIES ? [...top, OTHER] : top;
     const mapped = all.map((c) => ({ ...c, v: top.includes(c.v) ? c.v : OTHER }));
     const gf = fold(def, mapped, f.current.keys, keyOf, agg, groups);
-    const out = groups.map((g) => ({ value: g, label: g === OTHER ? 'Other' : valueLabel(dd, g), values: gf.series.get(g)!.slice() }));
-    if (def.k > 0) {
-      const fewer: Array<number | null> = f.current.keys.map((_, i) => (totalFold.series.get('')![i] === null ? null : 0));
+    const raw = groups.map((g) => gf.series.get(g)!);
+    let out = raw.map((r) => r.slice());
+    let fewer: Array<Micro | null> = totalRow.map((v) => (v === null ? null : 0n));
+    // The response is suppressed as a whole: a hidden bucket total hides its column, and a column
+    // whose small cells cannot be folded into a group of at least k hides its bucket total, which
+    // can hide further buckets (complementary suppression) and the range figure. Repeat until stable.
+    for (let round = 0; def.k > 0 && round <= f.current.keys.length; round++) {
+      out = raw.map((r) => r.slice());
+      fewer = totalRow.map((v) => (v === null ? null : 0n));
+      let grew = false;
       f.current.keys.forEach((_, i) => {
-        const col = out.map((s) => s.values[i]);
-        if (col.every((v) => v === null)) return;
+        if (totalRow[i] === null) return;
+        if (cur.values[i] === null) {
+          out.forEach((sr) => (sr[i] = null));
+          fewer[i] = null;
+          return;
+        }
+        const col = raw.map((r) => r[i] ?? 0n);
         const s = suppress(
-          col.map((v) => v ?? 0),
+          col,
           groups.map((g) => gf.seriesC.get(g)![i]!),
           def.k,
           (hidden) => gf.groupC(groups.filter((_, j) => hidden[j]), gf.keyGrains[i]!),
         );
         if (!s.foldedCount) return;
-        suppressed = true;
-        out.forEach((sr, j) => (sr.values[i] = col[j] === null ? null : s.shown[j]!));
+        if (s.folded === null) {
+          forced.add(i);
+          grew = true;
+          return;
+        }
+        out.forEach((sr, j) => (sr[i] = s.shown[j]!));
         fewer[i] = s.folded;
       });
-      if (fewer.some((v) => v !== 0 && v !== null)) out.push({ value: FEWER, label: `Fewer than ${def.k} each`, values: fewer });
+      if (!grew) break;
+      cur = totals(def, agg, totalFold, forced);
     }
-    series.push(...out);
+    groups.forEach((g, j) => {
+      const values = out[j]!;
+      // A series withheld in every bucket is left out entirely: its label alone would name it.
+      if (def.k > 0 && values.every((v) => v === null)) return;
+      series.push({ value: g, label: g === OTHER ? 'Other' : valueLabel(dd, g), values: values.map(num) });
+    });
+    if (def.k > 0) {
+      suppressed ||= out.some((r, j) => r.some((v, i) => v === null && raw[j]![i] !== null));
+      if (fewer.some((v) => v !== null && v !== 0n)) series.push({ value: FEWER, label: 'Withheld', values: fewer.map(num) });
+    }
   }
+  suppressed ||= cur.hidden;
 
   const received = (await lastReceived(db, site.id, [id])).get(id) ?? null;
   return {
@@ -248,9 +298,9 @@ export async function seriesReport(db: Db, site: Site, q: { metric: string | nul
     tz: f.tz,
     hourly: f.hourly,
     keys: f.current.keys,
-    total: cur.values,
-    missing: totalFold.series.get('')!.map((v) => v === null),
-    stat: { value: cur.stat, previous: prevStat },
+    total: cur.values.map(num),
+    missing: totalRow.map((v) => v === null),
+    stat: { value: num(cur.stat), previous: prevStat },
     series,
     previous,
     suppressed,
@@ -287,7 +337,7 @@ export async function breakdownReport(db: Db, site: Site, q: { metric: string | 
   const curHas = curFold.grains.length > 0;
   const prevHas = !!prevFold && prevFold.grains.length > 0;
   const cut = (fd: Fold) => {
-    const xs = values.map((v) => fd.range.get(v) ?? 0);
+    const xs = values.map((v) => fd.range.get(v) ?? 0n);
     const cs = values.map((v) => fd.rangeC.get(v) ?? 0);
     // People behind several rows together: per grain bucket the rows partition them; across the
     // range use the same rule as one row. When rows are built from different buckets (sum + max),
@@ -300,16 +350,17 @@ export async function breakdownReport(db: Db, site: Site, q: { metric: string | 
   };
   const c = curHas ? cut(curFold) : null;
   const p = prevHas ? cut(prevFold!) : null;
-  let rows: BreakdownRow[] = values.map((v, i) => ({ value: v, label: valueLabel(dd, v), current: c ? c.s.shown[i]! : null, previous: p ? p.s.shown[i]! : null }));
+  type Row = { value: string; label: string; current: Micro | null; previous: Micro | null };
+  let rows: Row[] = values.map((v, i) => ({ value: v, label: valueLabel(dd, v), current: c ? c.s.shown[i]! : null, previous: p ? p.s.shown[i]! : null }));
   // Hidden rows leave the list; what they add up to is the folded figure.
-  rows = rows.filter((_, i) => c !== null && c.s.shown[i] !== null && (c.xs[i] !== 0 || (p?.xs[i] ?? 0) !== 0));
-  rows.sort((a, b) => (b.current ?? 0) - (a.current ?? 0) || a.label.localeCompare(b.label));
+  rows = rows.filter((_, i) => c !== null && c.s.shown[i] !== null && (c.xs[i] !== 0n || (p?.xs[i] ?? 0n) !== 0n));
+  rows.sort((a, b) => ((b.current ?? 0n) > (a.current ?? 0n) ? 1 : (b.current ?? 0n) < (a.current ?? 0n) ? -1 : a.label.localeCompare(b.label)));
   if (rows.length > TOP_ROWS) {
     const rest = rows.slice(TOP_ROWS - 1);
     const prevs = rest.map((r) => r.previous);
     rows = [
       ...rows.slice(0, TOP_ROWS - 1),
-      { value: OTHER, label: 'Other', current: rest.reduce((a, r) => a + (r.current ?? 0), 0), previous: prevs.some((p) => p === null) ? null : prevs.reduce<number>((a, p) => a + (p ?? 0), 0) },
+      { value: OTHER, label: 'Other', current: sumMicro(rest.map((r) => r.current ?? 0n)), previous: prevs.some((p) => p === null) ? null : sumMicro(prevs.map((p) => p ?? 0n)) },
     ];
   }
   const received = (await lastReceived(db, site.id, [id])).get(id) ?? null;
@@ -318,10 +369,10 @@ export async function breakdownReport(db: Db, site: Site, q: { metric: string | 
     by: by!,
     agg,
     range: f.range,
-    rows,
-    folded: c?.s.foldedCount ? { count: c.s.foldedCount, value: c.s.folded } : null,
-    total: c ? c.s.total : null,
-    previousTotal: p ? p.s.total : null,
+    rows: rows.map((r) => ({ ...r, current: num(r.current), previous: num(r.previous) })),
+    folded: c?.s.foldedCount ? { count: c.s.foldedCount, value: num(c.s.folded) } : null,
+    total: c ? num(c.s.total) : null,
+    previousTotal: p ? num(p.s.total) : null,
     suppressed: (c?.s.foldedCount ?? 0) > 0 || (p?.s.foldedCount ?? 0) > 0,
   };
 }

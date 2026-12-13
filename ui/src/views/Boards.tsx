@@ -498,7 +498,7 @@ function BreakdownPanel({ panel, ctx }: { panel: Panel; ctx: Ctx }) {
   if (d.folded)
     lines.push({
       key: FEWER,
-      label: `Fewer than ${int(d.metric.k)} each (${int(d.folded.count)})`,
+      label: `Withheld (${int(d.folded.count)})`,
       measure: d.folded.value ?? 0,
       value: d.folded.value == null ? 'Withheld' : fmt(d.folded.value, unit),
       extra: '',

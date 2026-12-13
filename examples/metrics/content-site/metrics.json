@@ -24,8 +24,12 @@
     "build_time_ms": { "label": "Site build time", "unit": "ms", "kind": "gauge", "grain": "hour" }
   },
   "signal_kinds": {
-    "publish": { "label": "Article published" },
-    "issue": { "label": "Newsletter issue" },
-    "deploy": { "label": "Site deploy" }
+    "publish": {
+      "label": "Article published",
+      "title": "New {section} article",
+      "fields": { "section": { "values": ["news", "guides", "reviews"], "labels": { "news": "news", "guides": "guide", "reviews": "review" } } }
+    },
+    "issue": { "label": "Newsletter issue", "title": "Newsletter issue {number}", "fields": { "number": { "type": "number" } } },
+    "deploy": { "label": "Site deploy", "title": "Site deployed" }
   }
 }

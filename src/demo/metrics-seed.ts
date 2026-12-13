@@ -1,9 +1,10 @@
 import type { Db } from '../server/db.js';
 import { createSite } from '../server/sites.js';
 import { defineMetrics, setBoards } from '../server/metrics/config.js';
-import { storeMetricPoints, storeSignals, type MetricPoint, type SignalInput } from '../server/metrics/ingest.js';
+import { parseSignals, storeMetricPoints, storeSignals, type MetricPoint, type SignalInput } from '../server/metrics/ingest.js';
+import { fromNumber } from '../server/metrics/decimal.js';
 import { truncate } from '../server/metrics/math.js';
-import { dimsKey, type MetricGrain } from '../server/metrics/registry.js';
+import { dimsKey, parseSignalKinds, type MetricGrain } from '../server/metrics/registry.js';
 import { writeVisit, type SyntheticVisit } from './visit-writer.js';
 
 /**
@@ -105,11 +106,33 @@ export const DEMO_METRICS = {
     },
     storage_bytes: { label: 'Stored attachments', unit: 'bytes', kind: 'gauge', grain: 'day' },
   },
+  // This site has k-protected metrics, so every signal kind builds its title from a template.
   signal_kinds: {
-    deploy: { label: 'Deploy', description: 'A production release.' },
-    incident: { label: 'Incident', description: 'Opened by the on-call rotation.' },
-    campaign: { label: 'Campaign', description: 'A marketing launch or newsletter.' },
-    guard: { label: 'Cost guard', description: 'Opened when a spending limit trips; resolved when spend is back under it.' },
+    deploy: { label: 'Deploy', description: 'A production release.', title: 'Release 4.{minor}', fields: { minor: { type: 'number' } } },
+    incident: {
+      label: 'Incident',
+      description: 'Opened by the on-call rotation.',
+      title: '{service} {problem}',
+      fields: {
+        service: { values: ['sync_api', 'web_app'], labels: { sync_api: 'Sync API', web_app: 'Web app' } },
+        problem: {
+          values: ['failover_5xx', 'regional_latency'],
+          labels: { failover_5xx: 'returning 5xx after a database failover', regional_latency: 'with elevated latency in one region' },
+        },
+      },
+    },
+    campaign: {
+      label: 'Campaign',
+      description: 'A marketing launch or newsletter.',
+      title: '{campaign}',
+      fields: {
+        campaign: {
+          values: ['spring_templates', 'partner_newsletter', 'student_discount'],
+          labels: { spring_templates: 'Spring templates launch', partner_newsletter: 'Partner newsletter', student_discount: 'Student discount announced' },
+        },
+      },
+    },
+    guard: { label: 'Cost guard', description: 'Opened when a spending limit trips; resolved when spend is back under it.', title: 'AI spend above the daily budget' },
   },
 };
 
@@ -212,7 +235,7 @@ export async function seedMetricsDemo(db: Db, now = Date.now()): Promise<void> {
   const noise = (spread: number) => 1 + (r() - 0.5) * 2 * spread;
   const set: MetricPoint[] = [];
   const point = (metric: string, grain: MetricGrain, at: number, value: number, dims: Record<string, string> = {}, contributors: number | null = null) =>
-    set.push({ metric, bucket: truncate(at, grain, TZ), dims, key: dimsKey(dims), value, contributors });
+    set.push({ metric, bucket: truncate(at, grain, TZ), dims, key: dimsKey(dims), value: fromNumber(value), contributors });
 
   const start = now - DAYS * DAY;
   const incidentDay = now - 9 * DAY;
@@ -268,21 +291,25 @@ export async function seedMetricsDemo(db: Db, now = Date.now()): Promise<void> {
   }
   for (let i = 0; i < set.length; i += 2000) await storeMetricPoints(db, DEMO_METRICS_SITE, { mode: 'set', source: 'default', points: set.slice(i, i + 2000) });
 
-  const signals: SignalInput[] = [];
-  const signal = (daysAgo: number, kind: string, title: string, severity: SignalInput['severity'] = 'info', extra: Partial<SignalInput> = {}) =>
-    signals.push({ at: now - daysAgo * DAY, kind, severity, title, count: null, link: null, key: `${kind}-${daysAgo}`, state: null, ...extra });
-  for (let d = 57; d > 0; d -= 3 + (d % 4))
-    signal(d + 0.3, 'deploy', `Release 4.${Math.round((60 - d) / 3)}`, 'info', { link: 'https://quillmark.example/changelog' });
+  // Signals go through the same validation as the HTTP API: titles come from the kinds' templates.
+  const bodies: Array<Record<string, unknown>> = [];
+  const signal = (daysAgo: number, kind: string, fields: Record<string, string | number> | null, severity: string | null = 'info', extra: Record<string, unknown> = {}) =>
+    bodies.push({ at: new Date(now - daysAgo * DAY).toISOString(), kind, ...(severity ? { severity } : {}), ...(fields ? { fields } : {}), key: `${kind}-${daysAgo}`, ...extra });
+  for (let d = 57; d > 0; d -= 3 + (d % 4)) signal(d + 0.3, 'deploy', { minor: Math.round((60 - d) / 3) }, 'info', { link: 'https://quillmark.example/changelog' });
   // Conditions: opened, then resolved with the same key (the failover lasted five hours).
-  signal(9, 'incident', 'Sync API returning 5xx after a database failover', 'critical', { key: 'sync-failover', state: 'open' });
-  signal(9 - 5 / 24, 'incident', 'Sync API returning 5xx after a database failover', null, { key: 'sync-failover', state: 'resolved' });
-  signal(16, 'guard', 'AI spend above the daily budget', 'warn', { key: 'ai-daily-budget', state: 'open' });
-  signal(15.6, 'guard', 'AI spend above the daily budget', null, { key: 'ai-daily-budget', state: 'resolved' });
-  signal(1.4, 'guard', 'AI spend above the daily budget', 'warn', { key: 'ai-daily-budget', state: 'open' });
-  signal(3.5, 'incident', 'Elevated sync latency in one region', 'warn');
-  signal(21, 'campaign', 'Spring templates launch', 'info', { link: 'https://quillmark.example/blog/templates' });
-  signal(44, 'campaign', 'Partner newsletter', 'info');
-  signal(13, 'campaign', 'Student discount announced', 'info');
+  const failover = { service: 'sync_api', problem: 'failover_5xx' };
+  signal(9, 'incident', failover, 'critical', { key: 'sync-failover', state: 'open' });
+  signal(9 - 5 / 24, 'incident', null, null, { key: 'sync-failover', state: 'resolved' });
+  signal(16, 'guard', null, 'warn', { key: 'ai-daily-budget', state: 'open' });
+  signal(15.6, 'guard', null, null, { key: 'ai-daily-budget', state: 'resolved' });
+  signal(1.4, 'guard', null, 'warn', { key: 'ai-daily-budget', state: 'open' });
+  signal(3.5, 'incident', { service: 'sync_api', problem: 'regional_latency' }, 'warn');
+  signal(21, 'campaign', { campaign: 'spring_templates' }, 'info', { link: 'https://quillmark.example/blog/templates' });
+  signal(44, 'campaign', { campaign: 'partner_newsletter' }, 'info');
+  signal(13, 'campaign', { campaign: 'student_discount' }, 'info');
+  const parsed = parseSignals({ signals: bodies }, parseSignalKinds(DEMO_METRICS.signal_kinds), { now: now + 60_000, templatesOnly: true });
+  if (!parsed.ok) throw new Error(`demo signals: ${parsed.error}`);
+  const signals: SignalInput[] = parsed.value;
   await storeSignals(db, DEMO_METRICS_SITE, signals);
 
   // Ordinary traffic for the built-in analytics panels.

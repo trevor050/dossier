@@ -1,9 +1,9 @@
 import { readFile } from 'node:fs/promises';
-import { createPgDb, databaseUrl } from '../server/db.js';
+import { createPgDb, databaseUrl, type Db } from '../server/db.js';
 import { assertSchemaReady } from '../server/migrations.js';
 import { getSite } from '../server/sites.js';
 import { defineMetrics, defineSignalKinds, deleteMetricPoints, deleteSignals, setBoards } from '../server/metrics/config.js';
-import { MetricConfigError } from '../server/metrics/registry.js';
+import { DOC_VERSION, MetricConfigError } from '../server/metrics/registry.js';
 
 const HELP = `Metrics module: aggregate numbers and signals your backend pushes, laid out as boards (docs/metrics.md).
 
@@ -30,13 +30,24 @@ async function readJsonFile(path: string | undefined): Promise<unknown> {
   }
 }
 
-/** `dossier metrics|signals|boards ...` */
-export async function metricsCommand(group: 'metrics' | 'signals' | 'boards', args: string[]): Promise<void> {
+const VALUED = new Set(['--site', '--file', '--before', '--kind']);
+
+/**
+ * `dossier metrics|signals|boards ...`. Arguments are checked before the database is opened: a
+ * flag given without its value is an error, never ignored (a delete must not broaden).
+ * `deps.db` (tests) replaces the connection from DATABASE_URL and is not closed.
+ */
+export async function metricsCommand(group: 'metrics' | 'signals' | 'boards', args: string[], deps: { db?: Db } = {}): Promise<void> {
+  for (const [i, a] of args.entries()) {
+    if (!VALUED.has(a)) continue;
+    const v = args[i + 1];
+    if (v === undefined || v.startsWith('--') || !v.trim()) throw new MetricConfigError(`${a} needs a value`);
+  }
   const opt = (name: string) => {
     const i = args.indexOf(`--${name}`);
     return i < 0 ? undefined : args[i + 1];
   };
-  const valued = new Set(['--site', '--file', '--before', '--kind']);
+  const valued = VALUED;
   const positional = args.filter((a, i) => !a.startsWith('--') && !valued.has(args[i - 1] ?? ''));
   const action = positional[0];
   const siteFlag = opt('site');
@@ -46,13 +57,16 @@ export async function metricsCommand(group: 'metrics' | 'signals' | 'boards', ar
     console.log(HELP);
     return;
   }
-  const url = databaseUrl();
-  if (!url) throw new Error('DATABASE_URL is required');
-  const db = createPgDb(url);
   const dryRun = args.includes('--dry-run');
   const before = opt('before');
   const beforeDate = before ? new Date(before) : undefined;
-  if (beforeDate && !Number.isFinite(beforeDate.getTime())) throw new Error('--before must be an ISO date');
+  if (beforeDate && !Number.isFinite(beforeDate.getTime())) throw new MetricConfigError('--before must be an ISO date');
+  let db = deps.db;
+  if (!db) {
+    const url = databaseUrl();
+    if (!url) throw new Error('DATABASE_URL is required');
+    db = createPgDb(url);
+  }
   try {
     await assertSchemaReady(db);
     const report = (r: { warnings?: string[] } & Record<string, unknown>) => {
@@ -63,7 +77,7 @@ export async function metricsCommand(group: 'metrics' | 'signals' | 'boards', ar
     if (group === 'metrics' && action === 'define') return report(await defineMetrics(db, siteId, await readJsonFile(opt('file')), { dryRun }));
     if (group === 'signals' && action === 'define') return report(await defineSignalKinds(db, siteId, await readJsonFile(opt('file')), { dryRun }));
     if (group === 'boards' && action === 'set') return report(await setBoards(db, siteId, await readJsonFile(opt('file')), { dryRun }));
-    if (group === 'boards' && action === 'clear') return report(await setBoards(db, siteId, []));
+    if (group === 'boards' && action === 'clear') return report(await setBoards(db, siteId, { version: DOC_VERSION, boards: [] }));
     if (group === 'metrics' && action === 'show') {
       const site = await getSite(db, siteId);
       if (!site) throw new MetricConfigError(`no site "${siteId}"`);
@@ -89,6 +103,6 @@ export async function metricsCommand(group: 'metrics' | 'signals' | 'boards', ar
     }
     throw err;
   } finally {
-    await db.close();
+    if (!deps.db) await db.close();
   }
 }

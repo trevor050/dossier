@@ -7,6 +7,7 @@ import { clean, md } from '../alerts/escape.js';
 import type { DetectContext, Moment } from '../alerts/detect.js';
 import { configKey, type TriggerSpec, type TriggerType } from '../alerts/spec.js';
 import { metricsOn, signalsOn } from './ingest.js';
+import { fromDb, fromNumber, toNumber } from './decimal.js';
 import { fold, suppressOne, type Cell } from './math.js';
 import { GRAIN_MS, kindsOf, registryOf, SEVERITIES, valueLabel, type MetricDef, type MetricUnit } from './registry.js';
 
@@ -15,22 +16,28 @@ import { GRAIN_MS, kindsOf, registryOf, SEVERITIES, valueLabel, type MetricDef, 
  * rule uses it and the site has the module:
  *
  * `metric` (threshold): the window is the grain buckets that start within the last
- * `window_minutes` (rounded up to one grain), reduced like a stat panel: sum metrics add up,
- * gauges take the latest snapshot (or avg/max). A window without any stored point has no figure
- * and never fires (a dead producer is not "below"; use `metric_stale` for it). With `by`, each
- * value of the dimension is its own subject, so the rule's throttle applies per value. A moment's
- * key names the window period, so a breach that lasts fires once per window and then waits for
- * the throttle like any other subject. Figures with fewer than k contributors never fire.
+ * `window_minutes` (rounded up to one grain), reduced over those grain buckets like a stat panel:
+ * sum adds them up, avg / max / last take the average, largest or latest bucket (so `max` of an
+ * hourly sum is the busiest hour, never two hours added); gauges take the latest snapshot (or
+ * avg/max). Values and the threshold are compared exactly (decimal.ts). A window without any
+ * stored point has no figure and never fires (a dead producer is not "below"; use `metric_stale`
+ * for it). With `by`, each value of the dimension is its own subject, so the rule's throttle
+ * applies per value. A moment's key names the window period, so a breach that lasts fires once per
+ * window and then waits for the throttle like any other subject. Figures with fewer than k
+ * contributors never fire. The moment is dated by the newest bucket it rests on (stable between
+ * evaluations, so a rule's quiet interval and its maximum can elapse).
  *
  * `metric_stale`: no producer (or the named `source`) stored a point of the metric for `minutes`.
- * Keyed by the last receipt, so one silence fires once. A metric that never received a point has
- * no silence to report.
+ * Keyed by the last receipt, so one silence fires once; dated when the silence reached `minutes`.
+ * A metric that never received a point has no silence to report.
  *
  * `signal`: a signal of the listed kinds at or above `severity` was stored (a marker), or a
- * condition opened (and, with `resolve`, resolved). Keyed by the condition and its re-open count,
- * so each opening fires once however often the host repeats it.
+ * condition opened (and, with `resolve`, resolved). Read from the immutable transition log over the
+ * rule window, so an open -> resolved -> open between two evaluations fires for each step. Keyed by
+ * the condition and its re-open count, so each opening fires once however often it is repeated.
  *
- * `critical` severity is urgent (skips the throttle).
+ * Urgency: a `metric` or `metric_stale` moment is urgent when the matched rule's trigger says
+ * `severity: critical` (decided per rule in the engine); a signal moment when the signal is critical.
  */
 
 export const METRIC_TRIGGERS: ReadonlySet<TriggerType> = new Set(['metric', 'metric_stale', 'signal']);
@@ -73,8 +80,12 @@ function moment(m: Pick<Moment, 'key' | 'trigger' | 'kind' | 'at' | 'subject' | 
 }
 
 /** Moments for every metrics-module trigger among `triggers`. No query unless such a trigger exists and the site has the module. */
-export async function metricMoments(db: Db, site: Site, triggers: readonly TriggerSpec[], now: number): Promise<Moment[]> {
-  return [...(await thresholdMoments(db, site, triggers, now)), ...(await staleMoments(db, site, triggers, now)), ...(await signalMoments(db, site, triggers, now))];
+export async function metricMoments(db: Db, site: Site, triggers: readonly TriggerSpec[], now: number, windowHours = 48): Promise<Moment[]> {
+  return [
+    ...(await thresholdMoments(db, site, triggers, now)),
+    ...(await staleMoments(db, site, triggers, now)),
+    ...(await signalMoments(db, site, triggers, now, windowHours)),
+  ];
 }
 
 async function thresholdMoments(db: Db, site: Site, triggers: readonly TriggerSpec[], now: number): Promise<Moment[]> {
@@ -94,28 +105,33 @@ async function thresholdMoments(db: Db, site: Site, triggers: readonly TriggerSp
     }
     if (def.kind === 'gauge' && t.agg === 'sum') continue;
     const windowMs = Math.max((t.window_minutes ?? 60) * 60_000, GRAIN_MS[def.grain]);
-    const { rows } = await db.query<{ bucket: Date | string; v: string; value: number | string; c: number | string }>(
-      `SELECT bucket, ${t.by ? `COALESCE(dims->>$5::text, '')` : `''`} AS v, sum(value)::float8 AS value, COALESCE(sum(contributors), 0)::int AS c
+    const { rows } = await db.query<{ bucket: Date | string; v: string; value: string; c: number | string }>(
+      `SELECT bucket, ${t.by ? `COALESCE(dims->>$5::text, '')` : `''`} AS v, sum(value)::text AS value, COALESCE(sum(contributors), 0)::bigint AS c
          FROM metric_points WHERE site_id = $1 AND metric = $2 AND bucket > $3::timestamptz AND bucket <= $4::timestamptz
         GROUP BY 1, 2`,
       [site.id, t.metric, new Date(now - windowMs).toISOString(), new Date(now).toISOString(), ...(t.by ? [t.by] : [])],
     );
-    const cells: Cell[] = rows.map((r) => ({ bucket: new Date(r.bucket).getTime(), v: r.v, value: Number(r.value), c: Number(r.c) }));
+    const cells: Cell[] = rows.map((r) => ({ bucket: new Date(r.bucket).getTime(), v: r.v, value: fromDb(r.value), c: Number(r.c) }));
     const dd = t.by ? def.dims[t.by]! : undefined;
     const values = t.by ? [...new Set([...(dd!.values ?? []), ...cells.map((c) => c.v)])] : [''];
-    const f = fold(def, cells, ['w'], () => 'w', t.agg, values);
+    // One fold key per grain bucket: avg / max / last reduce over real buckets, never over a merged window.
+    const buckets = [...new Set(cells.map((c) => c.bucket))].sort((a, b) => a - b);
+    const f = fold(def, cells, buckets.map(String), String, t.agg, values);
     const period = Math.floor(now / windowMs);
+    const threshold = fromNumber(t.value!);
+    const at = buckets.length ? buckets[buckets.length - 1]! : now;
     for (const v of values) {
       const raw = f.range.get(v) ?? null;
       // No stored point in the window: no figure, nothing fires (missing is not zero).
       const x = suppressOne(raw, f.rangeC.get(v) ?? 0, def.k);
       if (x === null) continue;
-      if (t.op === 'above' ? !(x > t.value!) : !(x < t.value!)) continue;
+      if (t.op === 'above' ? !(x > threshold) : !(x < threshold)) continue;
       const name = `${def.label}${t.by ? ` (${dd!.label ?? t.by}: ${valueLabel(dd, v)})` : ''}`;
-      const reading = def.kind === 'gauge' && (t.agg ?? 'last') === 'last' ? `is ${formatValue(x, def.unit)}` : `${(t.agg ?? (def.kind === 'gauge' ? 'last' : 'sum')) === 'sum' ? 'totals' : `${t.agg}`} ${formatValue(x, def.unit)} over the last ${windowText(windowMs)}`;
+      const shown = formatValue(toNumber(x), def.unit);
+      const reading = def.kind === 'gauge' && (t.agg ?? 'last') === 'last' ? `is ${shown}` : `${(t.agg ?? (def.kind === 'gauge' ? 'last' : 'sum')) === 'sum' ? 'totals' : `${t.agg}`} ${shown} over the last ${windowText(windowMs)}`;
       const label = `${name} ${reading}, ${t.op} ${formatValue(t.value!, def.unit)}`;
       out.push(
-        moment({ key: `metric:${short(config)}:${v}:${period}`, trigger: 'metric', kind: 'metric', at: now, subject: `metric:${t.metric}${t.by ? `:${v}` : ''}`, label, urgent: t.severity === 'critical', config }),
+        moment({ key: `metric:${short(config)}:${v}:${period}`, trigger: 'metric', kind: 'metric', at, subject: `metric:${t.metric}${t.by ? `:${v}` : ''}`, label, urgent: t.severity === 'critical', config }),
       );
     }
   }
@@ -146,20 +162,20 @@ async function staleMoments(db: Db, site: Site, triggers: readonly TriggerSpec[]
     const silent = now - last;
     if (silent < t.minutes! * 60_000) continue;
     const label = `${def.label}${t.source ? ` (source ${t.source})` : ''} has received no points for ${windowText(silent)}`;
-    out.push(moment({ key: `stale:${short(config)}:${last}`, trigger: 'metric_stale', kind: 'metric', at: now, subject: `metric:${t.metric}:stale`, label, urgent: t.severity === 'critical', config }));
+    out.push(moment({ key: `stale:${short(config)}:${last}`, trigger: 'metric_stale', kind: 'metric', at: last + t.minutes! * 60_000, subject: `metric:${t.metric}:stale`, label, urgent: t.severity === 'critical', config }));
   }
   return out;
 }
 
 const rank = (s: string) => (SEVERITIES as readonly string[]).indexOf(s);
 
-async function signalMoments(db: Db, site: Site, triggers: readonly TriggerSpec[], now: number): Promise<Moment[]> {
+async function signalMoments(db: Db, site: Site, triggers: readonly TriggerSpec[], now: number, windowHours: number): Promise<Moment[]> {
   const list = triggers.filter((t) => t.type === 'signal');
   if (!list.length || !signalsOn(site)) return [];
   const kinds = kindsOf(site);
-  const since = new Date(now - 48 * 3_600_000).toISOString();
+  const since = new Date(now - Math.max(1, windowHours) * 3_600_000).toISOString();
   const { rows } = await db.query<{
-    id: string | number;
+    signal_id: string | number;
     at: Date | string;
     kind: string;
     severity: string;
@@ -167,11 +183,10 @@ async function signalMoments(db: Db, site: Site, triggers: readonly TriggerSpec[
     count: number | null;
     key: string | null;
     state: 'open' | 'resolved' | null;
-    resolved_at: Date | string | null;
     reopens: number;
   }>(
-    `SELECT id, at, kind, severity, title, count, key, state, resolved_at, reopens FROM signals
-      WHERE site_id = $1 AND (at >= $2::timestamptz OR resolved_at >= $2::timestamptz) ORDER BY at`,
+    `SELECT signal_id, at, kind, severity, title, count, key, state, reopens FROM signal_transitions
+      WHERE site_id = $1 AND at >= $2::timestamptz ORDER BY at, id`,
     [site.id, since],
   );
   const out: Moment[] = [];
@@ -186,24 +201,21 @@ async function signalMoments(db: Db, site: Site, triggers: readonly TriggerSpec[
       if (t.severity && rank(r.severity) < rank(t.severity)) continue;
       const name = `${kinds[r.kind]!.label}: ${r.title}${r.count ? ` (${r.count.toLocaleString('en-US')})` : ''}`;
       const at = new Date(r.at).getTime();
-      const subject = `signal:${r.kind}:${r.key ?? r.id}`;
-      const urgent = r.severity === 'critical';
-      if (r.state) {
-        out.push(moment({ key: `signal:${tag}:open:${r.kind}:${r.key}:${r.reopens}`, trigger: 'signal', kind: 'signal', at, subject, label: `${name} opened`, urgent, config }));
-        if (t.resolve && r.state === 'resolved' && r.resolved_at) {
-          out.push(
-            moment({ key: `signal:${tag}:resolved:${r.kind}:${r.key}:${r.reopens}`, trigger: 'signal', kind: 'signal', at: new Date(r.resolved_at).getTime(), subject, label: `${name} resolved`, urgent: false, config }),
-          );
-        }
+      const subject = `signal:${r.kind}:${r.key ?? r.signal_id}`;
+      if (r.state === 'open') {
+        out.push(moment({ key: `signal:${tag}:open:${r.kind}:${r.key}:${r.reopens}`, trigger: 'signal', kind: 'signal', at, subject, label: `${name} opened`, urgent: r.severity === 'critical', config }));
+      } else if (r.state === 'resolved') {
+        if (t.resolve) out.push(moment({ key: `signal:${tag}:resolved:${r.kind}:${r.key}:${r.reopens}`, trigger: 'signal', kind: 'signal', at, subject, label: `${name} resolved`, urgent: false, config }));
       } else {
         // Markers: a keyed one is replaced by its producer; each new time is a new occurrence.
-        out.push(moment({ key: `signal:${tag}:${r.key ? `${r.kind}:${r.key}:${at}` : `id:${r.id}`}`, trigger: 'signal', kind: 'signal', at, subject, label: name, urgent, config }));
+        out.push(
+          moment({ key: `signal:${tag}:${r.key ? `${r.kind}:${r.key}:${at}` : `id:${r.signal_id}`}`, trigger: 'signal', kind: 'signal', at, subject, label: name, urgent: r.severity === 'critical', config }),
+        );
       }
     }
   }
   return out;
 }
-
 
 /** One message per metric subject. Host values (labels, dim values) come from the registry, never visitors. */
 export function composeMetric(_subject: string, ms: Moment[], ctx: DetectContext, opts: ComposeOptions): Message {

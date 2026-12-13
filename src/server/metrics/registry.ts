@@ -5,7 +5,7 @@
  * Each is a versioned document:
  *
  *   metrics       { "version": 1, "metrics": { "<metric>": { label, unit, kind, grain, timezone, dims, k, description } } }
- *   signal_kinds  { "version": 1, "kinds": { "<kind>": { label, description } } }
+ *   signal_kinds  { "version": 1, "kinds": { "<kind>": { label, description, title, fields } } }
  *   boards        { "version": 1, "boards": [ { id, label, description, panels: [ { type, metric, by, ... } ] } ] }
  *
  * Every parser runs in one of two modes:
@@ -61,7 +61,20 @@ export type MetricDef = {
 };
 
 export type MetricRegistry = Record<string, MetricDef>;
-export type SignalKindDef = { label: string; description?: string };
+
+/** A typed field of a signal title template: one of listed values, or a number. */
+export type SignalFieldDef = { label?: string; type: 'value' | 'number'; values?: string[]; labels?: Record<string, string> };
+
+export type SignalKindDef = {
+  label: string;
+  description?: string;
+  /**
+   * Title template, `{field}` placeholders filled from the signal's `fields`. With a template the
+   * host sends fields, never free text. Sites with any k-protected metric require one per kind.
+   */
+  title?: string;
+  fields?: Record<string, SignalFieldDef>;
+};
 export type SignalKinds = Record<string, SignalKindDef>;
 
 export type Thresholds = { warn?: number; critical?: number; direction: 'above' | 'below' };
@@ -101,7 +114,7 @@ export const NAME_RE = /^[a-z][a-z0-9_]{0,63}$/;
 export const VALUE_RE = /^[a-z0-9_.:-]{1,64}$/;
 const BOARD_ID_RE = /^[a-z0-9][a-z0-9_-]{0,39}$/;
 
-export const REGISTRY_LIMITS = { metrics: 200, dims: 4, values: 200, signalKinds: 100, boards: 12, panels: 30, k: 1000 } as const;
+export const REGISTRY_LIMITS = { metrics: 200, dims: 4, values: 200, signalKinds: 100, signalFields: 8, boards: 12, panels: 30, k: 1000 } as const;
 export const GRAIN_MS: Record<MetricGrain, number> = { hour: 3_600_000, day: 86_400_000 };
 
 const FIELDS = {
@@ -112,7 +125,8 @@ const FIELDS = {
   boardsDoc: ['version', 'boards'],
   metric: ['label', 'unit', 'kind', 'grain', 'timezone', 'dims', 'k', 'description'],
   dim: ['label', 'values', 'labels'],
-  kind: ['label', 'description'],
+  kind: ['label', 'description', 'title', 'fields'],
+  signalField: ['label', 'type', 'values', 'labels'],
   board: ['id', 'label', 'description', 'panels'],
   panel: ['type', 'title', 'note', 'span', 'metric', 'by', 'agg', 'compare', 'thresholds', 'query', 'block', 'kinds'],
   thresholds: ['warn', 'critical', 'direction'],
@@ -236,15 +250,7 @@ function parseMetric(name: string, m: unknown, p: string, mode: ParseMode): Metr
       const out: DimDef = { ...fields(def, FIELDS.dim, dp, mode) };
       const label = text(def.label, `${dp}.label`, 60);
       if (label) out.label = label;
-      if (def.values !== undefined && def.values !== null) {
-        if (!Array.isArray(def.values) || !def.values.length || def.values.length > REGISTRY_LIMITS.values) {
-          fail(`${dp}.values`, `must list 1 to ${REGISTRY_LIMITS.values} values`);
-        }
-        for (const [i, x] of (def.values as unknown[]).entries()) {
-          if (typeof x !== 'string' || !VALUE_RE.test(x)) fail(`${dp}.values[${i}]`, 'values are 1-64 characters of a-z 0-9 _ . : -');
-        }
-        out.values = [...new Set(def.values as string[])];
-      }
+      if (def.values !== undefined && def.values !== null) out.values = valueList(def.values, `${dp}.values`);
       if (def.labels !== undefined && def.labels !== null) {
         if (!isObj(def.labels)) fail(`${dp}.labels`, 'must map values to labels');
         const labels: Record<string, string> = {};
@@ -256,6 +262,11 @@ function parseMetric(name: string, m: unknown, p: string, mode: ParseMode): Metr
         out.labels = labels;
       }
       dims[dim] = out;
+    }
+  }
+  if (k > 0) {
+    for (const [dim, dd] of Object.entries(dims)) {
+      if (!dd.values) fail(`${p}.dims.${dim}.values`, `is required: ${name} has k = ${k}, so each dimension lists its values (an open value could carry an identifier)`);
     }
   }
   const def: MetricDef = { ...extra, label: text(m.label, `${p}.label`, 80) ?? name, unit, kind, grain, dims, k } as MetricDef;
@@ -295,9 +306,75 @@ export function parseSignalKinds(raw: unknown, mode: ParseMode = 'write', path =
     const def = { ...fields(o, FIELDS.kind, p, mode), label: text(o.label, `${p}.label`, 60) ?? name.replace(/_/g, ' ') } as SignalKindDef;
     const description = text(o.description, `${p}.description`, 300);
     if (description) def.description = description;
+    parseTemplate(def, o, p, mode);
     out[name] = def;
   }
   return out;
+}
+
+const PLACEHOLDER_RE = /\{([^{}]*)\}/g;
+
+function valueList(v: unknown, path: string): string[] {
+  if (!Array.isArray(v) || !v.length || v.length > REGISTRY_LIMITS.values) fail(path, `must list 1 to ${REGISTRY_LIMITS.values} values`);
+  for (const [i, x] of (v as unknown[]).entries()) if (typeof x !== 'string' || !VALUE_RE.test(x)) fail(`${path}[${i}]`, 'values are 1-64 characters of a-z 0-9 _ . : -');
+  return [...new Set(v as string[])];
+}
+
+/** A kind's `title` template and its typed `fields`. Every placeholder is a declared field and every field is used. */
+function parseTemplate(def: SignalKindDef, o: Record<string, unknown>, p: string, mode: ParseMode): void {
+  if (o.fields !== undefined && o.fields !== null) {
+    if (!isObj(o.fields)) fail(`${p}.fields`, 'must be an object keyed by field name');
+    const names = Object.keys(o.fields as object);
+    if (names.length > REGISTRY_LIMITS.signalFields) fail(`${p}.fields`, `at most ${REGISTRY_LIMITS.signalFields} fields`);
+    const out: Record<string, SignalFieldDef> = {};
+    for (const f of names) {
+      const fp = `${p}.fields.${f}`;
+      if (!NAME_RE.test(f)) fail(fp, 'field names are lowercase letters, digits and _, starting with a letter');
+      const raw = (o.fields as Record<string, unknown>)[f];
+      if (!isObj(raw)) return fail(fp, 'must be an object: {"values": [...]} or {"type": "number"}');
+      const fd = { ...fields(raw, FIELDS.signalField, fp, mode), type: oneOf(raw.type, `${fp}.type`, ['value', 'number'] as const, 'value') } as SignalFieldDef;
+      const label = text(raw.label, `${fp}.label`, 60);
+      if (label) fd.label = label;
+      if (fd.type === 'number') {
+        if (raw.values !== undefined || raw.labels !== undefined) fail(fp, 'a number field takes no values or labels');
+      } else {
+        if (raw.values === undefined || raw.values === null) fail(`${fp}.values`, 'is required: a text field lists its values (free text could carry an identifier)');
+        fd.values = valueList(raw.values, `${fp}.values`);
+        if (raw.labels !== undefined && raw.labels !== null) {
+          if (!isObj(raw.labels)) fail(`${fp}.labels`, 'must map values to labels');
+          const labels: Record<string, string> = {};
+          for (const [val, l] of Object.entries(raw.labels as object)) {
+            if (!fd.values.includes(val)) fail(`${fp}.labels.${val}`, 'is not one of the listed values');
+            labels[val] = text(l, `${fp}.labels.${val}`, 80, true)!;
+          }
+          fd.labels = labels;
+        }
+      }
+      out[f] = fd;
+    }
+    def.fields = out;
+  }
+  if (o.title !== undefined && o.title !== null) {
+    const title = text(o.title, `${p}.title`, 120, true)!;
+    const used = new Set<string>();
+    for (const m of title.matchAll(PLACEHOLDER_RE)) {
+      if (!def.fields?.[m[1]!]) fail(`${p}.title`, `{${m[1]}} is not one of the kind's fields (${Object.keys(def.fields ?? {}).join(', ') || 'none'})`);
+      used.add(m[1]!);
+    }
+    for (const f of Object.keys(def.fields ?? {})) if (!used.has(f)) fail(`${p}.fields.${f}`, 'is not used in the title template');
+    def.title = title;
+  } else if (def.fields) {
+    fail(`${p}.title`, 'is required when the kind has fields (a template such as "Sync failed in {region}")');
+  }
+}
+
+/** Fill a kind's title template. `values` were validated against its fields. */
+export function renderTitle(def: SignalKindDef, values: Record<string, string | number>): string {
+  return def.title!.replace(PLACEHOLDER_RE, (_, f: string) => {
+    const v = values[f]!;
+    const fd = def.fields![f]!;
+    return typeof v === 'number' ? v.toLocaleString('en-US', { maximumFractionDigits: 6 }) : (fd.labels?.[v] ?? valueLabel(undefined, v));
+  });
 }
 
 /**
@@ -488,3 +565,31 @@ export const kindsOf = (s: { settings: Settings }): SignalKinds => s.settings.si
 export const boardsOf = (s: { settings: Settings }): Board[] => s.settings.boards?.boards ?? [];
 /** The zone a metric's buckets are cut in: its pinned zone, else the site's. */
 export const metricZone = (def: MetricDef, s: { settings: Settings }): string => def.timezone ?? (s.settings.timezone || 'UTC');
+
+/** Sites with any k-protected metric take signal titles only from registered templates. */
+export const templatesRequired = (s: { settings: Settings }): boolean => Object.values(registryOf(s)).some((d) => d.k > 0);
+
+/**
+ * Pin each metric's time zone and grain against the registry already stored. A new metric takes the
+ * site's time zone unless it names one; an existing metric keeps its zone and grain (stored buckets
+ * were cut with them), and changing either is refused: define a new metric instead. Applied to
+ * every write of the `metrics` setting, whichever path it comes through.
+ */
+export function pinRegistry(next: MetricRegistry, current: MetricRegistry, siteTz: string): MetricRegistry {
+  for (const [name, def] of Object.entries(next)) {
+    const old = Object.hasOwn(current, name) ? current[name] : undefined;
+    if (old) {
+      const zone = old.timezone ?? siteTz;
+      if (def.timezone && def.timezone !== zone) {
+        throw new MetricConfigError(`metrics.${name}.timezone: is ${zone} and cannot change (stored days were cut in it); define a new metric for ${def.timezone}`);
+      }
+      if (def.grain !== old.grain) {
+        throw new MetricConfigError(`metrics.${name}.grain: is ${old.grain} and cannot change (stored buckets were cut with it); define a new metric`);
+      }
+      def.timezone = zone;
+    } else {
+      def.timezone ??= siteTz;
+    }
+  }
+  return next;
+}

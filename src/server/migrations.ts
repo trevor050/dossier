@@ -894,6 +894,8 @@ export const MIGRATIONS: Migration[] = [
   // money do not drift. contributors = distinct people or things behind the cell (k-suppression).
   // metric_sources: freshness per producer. metric_batches: Idempotency-Key of `add` batches.
   // signals: stateless markers, or one record per (site, kind, key) with open/resolved state.
+  // signal_transitions: append-only log of every marker and state change (alerts read it, so an
+  // open -> resolved -> open between two evaluations is not lost).
   {id:21,name:'metrics-signals',sql:`
     CREATE TABLE IF NOT EXISTS metric_points (
       site_id TEXT NOT NULL REFERENCES sites(id),
@@ -942,6 +944,26 @@ export const MIGRATIONS: Migration[] = [
     CREATE INDEX IF NOT EXISTS idx_signals_site_at ON signals(site_id, at DESC);
     CREATE INDEX IF NOT EXISTS idx_signals_open ON signals(site_id, kind) WHERE state = 'open';
     CREATE UNIQUE INDEX IF NOT EXISTS idx_signals_key ON signals(site_id, kind, key) WHERE key IS NOT NULL;
+    CREATE TABLE IF NOT EXISTS signal_transitions (
+      id BIGSERIAL PRIMARY KEY,
+      site_id TEXT NOT NULL REFERENCES sites(id),
+      signal_id BIGINT NOT NULL REFERENCES signals(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL,
+      key TEXT,
+      state TEXT CHECK (state IN ('open','resolved')),
+      at TIMESTAMPTZ NOT NULL,
+      reopens INTEGER NOT NULL DEFAULT 0,
+      severity TEXT NOT NULL,
+      title TEXT NOT NULL,
+      count INTEGER,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_signal_transitions_site_at ON signal_transitions(site_id, at);
+    CREATE FUNCTION dossier_immutable_signal_transition() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+      BEGIN RAISE EXCEPTION 'signal_transitions rows are immutable'; END;
+    $$;
+    CREATE TRIGGER signal_transitions_immutable BEFORE UPDATE ON signal_transitions
+      FOR EACH STATEMENT EXECUTE FUNCTION dossier_immutable_signal_transition();
   `},
 
 ];
