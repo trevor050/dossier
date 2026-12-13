@@ -63,6 +63,12 @@ export function navigate(hash: string, replace = false) {
   onNavigate?.(memoryHash, { replace });
 }
 
+/** Follow an in-app link from code (a form submit, for example). */
+export function go(hash: string) {
+  if (__DOSSIER_EMBED__) navigate(hash);
+  else location.hash = hash;
+}
+
 /** Update query keys on the current route without adding a history entry per keystroke. */
 export function patchQuery(patch: Record<string, string | undefined | null>, replace = true) {
   const r = parseHash(read());
