@@ -14,6 +14,7 @@ import { createPgliteDb, type Db } from '../../src/server/db.js';
 import type { RequestContext } from '../../src/server/http.js';
 import { migrate } from '../../src/server/migrations.js';
 import { clearTeamMemo } from '../../src/server/network.js';
+import { getSettings, pruneExpired } from '../../src/server/retention.js';
 import { createSite, issueServerKey, updateSite, type Site } from '../../src/server/sites.js';
 import type { ConsumerFixture } from './fixtures.js';
 
@@ -172,6 +173,10 @@ export async function checkContract(h: Harness, fixture: ConsumerFixture) {
     const res = await h.api(route);
     expect(res.status, `GET ${route}`).toBe(404);
   }
+
+  // A background retention pass (the collector runs one on ~2% of summaries, `serve` hourly):
+  // forced here so the callers' no-query checks cover it every run, not only when it happens to fire.
+  await pruneExpired(h.db, await getSettings(h.db), 50);
 }
 
 /** No statement since `from` touched a table of a module that is off for this consumer. */

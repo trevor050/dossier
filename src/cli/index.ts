@@ -168,7 +168,7 @@ Next:
     case 'prune': {
       const db = requireDb();
       try {
-        const result = await pruneExpired(db, await getSettings(db), 10_000);
+        const result = await pruneExpired(db, await getSettings(db), 10_000, { offModules: true });
         console.log(result);
       } finally {
         await db.close();

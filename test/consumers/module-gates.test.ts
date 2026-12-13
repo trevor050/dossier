@@ -5,11 +5,24 @@ import { createAdminHandler } from '../../src/server/admin/handler.js';
 import { runAlerts, saveRule } from '../../src/server/alerts/engine.js';
 import { createSite, updateSite } from '../../src/server/sites.js';
 import { importBeaconLog } from '../../src/import/beacon-log.js';
+import { getSettings, pruneExpired } from '../../src/server/retention.js';
 import { ADMIN_TOKEN, startConsumer, type Harness } from './harness.js';
 import { businessSite, personalSite } from './fixtures.js';
 
 const OUTREACH = /\b(sends|send_manifest_rows|prospect_events)\b/i;
+const REPLAY = /\breplay_events\b/i;
+const TASKS = /\btask_state\b/i;
 const INBOX = /\b(messages|message_threads)\b/i;
+
+/** A recent session (kept by retention) with a replay chunk past every retention window. */
+async function oldReplay(h: Harness, siteId: string, sid: string) {
+  await h.db.query(`INSERT INTO visitors (vid, site_id) VALUES ($1, $2)`, [`v-${sid}`, siteId]);
+  await h.db.query(`INSERT INTO sessions (sid, vid, started_at, page, site_id) VALUES ($1, $2, NOW(), '/', $3)`, [sid, `v-${sid}`, siteId]);
+  await h.db.query(
+    `INSERT INTO replay_events (sid, vid, chunk_seq, events, bytes, site_id, ts) VALUES ($1, $2, 0, '[]'::jsonb, 2, $3, NOW() - interval '400 days')`,
+    [sid, `v-${sid}`, siteId],
+  );
+}
 
 let h: Harness | undefined;
 afterEach(async () => {
@@ -56,6 +69,28 @@ describe('module gates on shared paths', () => {
       expect(h.queries.filter((q) => table.test(q))).toEqual([]);
     });
   }
+
+  it('background retention leaves the tables of modules that are off everywhere alone', async () => {
+    h = await startConsumer(personalSite);
+    await oldReplay(h, h.site.id, 'old-replay-1');
+    h.queries.length = 0;
+    const result = await pruneExpired(h.db, await getSettings(h.db), 100);
+    expect(result.replay_chunks).toBe(0);
+    expect(h.queries.filter((q) => REPLAY.test(q) || TASKS.test(q) || OUTREACH.test(q) || INBOX.test(q))).toEqual([]);
+    // An explicit prune (`dossier prune`, the admin action) still clears what was left from when it was on.
+    expect((await pruneExpired(h.db, await getSettings(h.db), 100, { offModules: true })).replay_chunks).toBe(1);
+  });
+
+  it('background retention cleans a module table when any site has the module on', async () => {
+    h = await startConsumer(businessSite);
+    // The business preset has replay off; a second site uses it.
+    await createSite(h.db, { id: 'replay-site', hosts: ['replay-site.example'], settings: { modules: { replay: true } } });
+    await oldReplay(h, 'replay-site', 'old-replay-2');
+    h.queries.length = 0;
+    const result = await pruneExpired(h.db, await getSettings(h.db), 100);
+    expect(result.replay_chunks).toBe(1);
+    expect(h.queries.some((q) => TASKS.test(q))).toBe(true); // business has outreach and inbox: tasks are kept clean
+  });
 
   it('keeps the recorder 404 for a replay-off site when another site uses relay', async () => {
     h = await startConsumer(personalSite);

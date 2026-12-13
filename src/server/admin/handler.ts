@@ -705,7 +705,7 @@ export function createAdminHandler(options: AdminOptions = {}): Handler {
         case 'delete':
           return json(await deleteVisitors(db, await siteVids()));
         case 'prune':
-          return json(await pruneExpired(db, await getSettings(db), 5000));
+          return json(await pruneExpired(db, await getSettings(db), 5000, { offModules: true }));
         case 'inbox_delete': {
           const key = typeof body.key === 'string' && body.key.length <= 200 ? body.key : null;
           const visitor = typeof body.visitor === 'string' && body.visitor.length <= 128 ? body.visitor : null;

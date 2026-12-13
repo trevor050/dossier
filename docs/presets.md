@@ -14,7 +14,7 @@ Dossier serves very different sites: a personal portfolio that sends named links
 | `embed` | Read tokens (`dsr_`) for embedding hosts | Read-token requests for the site answer 404 |
 | `metrics` | Host metrics, signals and boards | No metric ingest, routes or board tabs |
 
-"Off" means invisible: no dashboard tab, no setup step, no tracker bytes, no queries on the module's tables on hot paths, and its routes answer 404 rather than empty data. Database tables are shared and still created by `dossier migrate`.
+"Off" means invisible: no dashboard tab, no setup step, no tracker bytes, no queries on the module's tables on hot paths, and its routes answer 404 rather than empty data. Database tables are shared and still created by `dossier migrate`. Background retention skips a module's tables when no site of the instance has it on; an explicit `dossier prune` still clears rows left from when it was on.
 
 Tracker features are lazy too: form tracking, Web Vitals, error capture and chat hooks load as separate chunks only when their option is on, so a preset that does not use them ships none of their code. Error capture is on by default but its chunk is requested on the first error, so page loads without errors never fetch it; events from before a chunk loads are buffered and reported with their original time. Script-tag installs fetch chunks from the collector (`?asset=errors.js`), bundler installs through dynamic `import()`.
 

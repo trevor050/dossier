@@ -284,7 +284,7 @@ export async function settings(db: Db, config: DossierConfig, site: Site) {
   const { rows } = await db.query<Record<string, unknown>>(
     `SELECT (SELECT COUNT(*)::int FROM visitors WHERE site_id = $1) AS visitors, (SELECT COUNT(*)::int FROM sessions WHERE site_id = $1) AS sessions,
             (SELECT COUNT(*)::int FROM events WHERE site_id = $1) AS events,
-            (SELECT COALESCE(SUM(bytes), 0)::bigint FROM replay_events WHERE site_id = $1) AS replay_bytes`,
+            ${moduleOn(site, 'replay') ? '(SELECT COALESCE(SUM(bytes), 0)::bigint FROM replay_events WHERE site_id = $1)' : '0::bigint'} AS replay_bytes`,
     [site.id],
   );
   return {
