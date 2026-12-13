@@ -2,11 +2,12 @@ import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { ArrowDownRight, ArrowUpRight, ExternalLink } from 'lucide-react';
 import { ActivityChart, VisitHours } from '../components/ActivityChart';
-import { BoardChart, Spark, type ChartSeries } from '../components/BoardChart';
+import { BoardChart, Spark, type ChartSeries, type ChartSpan } from '../components/BoardChart';
 import { Empty, ErrorNote, ListSkeleton, Skeleton, cx } from '../components/ui';
 import { ApiError, get, SITE } from '../lib/api';
 import {
   FEWER,
+  PANEL_TYPES,
   OTHER,
   bucketOf,
   fmt,
@@ -92,6 +93,8 @@ function spanOf(p: Panel): number {
 }
 
 function PanelView({ panel, ctx }: { panel: Panel; ctx: Ctx }) {
+  // A panel type written by a newer Dossier: skipped, the rest of the board still renders.
+  if (!(PANEL_TYPES as readonly string[]).includes(panel.type)) return null;
   const span = spanOf(panel);
   if (panel.type === 'analytics')
     return (
@@ -208,6 +211,27 @@ function Withheld({ series, k }: { series: { suppressed: boolean }; k: number })
   return series.suppressed ? <p className="subline">Values from fewer than {int(k)} are withheld.</p> : null;
 }
 
+/** When the latest bucket has no data, say when the last point arrived (a dead producer is not a quiet one). */
+function Freshness({ d }: { d: Series }) {
+  if (!d.missing.length || !d.missing[d.missing.length - 1]) return null;
+  return (
+    <p className="subline freshness">
+      {d.metric.last_received_at ? (
+        <>
+          No data for the latest {d.hourly ? 'hour' : 'day'} · last point received{' '}
+          <time dateTime={d.metric.last_received_at} title={dayTime(d.metric.last_received_at)}>
+            {ago(d.metric.last_received_at)}
+          </time>
+        </>
+      ) : (
+        'No points received yet'
+      )}
+    </p>
+  );
+}
+
+const noData = (d: Series) => d.missing.every(Boolean);
+
 function StatPanel({ panel, ctx }: { panel: Panel; ctx: Ctx }) {
   const compare = ctx.compare && panel.compare !== false;
   const q = useSeries({ ...panel, by: undefined }, ctx.range, compare);
@@ -222,12 +246,13 @@ function StatPanel({ panel, ctx }: { panel: Panel; ctx: Ctx }) {
       ) : (
         <div className="stat" data-state={state ?? undefined}>
           <span className="stat-number num">
-            {d.stat.value == null ? (d.suppressed ? 'Withheld' : '–') : fmt(d.stat.value, d.metric.unit)}
+            {d.stat.value == null ? (noData(d) ? 'No data' : 'Withheld') : fmt(d.stat.value, d.metric.unit)}
             {compare && <Delta value={d.stat.value} previous={d.stat.previous} unit={d.metric.unit} thresholds={panel.thresholds} />}
           </span>
           <span className="subline">{statCaption(d)}</span>
           <Spark values={d.total} />
           <State value={d.stat.value} thresholds={panel.thresholds} unit={d.metric.unit} />
+          <Freshness d={d} />
         </div>
       )}
     </>
@@ -251,16 +276,31 @@ function chartSeries(d: Series): ChartSeries[] {
   }));
 }
 
+/** Plain signals become markers on their bucket; conditions become spans from open to resolve (or the end, while open). */
 function useMarkers(d: Series | undefined, ctx: Ctx, kinds?: string[]) {
   return useMemo(() => {
-    const m = new Map<string, Signal[]>();
-    if (!d) return m;
+    const markers = new Map<string, Signal[]>();
+    const spans: ChartSpan[] = [];
+    if (!d || !d.keys.length) return { markers, spans };
+    const first = d.keys[0]!;
+    const last = d.keys[d.keys.length - 1]!;
+    const index = (k: string) => (k < first ? 0 : k > last ? d.keys.length - 1 : d.keys.indexOf(k));
     for (const s of ctx.signals) {
       if (kinds && !kinds.includes(s.kind)) continue;
       const k = bucketOf(s.at, d.hourly, d.tz);
-      m.set(k, [...(m.get(k) ?? []), s]);
+      if (!s.state) {
+        markers.set(k, [...(markers.get(k) ?? []), s]);
+        continue;
+      }
+      const end = s.state === 'open' || !s.resolved_at ? last : bucketOf(s.resolved_at, d.hourly, d.tz);
+      if (k > last || end < first) continue;
+      const from = index(k);
+      const to = index(end);
+      if (from < 0 || to < 0) continue;
+      const when = s.state === 'open' ? `open since ${dayTime(s.at)}` : `${dayTime(s.at)} to ${dayTime(s.resolved_at!)}`;
+      spans.push({ id: s.id, from, to, open: s.state === 'open', severity: s.severity, label: `${s.label}: ${s.title} (${when})` });
     }
-    return m;
+    return { markers, spans };
   }, [d, ctx.signals, kinds]);
 }
 
@@ -268,10 +308,10 @@ function ChartPanel({ panel, ctx }: { panel: Panel; ctx: Ctx }) {
   const compare = ctx.compare && panel.compare !== false && !panel.by;
   const q = useSeries(panel, ctx.range, compare);
   const d = q.data;
-  const markers = useMarkers(d, ctx, panel.kinds);
+  const { markers, spans } = useMarkers(d, ctx, panel.kinds);
   const title = panel.title ?? (d ? d.metric.label + (d.by ? ' by ' + (d.metric.dims.find((x) => x.id === d.by)?.label ?? d.by).toLowerCase() : '') : panel.metric!);
   const series = d ? chartSeries(d) : [];
-  const empty = d && d.total.every((v) => v == null || v === 0) && !d.suppressed;
+  const empty = d && noData(d);
   return (
     <>
       <Head title={title} note={panel.note}>
@@ -285,11 +325,14 @@ function ChartPanel({ panel, ctx }: { panel: Panel; ctx: Ctx }) {
       {!d ? (
         <Loading q={q} />
       ) : empty ? (
-        <p className="pulse-empty">No data in this period.</p>
+        <>
+          <p className="pulse-empty">No data in this period.</p>
+          <Freshness d={d} />
+        </>
       ) : (
         <>
-          {(series.length > 1 || compare || markers.size > 0) && (
-            <Legend series={series} d={d} compare={compare} previous={!!d.previous} markers={markers.size > 0} />
+          {(series.length > 1 || compare || markers.size > 0 || spans.length > 0) && (
+            <Legend series={series} d={d} compare={compare} previous={!!d.previous} markers={markers.size > 0} spans={spans.length > 0} />
           )}
           <BoardChart
             mode={panel.type === 'stacked' ? 'stacked' : panel.type === 'bar' ? 'bar' : 'line'}
@@ -300,11 +343,13 @@ function ChartPanel({ panel, ctx }: { panel: Panel; ctx: Ctx }) {
             thresholds={panel.thresholds}
             unit={d.metric.unit}
             markers={markers}
+            spans={spans}
+            missing={d.missing}
             label={title}
-            withheld={d.suppressed}
           />
           <State value={d.stat.value} thresholds={panel.thresholds} unit={d.metric.unit} />
           <Withheld series={d} k={d.metric.k} />
+          <Freshness d={d} />
         </>
       )}
     </>
@@ -312,7 +357,7 @@ function ChartPanel({ panel, ctx }: { panel: Panel; ctx: Ctx }) {
 }
 
 /** Legend with each series' period figure, so identity and values never rely on color alone. */
-function Legend({ series, d, compare, previous, markers }: { series: ChartSeries[]; d: Series; compare: boolean; previous: boolean; markers: boolean }) {
+function Legend({ series, d, compare, previous, markers, spans }: { series: ChartSeries[]; d: Series; compare: boolean; previous: boolean; markers: boolean; spans: boolean }) {
   const figure = (values: Array<number | null>) => {
     const nums = values.filter((v): v is number => v != null);
     if (!nums.length) return null;
@@ -339,6 +384,18 @@ function Legend({ series, d, compare, previous, markers }: { series: ChartSeries
         <span>
           <i className="marker-key" />
           Signals
+        </span>
+      )}
+      {spans && (
+        <span>
+          <i className="span-key" />
+          Conditions
+        </span>
+      )}
+      {d.missing.some(Boolean) && !d.missing.every(Boolean) && (
+        <span>
+          <i className="gap-key" />
+          No data
         </span>
       )}
     </div>
@@ -384,9 +441,11 @@ function TablePanel({ panel, ctx }: { panel: Panel; ctx: Ctx }) {
               <tr key={k}>
                 <th scope="row">{d.hourly ? k.slice(11, 13) + ':00' : dayTime(k + 'T12:00:00').replace(/,.*$/, '')}</th>
                 {cols.map((c) => (
-                  <td key={c.value}>{fmt(c.values[i], unit)}</td>
+                  <td key={c.value}>{d.missing[i] ? '' : fmt(c.values[i], unit)}</td>
                 ))}
-                <td data-state={thresholdState(d.total[i], panel.thresholds) ?? undefined}>{fmt(d.total[i], unit)}</td>
+                <td data-state={thresholdState(d.total[i], panel.thresholds) ?? undefined} className={d.missing[i] ? 'text-muted' : undefined}>
+                  {d.missing[i] ? 'No data' : d.total[i] == null ? 'Withheld' : fmt(d.total[i], unit)}
+                </td>
                 {d.previous && !d.by && <td className="text-muted">{fmt(d.previous.total[i], unit)}</td>}
               </tr>
             ))}
@@ -399,6 +458,7 @@ function TablePanel({ panel, ctx }: { panel: Panel; ctx: Ctx }) {
         </button>
       )}
       <Withheld series={d} k={d.metric.k} />
+      <Freshness d={d} />
     </>
   );
 }
@@ -458,6 +518,14 @@ function BreakdownPanel({ panel, ctx }: { panel: Panel; ctx: Ctx }) {
   );
 }
 
+/** How long a resolved condition lasted, in the largest sensible unit. */
+function duration(from: string, to: string): string {
+  const m = Math.max(1, Math.round((Date.parse(to) - Date.parse(from)) / 60_000));
+  if (m < 120) return `${m} min`;
+  const h = Math.round(m / 60);
+  return h < 48 ? `${h} h` : `${Math.round(h / 24)} days`;
+}
+
 function SignalsPanel({ panel, ctx }: { panel: Panel; ctx: Ctx }) {
   const [all, setAll] = useState(false);
   const title = panel.title ?? 'Signals';
@@ -478,7 +546,7 @@ function SignalsPanel({ panel, ctx }: { panel: Panel; ctx: Ctx }) {
       ) : (
         <ul className="signal-list">
           {shown.map((s) => (
-            <li key={s.id} data-severity={s.severity}>
+            <li key={s.id} data-severity={s.severity} data-state={s.state ?? undefined}>
               <i aria-hidden />
               <span>
                 <strong>
@@ -492,14 +560,23 @@ function SignalsPanel({ panel, ctx }: { panel: Panel; ctx: Ctx }) {
                   )}
                 </strong>
                 <small>
+                  {s.state === 'open' && <b className="cond-state">Open</b>}
+                  {s.state === 'resolved' && <b className="cond-state">Resolved</b>}
                   {s.label}
                   {s.severity !== 'info' && ' · ' + s.severity}
                   {s.count != null && s.count > 1 && ' · ×' + int(s.count)}
+                  {s.reopens > 0 && ` · reopened ${s.reopens === 1 ? 'once' : int(s.reopens) + ' times'}`}
                 </small>
               </span>
-              <time dateTime={s.at} title={dayTime(s.at)}>
-                {ago(s.at)}
-              </time>
+              {s.state === 'resolved' && s.resolved_at ? (
+                <time dateTime={s.resolved_at} title={`${dayTime(s.at)} to ${dayTime(s.resolved_at)}`}>
+                  {duration(s.at, s.resolved_at)}
+                </time>
+              ) : (
+                <time dateTime={s.at} title={dayTime(s.at)}>
+                  {s.state === 'open' ? 'opened ' + ago(s.at) : ago(s.at)}
+                </time>
+              )}
             </li>
           ))}
         </ul>

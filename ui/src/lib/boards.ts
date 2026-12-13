@@ -7,8 +7,10 @@ import type { Range } from './types';
 export type Unit = 'count' | 'usd' | 'ms' | 'percent' | 'ratio' | 'bytes';
 export type Agg = 'sum' | 'avg' | 'max' | 'last';
 export type Thresholds = { warn?: number; critical?: number; direction: 'above' | 'below' };
+export const PANEL_TYPES = ['stat', 'line', 'bar', 'stacked', 'table', 'breakdown', 'signals', 'analytics'] as const;
 export type Panel = {
-  type: 'stat' | 'line' | 'bar' | 'stacked' | 'table' | 'breakdown' | 'signals' | 'analytics';
+  /** A type from a newer Dossier may appear; the board skips panels it does not know. */
+  type: (typeof PANEL_TYPES)[number];
   title?: string;
   metric?: string;
   by?: string;
@@ -28,6 +30,9 @@ export type MetricInfo = {
   unit: Unit;
   kind: 'sum' | 'gauge';
   grain: 'hour' | 'day';
+  timezone: string;
+  /** Latest time any producer stored a point (null: never). */
+  last_received_at: string | null;
   k: number;
   description?: string;
   dims: Array<{ id: string; label: string; values: Array<{ value: string; label: string }> | null }>;
@@ -40,6 +45,8 @@ export type Series = {
   hourly: boolean;
   keys: string[];
   total: Array<number | null>;
+  /** Buckets without any stored point (gaps; other nulls are withheld figures). */
+  missing: boolean[];
   stat: { value: number | null; previous: number | null };
   series: Array<{ value: string; label: string; values: Array<number | null> }>;
   previous: { keys: string[]; total: Array<number | null> } | null;
@@ -64,6 +71,11 @@ export type Signal = {
   title: string;
   count: number | null;
   link: string | null;
+  key: string | null;
+  /** Conditions: open or resolved; null for a plain marker. `at` is when it (re)opened. */
+  state: 'open' | 'resolved' | null;
+  resolved_at: string | null;
+  reopens: number;
 };
 export type Registry = {
   metrics: MetricInfo[];
@@ -77,7 +89,7 @@ export const FEWER = '_fewer';
 const live = (range: Range) => ({ staleTime: 30_000, refetchInterval: range === 'today' ? 60_000 : (false as const) });
 
 export const useBoards = () =>
-  useQuery({ queryKey: ['boards', SITE], queryFn: () => get<{ boards: Board[] }>('boards'), staleTime: 5 * 60_000, retry: 0 });
+  useQuery({ queryKey: ['boards', SITE], queryFn: () => get<{ version: number; boards: Board[] }>('boards'), staleTime: 5 * 60_000, retry: 0 });
 
 export const useRegistry = () =>
   useQuery({ queryKey: ['metrics.registry', SITE], queryFn: () => get<Registry>('metrics.registry'), staleTime: 5 * 60_000, retry: 0 });
@@ -100,7 +112,7 @@ export const useBreakdown = (p: Panel, range: Range, compare: boolean) =>
 export const useSignals = (range: Range, enabled: boolean) =>
   useQuery({
     queryKey: ['signals.list', SITE, range],
-    queryFn: () => get<{ signals: Signal[] }>('signals.list', { range, limit: 500 }),
+    queryFn: () => get<{ open: number; signals: Signal[] }>('signals.list', { range, limit: 500 }),
     enabled,
     ...live(range),
   });

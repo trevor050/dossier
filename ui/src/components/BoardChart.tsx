@@ -3,6 +3,8 @@ import { localLabel } from '../lib/pulse';
 import { fmt, type Signal, type Thresholds, type Unit } from '../lib/boards';
 
 export type ChartSeries = { id: string; label: string; color: string; values: Array<number | null>; hatch?: boolean };
+/** A condition (stateful signal) drawn as a band from the bucket it opened in to the one it resolved in. */
+export type ChartSpan = { id: number; from: number; to: number; open: boolean; severity: string; label: string };
 
 type Props = {
   mode: 'line' | 'bar' | 'stacked';
@@ -16,8 +18,10 @@ type Props = {
   unit: Unit;
   /** Signals per bucket key. */
   markers?: Map<string, Signal[]>;
+  spans?: ChartSpan[];
+  /** Buckets without any stored point: drawn as gaps and named "No data". */
+  missing?: boolean[];
   label: string;
-  withheld?: boolean;
 };
 
 function ceiling(n: number) {
@@ -35,7 +39,7 @@ const sum = (xs: Array<number | null>) => (xs.some((x) => x != null) ? xs.reduce
  * gridlines, ticks, hover columns): lines or bars per bucket, an optional dashed previous period,
  * quiet threshold rules and signal markers along the baseline.
  */
-export function BoardChart({ mode, keys, series, previous, totals, thresholds, unit, markers, label, withheld }: Props) {
+export function BoardChart({ mode, keys, series, previous, totals, thresholds, unit, markers, spans, missing, label }: Props) {
   const [hover, setHover] = useState<number | null>(null);
   const n = keys.length;
   const stacked = mode === 'stacked';
@@ -74,6 +78,23 @@ export function BoardChart({ mode, keys, series, previous, totals, thresholds, u
           <span>{(v === thresholds?.critical ? 'Critical ' : 'Warn ') + fmt(v, unit, true)}</span>
         </div>
       ))}
+      {missing?.some(Boolean) && (
+        <div className="gaps" aria-hidden>
+          {keys.map((k, i) => (missing[i] ? <i key={k} style={{ left: (i / n) * 100 + '%', width: 100 / n + '%' }} /> : null))}
+        </div>
+      )}
+      {spans && spans.length > 0 && (
+        <div className="spans" aria-hidden>
+          {spans.map((s) => (
+            <i
+              key={s.id}
+              data-severity={s.severity}
+              data-open={s.open || undefined}
+              style={{ left: (s.from / n) * 100 + '%', width: ((s.to - s.from + 1) / n) * 100 + '%' }}
+            />
+          ))}
+        </div>
+      )}
       {bars && (
         <div className="bar-cols" aria-hidden>
           {keys.map((k, i) => (
@@ -140,7 +161,7 @@ export function BoardChart({ mode, keys, series, previous, totals, thresholds, u
             role="img"
             data-active={hover === i || undefined}
             tabIndex={i === (hover ?? n - 1) ? 0 : -1}
-            aria-label={`${localLabel(k)}: ${tot[i] == null ? 'no value' : fmt(tot[i], unit)}`}
+            aria-label={`${localLabel(k)}: ${tot[i] == null ? (missing?.[i] ? 'no data' : 'withheld') : fmt(tot[i], unit)}`}
             onPointerEnter={() => setHover(i)}
             onFocus={() => setHover(i)}
             onBlur={() => setHover(null)}
@@ -179,13 +200,22 @@ export function BoardChart({ mode, keys, series, previous, totals, thresholds, u
                     <b>{fmt(s.values[at], unit)}</b>
                   </span>
                 ))
-            : <span className="tip-row"><b>{tot[at] == null ? (withheld ? 'Withheld' : 'No data') : fmt(tot[at], unit)}</b></span>}
+            : <span className="tip-row"><b>{tot[at] == null ? (missing?.[at] ? 'No data' : 'Withheld') : fmt(tot[at], unit)}</b></span>}
+          {(series.length > 1 || stacked) && missing?.[at] && <span className="tip-row">No data</span>}
           {previous && previous[at] != null && <span className="tip-row">Previous {fmt(previous[at], unit)}</span>}
           {markers?.get(keys[at]!)?.slice(0, 3).map((s) => (
             <span key={s.id} className="tip-signal">
               {s.label}: {s.title}
             </span>
           ))}
+          {spans
+            ?.filter((s) => s.from <= at && at <= s.to)
+            .slice(0, 3)
+            .map((s) => (
+              <span key={'c' + s.id} className="tip-signal" data-severity={s.severity}>
+                {s.label}
+              </span>
+            ))}
         </div>
       )}
     </figure>

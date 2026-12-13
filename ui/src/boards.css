@@ -243,6 +243,58 @@
 .boards .markers i[data-severity='critical'] {
   background: var(--color-bad);
 }
+/* Buckets without any stored point: a faint hatch, so a silent producer reads as missing, not as 0. */
+.boards .gaps,
+.boards .spans {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.boards .gaps i {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: repeating-linear-gradient(135deg, var(--color-rule) 0 1px, transparent 1px 6px);
+  opacity: 0.7;
+}
+/* Conditions (open/resolved signals): a wash with a top rule in the severity's status color. */
+.boards .spans i {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: color-mix(in srgb, var(--color-ink-2) 7%, transparent);
+  border-top: 2px solid var(--color-ink-2);
+}
+.boards .spans i[data-severity='warn'] {
+  background: color-mix(in srgb, var(--color-warn) 10%, transparent);
+  border-top-color: var(--color-warn);
+}
+.boards .spans i[data-severity='critical'] {
+  background: color-mix(in srgb, var(--color-bad) 10%, transparent);
+  border-top-color: var(--color-bad);
+}
+.boards .spans i[data-open] {
+  border-top-style: dashed;
+}
+.boards .legend .span-key {
+  background: color-mix(in srgb, var(--color-warn) 14%, transparent);
+  border-top: 2px solid var(--color-warn);
+  border-radius: 0;
+}
+.boards .legend .gap-key {
+  background: repeating-linear-gradient(135deg, var(--color-muted) 0 1px, transparent 1px 3px);
+}
+.boards .board-tip .tip-signal[data-severity='warn'] {
+  box-shadow: inset 2px 0 var(--color-warn);
+  padding-left: 6px;
+}
+.boards .board-tip .tip-signal[data-severity='critical'] {
+  box-shadow: inset 2px 0 var(--color-bad);
+  padding-left: 6px;
+}
+.boards .freshness {
+  margin-top: 6px;
+}
 .boards .board-tip {
   max-width: 220px;
   display: grid;
@@ -353,6 +405,14 @@
 .boards .signal-list strong a:hover {
   text-decoration: underline;
   text-underline-offset: 3px;
+}
+.boards .signal-list .cond-state {
+  font-weight: 600;
+  color: var(--color-ink);
+  margin-right: 6px;
+}
+.boards .signal-list li[data-state='resolved'] strong {
+  color: var(--color-ink-2);
 }
 .boards .signal-list small,
 .boards .signal-list time {
