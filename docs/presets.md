@@ -23,8 +23,8 @@ Tracker features are lazy too: form tracking, Web Vitals, error capture and chat
 | Preset | For | Modules | Site-setting defaults | Dashboard | Tracker |
 | --- | --- | --- | --- | --- | --- |
 | `personal` | A personal or portfolio site: named links sent to people, heading sections, link notifications | none | `persist=link`, `sections=headings` | `analytics` | `data-persist="link" data-sections="headings"` |
-| `business` | A business site doing outreach | `outreach`, `inbox`, `alerts` | `persist=none`, `chat_capture=true` | `full` with Outreach and Inbox | `data-persist="none" data-forms data-chat-capture` |
-| `product` | A product with a backend and signed-in users | `relay`, `embed`, `metrics` | `ingest=relay` | `analytics` | `initDossier({ transport, vitals: true })` through the relay SDK |
+| `business` | A business site doing outreach | `outreach`, `inbox`, `alerts` | `persist=none`, `ip_storage=truncated`, `chat_capture=true` | `full` with Outreach and Inbox | `data-persist="none" data-forms data-chat-capture` |
+| `product` | A product with a backend and signed-in users | `relay`, `embed`, `metrics` | `ingest=relay`, `persist=none`, `ip_storage=none` | `analytics` | `initDossier({ transport, vitals: true })` through the relay SDK |
 | `analytics` | Visit analytics only (the 0.5.1 analytics dashboard) | none | none | `analytics` | defaults |
 
 `dossier presets` prints the same table; `dossier presets <name> --json` prints one preset with its install snippet, for scripts and agents.
@@ -63,6 +63,7 @@ A site with neither `preset` nor `modules` behaves exactly as in 0.5.1: every mo
 | Export | Purpose |
 | --- | --- |
 | `PRESET_NAMES`, `PRESETS`, `presetFor(name)` | The presets: `{ name, description, modules, settings, dashboard, tracker, setup }` |
+| `presetNames()`, `presetSettings(name)` | Names in display order, and the settings an install writes (`preset` plus its defaults) |
 | `MODULE_NAMES`, `LEGACY_MODULES` | The modules, and the 0.5.1 set for sites without a preset |
 | `resolveModules(settings)` | Modules on for a site's stored settings (preset, then `modules`, relay from `ingest`) |
 | `parseModules(value)` | Validate a `modules` value (object or JSON string) |

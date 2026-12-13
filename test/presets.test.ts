@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { LEGACY_MODULES, MODULE_NAMES, PRESET_NAMES, PRESETS, parseModules, resolveModules, trackerChunks, trackerSnippet, withPresetDefaults } from '../src/presets.js';
+import { LEGACY_MODULES, MODULE_NAMES, PRESET_NAMES, PRESETS, parseModules, presetNames, presetSettings, resolveModules, trackerChunks, trackerSnippet, withPresetDefaults } from '../src/presets.js';
 import { createAdminHandler, offModuleFor } from '../src/server/admin/handler.js';
 import { createPgliteDb, type Db } from '../src/server/db.js';
 import { migrate } from '../src/server/migrations.js';
@@ -17,6 +17,16 @@ describe('presets and modules', () => {
     expect(resolveModules({ preset: 'business', modules: { replay: true, alerts: false } })).toMatchObject({ outreach: true, inbox: true, alerts: false, replay: true });
     expect(resolveModules({ preset: 'product', ingest: 'relay' })).toMatchObject({ relay: true, embed: true, metrics: true, outreach: false });
     expect(resolveModules({ preset: 'product', ingest: 'browser', modules: { relay: true } }).relay).toBe(false);
+  });
+
+  it('gives installers the settings to write (preset plus its defaults), each one valid', () => {
+    expect(presetNames()).toEqual(['personal', 'business', 'product', 'analytics']);
+    expect(presetSettings('business')).toEqual({ preset: 'business', persist: 'none', ip_storage: 'truncated', chat_capture: true });
+    expect(presetSettings('nope')).toBeUndefined();
+    const copy = presetSettings('personal')!;
+    copy.persist = 'none';
+    expect(PRESETS.personal.settings.persist).toBe('link');
+    for (const name of presetNames()) for (const [k, v] of Object.entries(presetSettings(name)!)) expect(() => validateSetting(k, v), `${name}.${k}`).not.toThrow();
   });
 
   it('validates the settings strictly on write', () => {

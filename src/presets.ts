@@ -75,7 +75,7 @@ export const PRESETS: Readonly<Record<PresetName, Preset>> = Object.freeze({
     name: 'business',
     description: 'A business site doing outreach: cookieless visit analytics, an inbox for forms and chat, outreach and CRM, alerts.',
     modules: { ...off, outreach: true, inbox: true, alerts: true },
-    settings: { persist: 'none', chat_capture: true },
+    settings: { persist: 'none', ip_storage: 'truncated', chat_capture: true },
     dashboard: { preset: 'full', outreach: true, inbox: true },
     tracker: { persist: 'none', forms: true, chatCapture: true },
     setup: [
@@ -89,7 +89,7 @@ export const PRESETS: Readonly<Record<PresetName, Preset>> = Object.freeze({
     name: 'product',
     description: 'A product with a backend and signed-in users: cookieless collection relayed through the host backend, the embed kit, metrics and boards.',
     modules: { ...off, relay: true, embed: true, metrics: true },
-    settings: { ingest: 'relay' },
+    settings: { ingest: 'relay', persist: 'none', ip_storage: 'none' },
     dashboard: { preset: 'analytics', outreach: false, inbox: false },
     tracker: { relay: true, vitals: true },
     setup: [
@@ -116,6 +116,21 @@ export function isPresetName(v: unknown): v is PresetName {
 
 export function presetFor(name: unknown): Preset | undefined {
   return isPresetName(name) ? PRESETS[name] : undefined;
+}
+
+/** The preset names, in display order (`dossier init --preset` accepts these). */
+export function presetNames(): readonly PresetName[] {
+  return PRESET_NAMES;
+}
+
+/**
+ * The site settings an install of this preset writes (a fresh copy): `preset` itself, which turns on
+ * its modules and dashboard flags, plus its setting defaults spelled out so the config file shows them.
+ * Undefined for an unknown name.
+ */
+export function presetSettings(name: string): Record<string, unknown> | undefined {
+  const preset = presetFor(name);
+  return preset ? { preset: preset.name, ...structuredClone(preset.settings) } : undefined;
 }
 
 /** Parse a `modules` override: a JSON object (or its string form) of module name to boolean. Unknown names are rejected. */
