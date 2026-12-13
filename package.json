@@ -67,6 +67,7 @@
   "scripts": {
     "build": "node scripts/build-assets.mjs && tsc -p tsconfig.build.json && node scripts/postbuild.mjs",
     "build:assets": "node scripts/build-assets.mjs",
+    "size": "node scripts/build-assets.mjs --if-missing && node scripts/tracker-size.mjs",
     "typecheck": "node scripts/build-assets.mjs --if-missing && tsc -p tsconfig.json --noEmit",
     "test": "node scripts/build-assets.mjs --if-missing && vitest run",
     "demo": "npm run build && node dist/cli/index.js demo",

@@ -2,8 +2,9 @@
  * Script errors: uncaught errors (message and file:line) and unhandled rejections, scrubbed of
  * addresses and tokens, deduped, at most 5 distinct per page load.
  *
- * Lazy tracker module (on unless `errors: false`). The core listens from the start and buffers
- * the first few events with their time until this module loads.
+ * Lazy tracker module (on unless `errors: false`), requested on the first error: page loads without
+ * errors never fetch it. The core listens from the start and buffers the first few events with
+ * their time until this module loads.
  */
 import { scrubErrorData } from '../../error-scrub.js';
 import { safe, trimLong } from '../util.js';

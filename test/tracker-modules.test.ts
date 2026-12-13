@@ -155,9 +155,9 @@ describe('module selection', () => {
     const cases: Array<[DossierOptions, TrackerChunk[]]> = [
       [{}, ['errors']],
       [{ errors: false }, []],
-      [{ forms: true }, ['errors', 'forms']],
+      [{ forms: true }, ['forms', 'errors']],
       [{ vitals: true, errors: false }, ['vitals']],
-      [{ chatCapture: true, forms: true }, ['errors', 'forms', 'chat']],
+      [{ chatCapture: true, forms: true }, ['forms', 'chat', 'errors']],
     ];
     for (const [opts, expected] of cases) {
       const { load, calls, open } = gatedLoader();
@@ -173,6 +173,19 @@ describe('module selection', () => {
       handle.stop();
       handle = null;
     }
+  });
+
+  it('requests errors only on the first error', async () => {
+    const { load, calls, open } = gatedLoader();
+    handle = init({ sections: false, forms: true }, load);
+    open();
+    await handle.flush();
+    expect(calls).toEqual(['forms']);
+    window.dispatchEvent(new ErrorEvent('error', { message: 'boom' }));
+    window.dispatchEvent(new ErrorEvent('error', { message: 'again' }));
+    await handle.flush();
+    expect(calls).toEqual(['forms', 'errors']);
+    expect(events('js_error').map((e) => e.data.message)).toEqual(['boom', 'again']);
   });
 
   it('loads chat on the first chat() call when chatCapture is off', async () => {
@@ -255,7 +268,7 @@ describe('events from before a module loaded', () => {
     const loaded = await scenario(true);
     const lazy = await scenario(false);
     expect(lazy).toEqual(loaded);
-    expect(loaded.calls).toEqual(['errors', 'forms', 'vitals', 'chat']);
+    expect(loaded.calls).toEqual(['forms', 'vitals', 'chat', 'errors']); // errors: on the first error
     const t = (ms: number) => new Date(Date.parse('2026-03-01T12:00:00.000Z') + ms).toISOString();
     expect(loaded.events).toEqual([
       { type: 'form_start', ts: t(1200), data: { form: 'contact', engaged_ms: 1200 } },
@@ -332,7 +345,7 @@ describe('before a module loads', () => {
       const posts = sent.length;
       gated.open();
       await tick();
-      expect(gated.calls).toEqual(['errors', 'forms', 'vitals', 'chat']);
+      expect(gated.calls).toEqual(['forms', 'vitals', 'chat', 'errors']);
       for (const spy of Object.values(spies)) expect(spy).not.toHaveBeenCalled();
       window.dispatchEvent(new ErrorEvent('error', { message: 'later' }));
       window.dispatchEvent(new Event('pagehide'));
@@ -421,6 +434,10 @@ describe('script-tag tracker (tracker.js from CLIENT_ASSETS)', () => {
 
     const e = runTracker({});
     await e.flush();
+    expect(requested).toEqual([]); // errors is requested on the first error, not at start
+    window.dispatchEvent(new ErrorEvent('error', { message: 'boom' }));
+    await e.flush();
+    await tick(20);
     expect(requested).toEqual(['errors']);
   });
 
@@ -432,7 +449,7 @@ describe('script-tag tracker (tracker.js from CLIENT_ASSETS)', () => {
     d.chat({ event: 'message', from: 'visitor', text: 'hello there' });
     expect(window.__dossierModules).toBeUndefined(); // nothing loaded yet
     await d.flush();
-    expect(requested).toEqual(['errors', 'forms', 'chat']);
+    expect(requested).toEqual(['forms', 'chat', 'errors']);
     expect(Object.keys(window.__dossierModules ?? {}).sort()).toEqual(['chat', 'errors', 'forms']);
     document.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true }));
     window.dispatchEvent(new ErrorEvent('error', { message: 'late' }));
@@ -455,7 +472,7 @@ describe('script-tag tracker (tracker.js from CLIENT_ASSETS)', () => {
     document.querySelector('input')!.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
     d.track('still_works');
     await d.flush();
-    expect(requested).toEqual(['errors', 'forms']);
+    expect(requested).toEqual(['forms']);
     expect(events().map((e) => e.type)).toEqual(['visit', 'still_works']);
   });
 
@@ -476,7 +493,7 @@ describe('script-tag tracker (tracker.js from CLIENT_ASSETS)', () => {
       expect(writes).toEqual([]);
       expect(localStorage.length + sessionStorage.length).toBe(0);
       expect(document.cookie).toBe('');
-      expect(requested).toEqual(['errors', 'forms', 'vitals', 'chat']);
+      expect(requested).toEqual(['forms', 'vitals', 'chat', 'errors']);
       const types = new Set(events().map((e) => e.type));
       for (const t of ['form_start', 'js_error', 'chat', 'web_vitals']) expect(types).toContain(t);
       expect(chatPosts()[0]!.cookieless).toBe(true);

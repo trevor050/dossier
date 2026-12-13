@@ -181,6 +181,8 @@ export function withPresetDefaults<T extends Record<string, unknown>>(stored: T)
  */
 export const TRACKER_CHUNKS = ['errors', 'forms', 'vitals', 'chat'] as const;
 export type TrackerChunk = (typeof TRACKER_CHUNKS)[number];
+/** Chunks requested only when first needed (`errors`: on the first error), not at page load. */
+export const ON_DEMAND_CHUNKS: readonly TrackerChunk[] = ['errors'];
 export function trackerChunks(t: PresetTracker): TrackerChunk[] {
   const out: TrackerChunk[] = [];
   if (t.errors !== false) out.push('errors');

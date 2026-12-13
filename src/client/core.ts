@@ -229,9 +229,10 @@ export function resolvePersist(persist: Persist | undefined, tagged: boolean): E
 }
 
 /**
- * The modules a tracker loads at start: the rule of `trackerChunks` in presets.ts, which the size
+ * The modules a tracker may load: the rule of `trackerChunks` in presets.ts, which the size
  * budget measures (test/tracker-modules.test.ts keeps the two equal). Not imported from there:
- * the bundle would then carry every preset definition. `chat` also loads on the first `chat()` call.
+ * the bundle would then carry every preset definition. `errors` loads on the first error, the
+ * others at start; `chat` also loads on the first `chat()` call.
  */
 export function moduleChunks(o: Pick<DossierOptions, 'errors' | 'forms' | 'vitals' | 'chatCapture'>): TrackerChunk[] {
   const out: TrackerChunk[] = [];
@@ -614,7 +615,8 @@ function start(options: DossierOptions, load: ModuleLoader): Dossier {
   });
 
   // ---- lazy modules -----------------------------------------------------------
-  // A module's chunk is requested only when its option is on (`moduleChunks`). Until it loads,
+  // A module's chunk is requested only when its option is on (`moduleChunks`): at start, or for
+  // `errors` on the first error (most page loads have none, so most never fetch it). Until it loads,
   // the core buffers a few raw inputs with the time they happened and a reserved seq (the collector
   // orders events by ts, then seq), so replayed events sort where they happened; `stop()` wins.
   const chunks = moduleChunks(options);
@@ -623,31 +625,38 @@ function start(options: DossierOptions, load: ModuleLoader): Dossier {
     name: K,
     max: number,
     ready: (m: TrackerModules[K]) => (...args: A) => void,
+    onDemand = false,
   ): (...args: A) => void {
     let sink: ((...args: A) => void) | null = null;
+    let started = false;
     const buffered: Array<[A, number]> = [];
-    const done: Promise<void> = Promise.resolve()
-      .then(() => load(name, endpoint))
-      .then((m) => {
-        if (stopped) return;
-        sink = ready(m);
-        for (const [args, n] of buffered.splice(0)) {
-          reserved = n;
-          safe(() => sink!(...args), undefined);
-          reserved = null;
-        }
-        // Loaded after the page was hidden: send what it reported now, the page may be going away.
-        if (document.visibilityState === 'hidden') void send({ beacon: true });
-      })
-      .catch(() => {
-        buffered.length = 0;
-      })
-      .finally(() => loading.delete(done));
-    loading.add(done);
+    const start = () => {
+      started = true;
+      const done: Promise<void> = Promise.resolve()
+        .then(() => load(name, endpoint))
+        .then((m) => {
+          if (stopped) return;
+          sink = ready(m);
+          for (const [args, n] of buffered.splice(0)) {
+            reserved = n;
+            safe(() => sink!(...args), undefined);
+            reserved = null;
+          }
+          // Loaded after the page was hidden: send what it reported now, the page may be going away.
+          if (document.visibilityState === 'hidden') void send({ beacon: true });
+        })
+        .catch(() => {
+          buffered.length = 0;
+        })
+        .finally(() => loading.delete(done));
+      loading.add(done);
+    };
+    if (!onDemand) start();
     return (...args) => {
       if (stopped) return;
-      if (sink) sink(...args);
-      else if (buffered.length < max) buffered.push([args, seq++]);
+      if (sink) return sink(...args);
+      if (buffered.length < max) buffered.push([args, seq++]);
+      if (!started) start();
     };
   }
   /** Wait (at most 3 s) for modules still loading, so `flush()` sends what they buffered. */
@@ -659,7 +668,7 @@ function start(options: DossierOptions, load: ModuleLoader): Dossier {
 
   // Script errors (on unless `errors: false`) and form funnel events (opt-in).
   if (chunks.includes('errors')) {
-    const report = lazy('errors', 10, (m) => m.errors(track));
+    const report = lazy('errors', 10, (m) => m.errors(track), true);
     for (const type of ['error', 'unhandledrejection']) on(window, type, (e) => report(e, now()));
   }
   if (chunks.includes('forms')) {

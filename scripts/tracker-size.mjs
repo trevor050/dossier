@@ -5,7 +5,8 @@
 //   node scripts/tracker-size.mjs [--json]
 //
 // For each preset: gzip (level 9) of the core (`tracker.js`) plus each chunk the preset's tracker
-// options load (`trackerChunks`), against a threshold. Also checks that the core holds none of the
+// options may load (`trackerChunks`), against a threshold. That is the worst case; `first load`
+// leaves out chunks requested only on demand (`ON_DEMAND_CHUNKS`: errors, on the first error). Also checks that the core holds none of the
 // modules' code (so a module that is off adds 0 bytes) and that a bundler install of
 // `@trevor050/dossier/client` splits every module out of its entry chunk.
 // Exit code 1 when a preset is over budget or a check fails.
@@ -20,10 +21,10 @@ const json = process.argv.includes('--json');
 
 /** Gzipped bytes allowed per preset (core + its chunks). Measured value plus ~5%; raise deliberately. */
 const BUDGET = {
-  personal: 10_300, // measured 9,772 (0.6 lazy modules; 10,313 with every module inline)
-  business: 11_750, // measured 11,183
-  product: 11_250, // measured 10,695
-  analytics: 10_300, // measured 9,772
+  personal: 10_300, // measured 9,814, first load 8,803 (0.5.1: 10,313 with every module inline)
+  business: 11_750, // measured 11,225, first load 10,214
+  product: 11_250, // measured 10,737, first load 9,726
+  analytics: 10_300, // measured 9,814, first load 8,803
 };
 
 /** Strings only a module's code contains. Each must be in its own chunk and absent from the core and the bundler entry. */
@@ -49,7 +50,7 @@ if (!existsSync(join(root, assetsFile))) {
   process.exit(1);
 }
 const { CLIENT_ASSETS } = await load(assetsFile);
-const { PRESETS, TRACKER_CHUNKS, trackerChunks } = await load('src/presets.ts');
+const { PRESETS, TRACKER_CHUNKS, ON_DEMAND_CHUNKS, trackerChunks } = await load('src/presets.ts');
 
 const failures = [];
 const asset = (name) => {
@@ -76,9 +77,11 @@ const presets = Object.values(PRESETS).map((p) => {
   const gzip = coreSize.gzip + used.reduce((sum, c) => sum + chunks[c].gzip, 0);
   const min = coreSize.min + used.reduce((sum, c) => sum + chunks[c].min, 0);
   const budget = BUDGET[p.name];
+  // What a page load fetches before anything happens: on-demand chunks (errors) come later, if ever.
+  const firstLoad = coreSize.gzip + used.filter((c) => !ON_DEMAND_CHUNKS.includes(c)).reduce((sum, c) => sum + chunks[c].gzip, 0);
   if (budget === undefined) failures.push(`no BUDGET for preset ${p.name}`);
   else if (gzip > budget) failures.push(`preset ${p.name}: ${gzip} B gzip is over its ${budget} B budget`);
-  return { name: p.name, chunks: used, min, gzip, budget: budget ?? null, ok: budget !== undefined && gzip <= budget };
+  return { name: p.name, chunks: used, min, gzip, firstLoad, budget: budget ?? null, ok: budget !== undefined && gzip <= budget };
 });
 
 // ---- bundler install: dynamic imports must split every module out of the entry ----------
@@ -119,9 +122,10 @@ if (json) {
   console.log('Tracker (script tag), bytes:      min     gzip');
   console.log(`  core       tracker.js     ${pad(coreSize.min, 9)} ${pad(coreSize.gzip, 8)}`);
   for (const c of TRACKER_CHUNKS) console.log(`  chunk      ${`${c}.js`.padEnd(14)} ${pad(chunks[c].min, 9)} ${pad(chunks[c].gzip, 8)}`);
-  console.log('\nPreset totals (core + chunks), gzip vs budget:');
+  console.log('\nPreset totals, gzip: all chunks vs budget, and first load (without on-demand chunks):');
   for (const p of presets) {
-    console.log(`  ${p.name.padEnd(10)} ${pad(p.gzip, 7)} / ${pad(p.budget ?? '-', 6)}  ${p.ok ? 'ok  ' : 'OVER'}  core${p.chunks.map((c) => ` + ${c}`).join('')}`);
+    const chunkList = p.chunks.map((c) => ` + ${c}${ON_DEMAND_CHUNKS.includes(c) ? ' (on demand)' : ''}`).join('');
+    console.log(`  ${p.name.padEnd(10)} ${pad(p.gzip, 7)} / ${pad(p.budget ?? '-', 6)}  ${p.ok ? 'ok  ' : 'OVER'}  first load ${pad(p.firstLoad, 6)}  core${chunkList}`);
   }
   console.log(`\nBundler install (esbuild, splitting): entry ${bundler.entry.min} B min / ${bundler.entry.gzip} B gzip, ${others.length} split chunk(s)`);
   for (const f of bundler.chunks) console.log(`  ${f.file.padEnd(28)} ${pad(f.min, 7)} ${pad(f.gzip, 7)}`);
