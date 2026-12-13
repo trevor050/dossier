@@ -16,7 +16,7 @@ const out = join(root, 'src/generated');
 const clientOut = join(out, 'client-assets.ts');
 const adminOut = join(out, 'admin-assets.ts');
 
-if (process.argv.includes('--if-missing') && existsSync(clientOut) && existsSync(adminOut) && existsSync(join(root, 'dashboard/world.gen.ts')) && existsSync(join(out, 'next-assets.ts'))) process.exit(0);
+if (process.argv.includes('--if-missing') && existsSync(clientOut) && existsSync(adminOut) && existsSync(join(root, 'dashboard/world.gen.ts')) && existsSync(join(out, 'next-assets.ts')) && existsSync(join(root, 'dist/embed/index.js'))) process.exit(0);
 mkdirSync(out, { recursive: true });
 
 // World land outline, projected once at build time (equirectangular, 1000x500).

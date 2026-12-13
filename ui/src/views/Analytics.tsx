@@ -15,7 +15,7 @@ import {
   weekdays,
   type Pulse,
 } from '../lib/pulse';
-import { href, patchQuery, useRoute } from '../lib/route';
+import { go, href, patchQuery, useRoute } from '../lib/route';
 import type { Range } from '../lib/types';
 import { StoryList } from './Site';
 import '../analytics.css';
@@ -503,7 +503,7 @@ export function VisitorLog({ range }: { range: Range }) {
           role="search"
           onSubmit={(e) => {
             e.preventDefault();
-            location.hash = hrefFor({ q: String(new FormData(e.currentTarget).get('q') || '').trim() });
+            go(hrefFor({ q: String(new FormData(e.currentTarget).get('q') || '').trim() }));
           }}
         >
           <Search size={15} />
