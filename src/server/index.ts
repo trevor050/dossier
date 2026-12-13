@@ -1,5 +1,5 @@
 export { createCollectHandler, type CollectOptions } from './collect.js';
-export { createAdminHandler, type AdminOptions } from './admin/handler.js';
+export { createAdminHandler, READ_TOKEN_ROUTES, type AdminOptions } from './admin/handler.js';
 export { toNodeListener, type NodeListenerOptions } from './node.js';
 export { createPgDb, createPgliteDb, getDb, setDb, closeDb, databaseUrl, type Db } from './db.js';
 export { migrate, MIGRATIONS, LATEST_MIGRATION } from './migrations.js';

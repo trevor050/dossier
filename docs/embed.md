@@ -52,7 +52,16 @@ Types (`DossierHandle`, `DossierMountOptions`, `DossierDashboard`, `DossierTheme
 | `site` | Overview, Pages, Paths, Changes, Problems, Visits and visit detail, raw tables | The standalone dashboard's Site tab (`dashboard.preset: 'full'`) |
 | `analytics` | Activity overview with drilldowns, Audience, Engagement, visitor log, Pages, Paths, Changes, Problems | The standalone analytics preset (`dashboard.preset: 'analytics'`) |
 
-Both are the Site surface in its two presets and answer the same `#/site/...` routes, so mount one of them; listing both throws.
+Both are the Site surface in its two presets and answer the same `#/site/...` routes, so mount one of them; listing both throws. Both open at the home route `#/site`.
+
+To degrade on an older or smaller build instead of catching the throw, check `supportedViews` first:
+
+```ts
+import { mountDossier, supportedViews } from '@trevor050/dossier/embed';
+const view = supportedViews.includes('analytics') ? 'analytics' : 'site';
+```
+
+The embed renders its content in a labeled `<section>` (`aria-label="Site analytics"`), not a `<main>`: it sits inside your page's own main landmark.
 
 ![The analytics view in a host workspace, light](screenshots/embed/analytics-light-1440.png)
 
@@ -114,12 +123,13 @@ Store it as a secret on your backend. The browser never sees it, and the browser
 An Express handler:
 
 ```js
+import { READ_TOKEN_ROUTES } from '@trevor050/dossier'; // the exact set a read token reaches
+
 const DOSSIER = 'https://dossier.example.internal';
-const ALLOWED = /^(analytics\.[a-z_]+|sites|deploys)$/;
 
 app.get('/internal/dossier', requireStaff, async (req, res) => {
   const params = new URLSearchParams(req.query);
-  if (!ALLOWED.test(params.get('api') ?? '') || params.get('site') !== 'my-site') return res.status(403).json({ error: 'forbidden' });
+  if (!READ_TOKEN_ROUTES.has(params.get('api') ?? '') || params.get('site') !== 'my-site') return res.status(403).json({ error: 'forbidden' });
   const upstream = await fetch(`${DOSSIER}/api/admin?${params}`, {
     headers: { authorization: `Bearer ${process.env.DOSSIER_READ_TOKEN}` },
     redirect: 'error',
@@ -135,6 +145,7 @@ The same shape works as a Next.js route handler, a Cloud Function or a Worker. K
 - **Allow-list routes and the site.** Dossier enforces the read token's scope too; checking on your side keeps mistakes out of your logs and Dossier's.
 - **GET only, no redirects, a timeout.** Forward no cookies or visitor headers.
 - **`cache-control: no-store`** on responses that contain visit details.
+- **Forward the other query parameters as they are.** Dossier validates every parameter itself, and the read token pins the site, so no parameter can reach data of another site or a write route. Within the site, a few parameters widen what is returned: `qt=all` (every quality tier, not only likely humans), `bots=1` (bot visits) and `staff=1` (your own team's visits). The embed sends `qt=all&bots=1&mode=excluded` only for the visitor log's "Filtered out" view, and never `staff=1`. Strip them in the proxy if your viewers must not see filtered traffic.
 
 `scripts/embed-demo/server.mjs` in this repository is a complete, dependency-free example.
 
@@ -162,6 +173,8 @@ Token names are the UI's CSS custom properties without the leading `--`. Color t
 
 The chart colors (`viz-*`, `bar`) were checked for color-vision deficiencies and contrast in both modes. Leave them alone unless you validate your replacements the same way. Check text tokens for contrast against your `paper` and `cotton` (4.5:1 for `muted` and `faint` text).
 
+**Following your own palette.** Token values can be `var(--your-token)`. Custom properties inherit into the shadow root (the embed's `all: initial` reset does not touch them), so one map such as `{ paper: 'var(--app-bg)', ink: 'var(--app-fg)', accent: 'var(--app-accent)' }` follows your light and dark themes without an `update` on every switch; still pass the matching `mode`, which picks the chart palette.
+
 **Fonts.** The embed uses the font family of the element you mount it on, read at mount and on each `update`, so it matches your app. If that element only has the browser's default serif, it uses the system sans-serif. Override with `tokens: { 'font-sans': '...' }`. Dossier's own Geist fonts are not bundled (`@font-face` does not apply inside a shadow root).
 
 **Spacing.** The embed pads its content (16 px at the sides when it is narrow, 24 px from 768 px wide). Set the `--dossier-padding` custom property on your element to change it, for example `--dossier-padding: 16px 0` when your layout already provides gutters. It is the one value that crosses into the embed from your CSS on purpose.
@@ -186,6 +199,8 @@ const handle = mountDossier(el, {
 });
 addEventListener('popstate', () => handle.update({ route: new URLSearchParams(location.search).get('r') ?? '#/site' }));
 ```
+
+`#/site` is the home route of both views: `update({ route: '#/site' })` goes back to the overview.
 
 ## Isolation details
 

@@ -226,6 +226,16 @@ describe('notFound', () => {
     expect(events('not_found').map((e) => e.data)).toEqual([{ path: '/client/missing', referrer: 'internal' }]);
   });
 
+  it('on a hard load, picks up a meta a lazy 404 route adds after init', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+    setUrl('/lazy/missing');
+    start();
+    document.head.insertAdjacentHTML('beforeend', '<meta name="dossier:status" content="404">');
+    vi.advanceTimersByTime(1100);
+    await handle!.flush();
+    expect(events('not_found').map((e) => e.data)).toEqual([{ path: '/lazy/missing' }]);
+  });
+
   it('leaves out the referrer for a direct visit', async () => {
     setUrl('/typo');
     start();
