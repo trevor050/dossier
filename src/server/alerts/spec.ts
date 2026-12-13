@@ -1,5 +1,6 @@
 import type { Tier } from '../analytics/visits.js';
 import type { WhoSegment } from '../analytics/segments.js';
+import { parseValue } from '../metrics/decimal.js';
 
 /**
  * Alert rule specs
@@ -231,6 +232,9 @@ function parseMetricTrigger(v: Record<string, unknown>, t: TriggerSpec, i: numbe
   if (v.op !== 'above' && v.op !== 'below') throw new SpecError(`${at}.op must be above or below`);
   t.op = v.op;
   if (typeof v.value !== 'number' || !Number.isFinite(v.value)) throw new SpecError(`${at}.value must be a number`);
+  // The same fixed-point range as metric values, checked here so evaluation never meets a bad threshold.
+  const exact = parseValue(v.value);
+  if (typeof exact === 'string') throw new SpecError(`${at}.value ${exact}`);
   t.value = v.value;
   t.window_minutes = num(v.window_minutes, `${at}.window_minutes`, 1, 31 * 24 * 60, 60);
   if (v.agg !== undefined && v.agg !== null) {

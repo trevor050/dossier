@@ -2,8 +2,8 @@
   "version": 1,
   "boards": [
     {
-      "id": "audience",
-      "label": "Audience",
+      "id": "readers",
+      "label": "Readers",
       "description": "Readers, listeners and subscribers.",
       "panels": [
         { "type": "stat", "metric": "newsletter_subscribers", "agg": "last" },

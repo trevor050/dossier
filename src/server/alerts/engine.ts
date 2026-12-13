@@ -130,11 +130,16 @@ export function ruleMoments(rule: RuleRow, moments: readonly Moment[], now: numb
   const triggerFor = (m: Moment): TriggerSpec | undefined =>
     spec.triggers.find((t) => t.type === m.trigger && (m.config === undefined || m.config === configKey(t)));
   const windowStart = now - spec.window_hours * 3_600_000;
+  // Metric thresholds and staleness are conditions that hold now, dated when first observed: they
+  // stay eligible for as long as their handled record is kept (dedupe_days, minus an hour of margin),
+  // so one still holding after evaluator downtime is not lost and one handled is never sent again.
+  const holdingStart = now - Math.max(spec.window_hours, spec.dedupe_days * 24 - 1) * 3_600_000;
   const out: Moment[] = [];
   const seen = new Set<string>();
   for (const m of moments) {
     const t = triggerFor(m);
-    if (!t || m.at < windowStart || m.at > now + 60_000 || seen.has(m.key)) continue;
+    const start = m.trigger === 'metric' || m.trigger === 'metric_stale' ? holdingStart : windowStart;
+    if (!t || m.at < start || m.at > now + 60_000 || seen.has(m.key)) continue;
     seen.add(m.key);
     if (t.subjects === 'named' && !m.named) continue;
     if (!passes(spec.conditions, m)) continue;
@@ -457,10 +462,15 @@ export async function runAlerts(db: Db, opts: EngineOptions = {}): Promise<RunSu
       const triggers = rules.flatMap((r) => r.spec.triggers);
       const windowHours = Math.max(...rules.map((r) => r.spec.window_hours));
       const { moments, ctx } = await detectMoments(db, site, { now, windowHours, triggers });
-      moments.push(...(await metricMoments(db, site, triggers, now, windowHours)));
+      moments.push(...(await metricMoments(db, site, triggers, now, { windowHours })));
       const results: RuleRunResult[] = [];
       for (const rule of rules) {
-        results.push(await runRule(db, site, rule, moments, ctx, { now, env, mode, fetch: fetchFn, dashboard: dashboardFor(env, opts.dashboard) }));
+        // One failing rule is logged and skipped; the site's other rules still run.
+        try {
+          results.push(await runRule(db, site, rule, moments, ctx, { now, env, mode, fetch: fetchFn, dashboard: dashboardFor(env, opts.dashboard) }));
+        } catch (err) {
+          logError(`alerts:${site.id}:${rule.id}`, err);
+        }
       }
       summary.sites.push({ site: site.id, moments: moments.length, rules: results });
     } catch (err) {
@@ -483,7 +493,7 @@ export async function testRule(db: Db, site: Site, ruleId: string, opts: EngineO
   const env = opts.env ?? process.env;
   const now = opts.now ?? Date.now();
   const { moments, ctx } = await detectMoments(db, site, { now, windowHours: rule.spec.window_hours, triggers: rule.spec.triggers });
-  moments.push(...(await metricMoments(db, site, rule.spec.triggers, now, rule.spec.window_hours)));
+  moments.push(...(await metricMoments(db, site, rule.spec.triggers, now, { windowHours: rule.spec.window_hours, record: false })));
   const ms = ruleMoments(rule, moments, now).sort((a, b) => b.at - a.at);
   const dashboard = dashboardFor(env, opts.dashboard);
   let msg: Message | null = null;

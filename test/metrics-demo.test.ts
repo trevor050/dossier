@@ -50,9 +50,10 @@ describe('metrics demo seed', () => {
     expect(signals.body.signals.some((s: { kind: string; severity: string }) => s.kind === 'incident' && s.severity === 'critical')).toBe(true);
     // Conditions: the failover opened and resolved; the cost guard re-opened and is open now.
     const conditions = signals.body.signals.filter((s: { state: string | null }) => s.state);
-    expect(conditions.map((s: { key: string; state: string; reopens: number }) => [s.key, s.state, s.reopens])).toEqual([
-      ['ai-daily-budget', 'open', 1],
-      ['sync-failover', 'resolved', 0],
+    // The demo site has k metrics, so producer keys are not returned (titles come from templates).
+    expect(conditions.map((s: { key: string | null; kind: string; state: string; reopens: number }) => [s.kind, s.key, s.state, s.reopens])).toEqual([
+      ['guard', null, 'open', 1],
+      ['incident', null, 'resolved', 0],
     ]);
     expect(signals.body.open).toBe(1);
   });

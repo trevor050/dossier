@@ -204,6 +204,8 @@ const READ_TOKEN_ROUTES = new Set([
   'analytics.flows', 'analytics.attention', 'analytics.actions', 'analytics.overview', 'analytics.acquisition',
   'analytics.content', 'analytics.page', 'analytics.behavior', 'analytics.funnels', 'analytics.audience',
   'analytics.quality', 'analytics.live', 'analytics.pulse', 'sites', 'deploys',
+  // Metrics module reads (metrics/read.ts): aggregates after k-suppression, 404 when the site has no module.
+  'metrics.registry', 'metrics.series', 'metrics.breakdown', 'signals.list', 'boards',
 ]);
 
 /**
@@ -471,7 +473,7 @@ export function createAdminHandler(options: AdminOptions = {}): Handler {
       }
 
       // Metrics module (metrics/read.ts): 404 for a site that has not turned it on.
-      if (req.method === 'GET' && METRICS_ROUTES.includes(route)) {
+      if ((req.method === 'GET' || (readAuth && req.method === 'POST')) && METRICS_ROUTES.includes(route)) {
         try {
           return json(await metricsGet(db, site, route, url));
         } catch (err) {

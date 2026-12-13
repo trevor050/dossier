@@ -31,14 +31,39 @@ async function readJsonFile(path: string | undefined): Promise<unknown> {
 }
 
 const VALUED = new Set(['--site', '--file', '--before', '--kind']);
+const SWITCHES = new Set(['--dry-run', '--help']);
+/** The flags each command accepts (beyond --help). Anything else is refused before the database opens. */
+const ACCEPTS: Record<string, readonly string[]> = {
+  'metrics define': ['--site', '--file', '--dry-run'],
+  'metrics show': ['--site'],
+  'metrics delete': ['--site', '--before'],
+  'signals define': ['--site', '--file', '--dry-run'],
+  'signals delete': ['--site', '--kind', '--before'],
+  'boards set': ['--site', '--file', '--dry-run'],
+  'boards clear': ['--site'],
+};
 
 /**
- * `dossier metrics|signals|boards ...`. Arguments are checked before the database is opened: a
- * flag given without its value is an error, never ignored (a delete must not broaden).
- * `deps.db` (tests) replaces the connection from DATABASE_URL and is not closed.
+ * `dossier metrics|signals|boards ...`. Arguments are checked before the database is opened:
+ * `--flag value` and `--flag=value` are both accepted; a flag without its value, an unknown flag,
+ * a flag the command does not take, or a stray argument is an error, never ignored (a delete must
+ * not broaden). `deps.db` (tests) replaces the connection from DATABASE_URL and is not closed.
  */
-export async function metricsCommand(group: 'metrics' | 'signals' | 'boards', args: string[], deps: { db?: Db } = {}): Promise<void> {
+export async function metricsCommand(group: 'metrics' | 'signals' | 'boards', rawArgs: string[], deps: { db?: Db } = {}): Promise<void> {
+  const args: string[] = [];
+  for (const a of rawArgs) {
+    const eq = a.startsWith('--') ? a.indexOf('=') : -1;
+    if (eq < 0) {
+      args.push(a);
+      continue;
+    }
+    const name = a.slice(0, eq);
+    if (!VALUED.has(name)) throw new MetricConfigError(SWITCHES.has(name) ? `${name} takes no value` : `unknown flag ${name}`);
+    args.push(name, a.slice(eq + 1));
+  }
   for (const [i, a] of args.entries()) {
+    if (!a.startsWith('--')) continue;
+    if (!VALUED.has(a) && !SWITCHES.has(a)) throw new MetricConfigError(`unknown flag ${a}`);
     if (!VALUED.has(a)) continue;
     const v = args[i + 1];
     if (v === undefined || v.startsWith('--') || !v.trim()) throw new MetricConfigError(`${a} needs a value`);
@@ -56,6 +81,14 @@ export async function metricsCommand(group: 'metrics' | 'signals' | 'boards', ar
   if (!action || !siteId || args.includes('--help') || action === 'help') {
     console.log(HELP);
     return;
+  }
+  const accepts = ACCEPTS[`${group} ${action}`];
+  if (accepts) {
+    for (const a of args) {
+      if (a.startsWith('--') && !accepts.includes(a)) throw new MetricConfigError(`${group} ${action} does not take ${a}`);
+    }
+    const expected = (group === 'metrics' && action === 'delete' ? 2 : 1) + (siteFlag ? 0 : 1);
+    if (positional.length > expected) throw new MetricConfigError(`unexpected argument "${positional[expected]}"`);
   }
   const dryRun = args.includes('--dry-run');
   const before = opt('before');

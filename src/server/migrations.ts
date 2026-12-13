@@ -894,8 +894,6 @@ export const MIGRATIONS: Migration[] = [
   // money do not drift. contributors = distinct people or things behind the cell (k-suppression).
   // metric_sources: freshness per producer. metric_batches: Idempotency-Key of `add` batches.
   // signals: stateless markers, or one record per (site, kind, key) with open/resolved state.
-  // signal_transitions: append-only log of every marker and state change (alerts read it, so an
-  // open -> resolved -> open between two evaluations is not lost).
   {id:21,name:'metrics-signals',sql:`
     CREATE TABLE IF NOT EXISTS metric_points (
       site_id TEXT NOT NULL REFERENCES sites(id),
@@ -944,6 +942,16 @@ export const MIGRATIONS: Migration[] = [
     CREATE INDEX IF NOT EXISTS idx_signals_site_at ON signals(site_id, at DESC);
     CREATE INDEX IF NOT EXISTS idx_signals_open ON signals(site_id, kind) WHERE state = 'open';
     CREATE UNIQUE INDEX IF NOT EXISTS idx_signals_key ON signals(site_id, kind, key) WHERE key IS NOT NULL;
+  `},
+
+  // Metrics module, second part. Migration 21 is frozen as first applied; everything here is
+  // idempotent so a database that ran an earlier build of 21 converges too.
+  // signal_transitions: append-only log of every marker and state change (alerts read it, so an
+  // open -> resolved -> open between two evaluations is not lost). Signals stored before this
+  // migration get their transitions backfilled (opened at `at`, resolved at `resolved_at`).
+  // metric_alert_seen: when an alert moment of a metric trigger (threshold breach, staleness) was
+  // first observed, so its time stays stable across evaluations and evaluator downtime.
+  {id:22,name:'metrics-alert-state',sql:`
     CREATE TABLE IF NOT EXISTS signal_transitions (
       id BIGSERIAL PRIMARY KEY,
       site_id TEXT NOT NULL REFERENCES sites(id),
@@ -959,11 +967,28 @@ export const MIGRATIONS: Migration[] = [
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
     CREATE INDEX IF NOT EXISTS idx_signal_transitions_site_at ON signal_transitions(site_id, at);
-    CREATE FUNCTION dossier_immutable_signal_transition() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+    CREATE OR REPLACE FUNCTION dossier_immutable_signal_transition() RETURNS TRIGGER LANGUAGE plpgsql AS $$
       BEGIN RAISE EXCEPTION 'signal_transitions rows are immutable'; END;
     $$;
+    DROP TRIGGER IF EXISTS signal_transitions_immutable ON signal_transitions;
     CREATE TRIGGER signal_transitions_immutable BEFORE UPDATE ON signal_transitions
       FOR EACH STATEMENT EXECUTE FUNCTION dossier_immutable_signal_transition();
+    WITH missing AS (
+      SELECT * FROM signals s WHERE NOT EXISTS (SELECT 1 FROM signal_transitions t WHERE t.signal_id = s.id)
+    )
+    INSERT INTO signal_transitions (site_id, signal_id, kind, key, state, at, reopens, severity, title, count)
+    SELECT site_id, id, kind, key, CASE WHEN state IS NULL THEN NULL ELSE 'open' END, at, reopens, severity, title, count FROM missing
+    UNION ALL
+    SELECT site_id, id, kind, key, 'resolved', resolved_at, reopens, severity, title, count FROM missing
+     WHERE state = 'resolved' AND resolved_at IS NOT NULL;
+    CREATE TABLE IF NOT EXISTS metric_alert_seen (
+      site_id TEXT NOT NULL REFERENCES sites(id) ON DELETE CASCADE,
+      moment_key TEXT NOT NULL,
+      first_seen_at TIMESTAMPTZ NOT NULL,
+      last_seen_at TIMESTAMPTZ NOT NULL,
+      PRIMARY KEY (site_id, moment_key)
+    );
+    CREATE INDEX IF NOT EXISTS idx_metric_alert_seen_last ON metric_alert_seen(site_id, last_seen_at);
   `},
 
 ];

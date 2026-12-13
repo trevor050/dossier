@@ -251,6 +251,8 @@ export type SignalInput = {
   severity: Severity | null;
   /** Null only on a resolve that keeps the condition's title. */
   title: string | null;
+  /** Registry-controlled title for a resolve of a condition Dossier has no record of (never the key). */
+  fallback?: string;
   count: number | null;
   link: string | null;
   key: string | null;
@@ -264,7 +266,8 @@ export type SignalInput = {
  *
  * Titles: a kind with a `title` template takes `fields` (each a listed value or a number) and never
  * free text. With `templatesOnly` (sites with k-protected metrics) every kind must have a template;
- * elsewhere a kind without one takes a free `title`.
+ * elsewhere a kind without one takes a free `title`. A `key` is an identifier, never display text.
+ * A keyed marker (key without state) needs `at`: a retry then names the same occurrence.
  */
 export function parseSignals(body: unknown, kinds: SignalKinds, opts: { now?: number; templatesOnly?: boolean } = {}): Result<SignalInput[]> {
   const now = opts.now ?? Date.now();
@@ -290,6 +293,9 @@ export function parseSignals(body: unknown, kinds: SignalKinds, opts: { now?: nu
       key = s.key;
     }
     if (state && !key) return bad('state needs a key (the condition it opens or resolves)');
+    if (key && !state && (s.at === undefined || s.at === null)) {
+      return bad('at is required with key: a keyed marker names one occurrence, so a retry must send the same at');
+    }
     const resolving = state === 'resolved';
     let severity: Severity | null = resolving ? null : 'info';
     if (s.severity !== undefined && s.severity !== null) {
@@ -342,28 +348,37 @@ export function parseSignals(body: unknown, kinds: SignalKinds, opts: { now?: nu
       if (typeof s.link !== 'string' || s.link.length > 500 || !/^https?:\/\/[^\s"'<>]+$/i.test(s.link)) return bad('link must be an http(s) URL (500 characters at most)');
       link = s.link;
     }
-    out.push({ at, kind: s.kind, severity, title, count, link, key, state });
+    // A template without placeholders is a fixed, registry-written title; otherwise the kind's label.
+    const fallback = kd.title && !Object.keys(kd.fields ?? {}).length ? kd.title : (kd.label ?? s.kind);
+    out.push({ at, kind: s.kind, severity, title, fallback, count, link, key, state });
   }
   return { ok: true, value: out };
 }
 
-type SignalRecord = { id: string | number; state: SignalState | null; at: Date | string; resolved_at: Date | string | null; reopens: number; severity: string; title: string; count: number | null };
+type SignalRecord = { id: string | number; state: SignalState | null; at: Date | string; resolved_at: Date | string | null; reopens: number; severity: string; title: string; count: number | null; link: string | null };
 
-const RECORD = 'id, state, at, resolved_at, reopens, severity, title, count';
+const RECORD = 'id, state, at, resolved_at, reopens, severity, title, count, link';
+
+const signalLock = (siteId: string, kind: string, key: string) => `dossier-signals|${siteId}|${kind}|${key}`;
 
 /**
  * Store signals in one transaction. Without `state`: a plain marker; with a `key` it replaces the
- * earlier signal of the same kind and key (idempotent producers). With `state`, one record per
- * (site, kind, key):
+ * earlier signal of the same kind and key (idempotent producers: an identical retry changes nothing).
+ * With `state`, one record per (site, kind, key):
  *   open      new record (opened at `at`); a resolved record re-opens (reopens + 1, opened at `at`);
  *             an open one only takes the new title, severity, count and link (opened time kept).
  *   resolved  an open record resolves at `at` (never before it opened); a resolved one is unchanged
- *             except for details sent; no record yet = a condition stored already resolved.
- * Every marker and every change of state is also appended to `signal_transitions` (immutable), so
- * an alert evaluation sees each opening and resolve even when several happen between two runs.
+ *             except for details sent; no record yet = a condition stored already resolved, titled
+ *             with the kind's registry fallback when the resolve has no title.
+ * Every new marker, changed marker and change of state is also appended to `signal_transitions`
+ * (immutable), so an alert evaluation sees each opening and resolve even when several happen
+ * between two runs. Locks for every keyed signal are taken up front in sorted order (two requests
+ * naming the same keys in different orders cannot deadlock); changes then apply in request order.
  */
 export async function storeSignals(db: Db, siteId: string, signals: SignalInput[]): Promise<number[]> {
   return transactional(db, async (tx) => {
+    const locks = [...new Set(signals.filter((s) => s.key).map((s) => signalLock(siteId, s.kind, s.key!)))].sort();
+    for (const k of locks) await tx.query(`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, [k]);
     const ids: number[] = [];
     const log = async (r: SignalRecord, s: SignalInput, state: SignalState | null, at: Date | string) => {
       await tx.query(
@@ -374,7 +389,14 @@ export async function storeSignals(db: Db, siteId: string, signals: SignalInput[
     for (const s of signals) {
       const at = new Date(s.at).toISOString();
       const params = [siteId, at, s.kind, s.severity, s.title, s.count, s.link, s.key];
+      const cur = s.key
+        ? (await tx.query<SignalRecord>(`SELECT ${RECORD} FROM signals WHERE site_id = $1 AND kind = $2 AND key = $3`, [siteId, s.kind, s.key])).rows[0]
+        : undefined;
       if (!s.state) {
+        if (cur && cur.state === null && +new Date(cur.at) === s.at && cur.severity === s.severity && cur.title === s.title && cur.count === s.count && cur.link === s.link) {
+          ids.push(Number(cur.id)); // an identical retry of a keyed marker
+          continue;
+        }
         const sql = s.key
           ? `INSERT INTO signals (site_id, at, kind, severity, title, count, link, key) VALUES ($1, $2, $3, $4, $5, $6::int, $7, $8)
              ON CONFLICT (site_id, kind, key) WHERE key IS NOT NULL
@@ -386,9 +408,6 @@ export async function storeSignals(db: Db, siteId: string, signals: SignalInput[
         ids.push(Number(r.id));
         continue;
       }
-      // One condition at a time: read its record, decide the change, write it and log it.
-      await tx.query(`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, [`dossier-signals|${siteId}|${s.kind}|${s.key}`]);
-      const cur = (await tx.query<SignalRecord>(`SELECT ${RECORD} FROM signals WHERE site_id = $1 AND kind = $2 AND key = $3`, [siteId, s.kind, s.key])).rows[0];
       let r: SignalRecord;
       if (!cur) {
         r = (
@@ -396,8 +415,8 @@ export async function storeSignals(db: Db, siteId: string, signals: SignalInput[
             s.state === 'open'
               ? `INSERT INTO signals (site_id, at, kind, severity, title, count, link, key, state) VALUES ($1, $2, $3, $4, $5, $6::int, $7, $8, 'open') RETURNING ${RECORD}`
               : `INSERT INTO signals (site_id, at, kind, severity, title, count, link, key, state, resolved_at)
-                 VALUES ($1, $2, $3, COALESCE($4, 'info'), COALESCE($5, $8), $6::int, $7, $8, 'resolved', $2) RETURNING ${RECORD}`,
-            params,
+                 VALUES ($1, $2, $3, COALESCE($4, 'info'), COALESCE($5, $9), $6::int, $7, $8, 'resolved', $2) RETURNING ${RECORD}`,
+            s.state === 'open' ? params : [...params, s.fallback ?? s.kind],
           )
         ).rows[0]!;
         await log(r, s, s.state, at);

@@ -189,7 +189,7 @@ Buckets start at the first instant of their local day or hour, including across 
 { "kind": "deploy", "title": "Release 4.20", "at": "2026-12-13T14:05:00Z", "severity": "info", "link": "https://example.com/changelog", "key": "release-4.20" }
 ```
 
-Or `{"signals": [ ... ]}` for up to 100, stored in one transaction. `kind` must be registered. A title is required: a free `title` (up to 120 characters), or `fields` for a kind with a template (below). `at` defaults to now. `severity` is `info` (default), `warn` or `critical`. `link` is an http(s) URL. `count` (1 to 10^9) is optional for grouped occurrences. `key` makes a signal idempotent: sending the same kind and key again updates it instead of adding another. Answer: `200 {"ok":true,"site":"my-site","signals":[17]}` (ids).
+Or `{"signals": [ ... ]}` for up to 100, stored in one transaction. `kind` must be registered. A title is required: a free `title` (up to 120 characters), or `fields` for a kind with a template (below). `at` defaults to now. `severity` is `info` (default), `warn` or `critical`. `link` is an http(s) URL. `count` (1 to 10^9) is optional for grouped occurrences. `key` (1 to 128 characters of `A-Z a-z 0-9 _ . : -`) makes a signal idempotent: sending the same kind and key again updates it instead of adding another. A key is an identifier, never display text. A keyed marker (a key without `state`) needs `at`, so a retry names the same occurrence: an identical retry changes nothing and alerts nothing, and a new `at` is a new occurrence. Answer: `200 {"ok":true,"site":"my-site","signals":[17]}` (ids).
 
 ### Signal titles
 
@@ -206,9 +206,9 @@ renders "API: unavailable" from the template `"{service}: {symptom}"`.
 | text (default) | One of the field's `values` (required) | Its `labels` entry, else the value |
 | `"type": "number"` | A finite number within ±10^15 | `1,200` |
 
-Every placeholder must name a declared field, every field must be used, and a kind with fields needs a `title`. A template without placeholders is a fixed title and takes no `fields`. Sending a `title` for a kind with a template is refused (`400 title: incident builds its title from fields ...`), as is a free title for a kind without one on a site with k metrics. A resolve may leave out both and keeps the title it opened with.
+Every placeholder must name a declared field, every field must be used, and a kind with fields needs a `title`. A template without placeholders is a fixed title and takes no `fields`. Sending a `title` for a kind with a template is refused (`400 title: incident builds its title from fields ...`), as is a free title for a kind without one on a site with k metrics. A resolve may leave out both and keeps the title it opened with. A resolve for a condition Dossier has no record of takes a title from the registry: the kind's fixed template if it has one without placeholders, otherwise the kind's label. The key is never used as a title.
 
-Sites without k metrics may keep free titles on kinds without a template. `key` and `link` are never shown as text in either case, but keep them free of personal data too.
+Sites without k metrics may keep free titles on kinds without a template. Keys are never shown as text: on sites with k metrics `signals.list` returns `key: null`, and alert subjects and history carry a hash of the key, never the key. Keep keys and links free of personal data anyway.
 
 ### Conditions
 
@@ -227,23 +227,27 @@ Dossier keeps one record per site, kind and key, with when it opened (`at`), whe
 | `open`, already open | Keeps the opening time; takes the new title, severity, count and link. Repeating an open is harmless. |
 | `open`, resolved | Re-opens at `at`, `reopens` + 1. |
 | `resolved`, open | Resolves at `at` (never before it opened). Title and severity may be left out to keep the open ones. |
-| `resolved`, no record | Stored as already resolved. |
+| `resolved`, no record | Stored as already resolved, titled from the registry when the resolve has no title. |
 
 `state` needs a `key`. Signals without `state` behave as plain markers. Every change (an open, a resolve, a re-open, a new or updated marker) is also appended to an immutable transition log, which alerts read, so a condition that opens, resolves and opens again between two alert passes fires for each step. Open conditions are listed first in signals panels (with "Open" and how long ago they opened), resolved ones show how long they lasted, and charts draw both as bands from opening to resolution (to the end of the chart while open). `signals.list` returns conditions that overlap the period even if they opened before it, plus `open`, the number still open.
 
-`dossier signals delete --site my-site [--kind deploy] [--before ISO]` removes them (and their transitions). A flag given without its value, such as a trailing `--before`, is refused before the command touches the database.
+Signals naming the same kind and key in one request, or in concurrent requests, are serialized per key; the locks are taken in a fixed order, so requests naming several keys in different orders cannot deadlock, and changes apply in request order.
+
+`dossier signals delete --site my-site [--kind deploy] [--before ISO]` removes them (and their transitions). Flags take `--flag value` or `--flag=value`. A flag given without its value (such as a trailing `--before`), an unknown flag, a flag the command does not take, or a stray argument is refused before the command touches the database.
 
 ## Reading
 
-Admin routes, behind the same authentication as the dashboard (`GET /api/admin?site=<id>&api=<route>`):
+Admin routes, behind the same authentication as the dashboard (`GET /api/admin?site=<id>&api=<route>`). They are also open to a site's read token (`dsr_...`, GET or POST, its own site only), like the analytics routes, so an embedded dashboard can show boards; responses are the same k-suppressed figures.
 
 | Route | Parameters | Returns |
 | --- | --- | --- |
 | `metrics.registry` | | Metrics (with dimensions, labels, `timezone` and `last_received_at`) and signal kinds. |
 | `metrics.series` | `metric`, `by?`, `agg?`, `range`, `compare=0?` | One value per display bucket: `keys`, `total`, `missing` (buckets without data), `series` (one per dimension value with `by`), `stat` (the period's figure and the previous period's), `previous`. |
 | `metrics.breakdown` | `metric`, `by`, `agg?`, `range`, `compare=0?` | One row per dimension value for the whole period, with the previous period, a folded row for small groups, and the total. |
-| `signals.list` | `range`, `kinds?` (comma separated), `limit?` | Signals in the period and conditions overlapping it, open conditions first, then newest first. Each has `key`, `state`, `resolved_at` and `reopens`. |
+| `signals.list` | `range`, `kinds?` (comma separated), `limit?` | Signals in the period and conditions overlapping it, open conditions first, then newest first. Each has `key` (null on sites with k metrics), `state`, `resolved_at` and `reopens`. |
 | `boards` | | The boards document (`version`, `boards`). The `sites` route also lists each site's boards (`id`, `label`) so the dashboard knows whether to show tabs. |
+
+Figures are JSON numbers, which lose digits past 2^53 or with six decimals. Every figure also comes as an exact decimal string: `total_exact`, `stat.value_exact` and `stat.previous_exact`, each series' `values_exact` and `previous.total_exact` in a series; each row's `current_exact` and `previous_exact`, `folded.value_exact`, `total_exact` and `previousTotal_exact` in a breakdown. Use those when the amounts matter (money).
 
 `range` is `today`, `7d`, `30d`, `90d` or `all`, like the analytics routes, in the site time zone (daily metrics: their own zone). Display buckets are days, or hours for `today` when the metric's grain is `hour` (a daily metric on `today` is one bucket). The previous period has the same length, immediately before.
 
@@ -299,7 +303,7 @@ Alerts never fire on a figure below k.
 }
 ```
 
-Up to 12 boards of up to 30 panels. A board `id` is 1 to 40 characters of `a-z 0-9 - _`. `dossier boards set` checks every panel against the registry and signal kinds, and `dossier boards clear --site my-site` removes them all (the Boards tabs disappear).
+Up to 12 boards of up to 30 panels. A board `id` is 1 to 40 characters of `a-z 0-9 - _`. Boards show as tabs next to the built-in ones, so an `id` or `label` equal to a built-in tab or section name (Today, Outreach, Site, Inbox, Analytics, Overview, Audience, Pages, Engagement, Paths, Visits, Changes, Problems, Boards; case ignored) is refused with the colliding tab named. `dossier boards set` checks every panel against the registry and signal kinds, and `dossier boards clear --site my-site` removes them all (the Boards tabs disappear).
 
 Panels fill a three-column grid in order (two columns on tablets, one on phones). Every panel takes these fields:
 
@@ -358,12 +362,14 @@ Three rule trigger types (see [alerts.md](alerts.md)) read the module. Each only
 | Field | Meaning |
 | --- | --- |
 | `metric`, `by?` | With `by`, each dimension value is checked and throttled separately. |
-| `op`, `value` | `above` or `below` the value. |
+| `op`, `value` | `above` or `below` the value, within ±10^15 like metric values (checked when the rule is saved), compared exactly. |
 | `window_minutes` | 1 minute to 31 days, default 60, rounded up to at least one grain. Buckets that start inside the window are combined like a stat panel: sums add up, gauges take `agg` (default `last`). `avg`, `max` and `last` reduce over the metric's own buckets (an hourly metric's hours), never over the window as one merged figure. |
 | `severity` | `info` (default), `warn` or `critical`. Critical makes the rule's message urgent and skips the throttle. Urgency comes from the trigger of the rule that matched, so two rules sharing a trigger can differ. |
 
-A window without any stored point has no figure and never fires, so `below` stays quiet while a producer is down (that is what `metric_stale` is for). A breach fires once per window period and is then throttled per subject (`metric:<name>[:<value>]`) like any other alert. A breach is dated at the start of the newest bucket with data, so its time stays the same between evaluations and a rule's quiet interval (and its maximum) can elapse. When a rule is first evaluated, breaches dated before its backfill window count as already handled, like every other trigger. Messages read "API errors totals 14 over the last 1 h, above 10" or "Queue depth is 150, above 100" and link to the boards. Figures below the metric's k never fire. Rules that name a metric the site no longer has stay quiet.
+A window without any stored point has no figure and never fires, so `below` stays quiet while a producer is down (that is what `metric_stale` is for). A breach fires once per window period and is then throttled per subject (`metric:<name>[:<value>]`) like any other alert. A breach is dated when Dossier first observed it (kept in `metric_alert_seen`), so its time stays the same between evaluations and a rule's quiet interval (and its maximum) can elapse, and a daily bucket that crosses the threshold in the afternoon is dated then, not at midnight. Because a breach holds now, it stays eligible for the rule's `dedupe_days` (not only `window_hours`): one still holding after the evaluator was down is sent, and one already handled is never sent again. When a rule is first evaluated, breaches first observed before its backfill window count as already handled, like every other trigger. Messages read "API errors totals 14 over the last 1 h, above 10" or "Queue depth is 150, above 100" and link to the boards. Figures below the metric's k never fire. Rules that name a metric the site no longer has stay quiet.
 
-`metric_stale` fires when no point of `metric` arrived for `minutes` (5 minutes to 31 days), from any producer or only from `source`. It fires once per silence (keyed by the last receipt) and again only after points resumed and stopped again. A metric that never received a point has no silence to report. It is dated when the silence reached `minutes`. Subject: `metric:<name>:stale`.
+`metric_stale` fires when no point of `metric` arrived for `minutes` (5 minutes to 31 days), from any producer or only from `source`. It fires once per silence (keyed by the last receipt) and again only after points resumed and stopped again. A metric that never received a point has no silence to report. Like a breach, a silence is dated when first observed and stays eligible for `dedupe_days` while it lasts.
 
-`signal` fires for signals of `kinds` (default all) at or above `severity` (default all): once for each plain signal, and once each time a condition opens or re-opens; repeating an open never fires again. With `"resolve": true` it also fires when a condition resolves. Critical signals are urgent. Signals are read from the transition log over the rule's `window_hours` (default 24, up to 7 days), so every step between two passes fires, including steps of a condition that has since changed again. Subject: `signal:<kind>:<key>`.
+A trigger that fails to evaluate is logged and skipped, and a stored rule that no longer validates is skipped; the site's other triggers and rules still run. Subject: `metric:<name>:stale`.
+
+`signal` fires for signals of `kinds` (default all) at or above `severity` (default all): once for each plain signal, and once each time a condition opens or re-opens; repeating an open never fires again. With `"resolve": true` it also fires when a condition resolves. Critical signals are urgent. Signals are read from the transition log over the rule's `window_hours` (default 24, up to 7 days), so every step between two passes fires, including steps of a condition that has since changed again. Subject: `signal:<kind>:<hash of the key>` (or the signal id for unkeyed markers).

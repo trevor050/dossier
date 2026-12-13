@@ -114,6 +114,18 @@ export const NAME_RE = /^[a-z][a-z0-9_]{0,63}$/;
 export const VALUE_RE = /^[a-z0-9_.:-]{1,64}$/;
 const BOARD_ID_RE = /^[a-z0-9][a-z0-9_-]{0,39}$/;
 
+/**
+ * Names of the dashboard's built-in tabs and sections (lowercase id or label -> the tab shown).
+ * Boards appear as tabs next to them, so a board id or label equal to one (case-insensitively) is
+ * refused on write: two "Visits" tabs, or a board that shadows a section's route, would mislead.
+ */
+export const BUILTIN_TABS: ReadonlyMap<string, string> = new Map([
+  ['today', 'Today'], ['outreach', 'Outreach'], ['site', 'Site'], ['inbox', 'Inbox'], ['analytics', 'Analytics'],
+  ['overview', 'Overview'], ['audience', 'Audience'], ['pages', 'Pages'], ['page', 'Pages'], ['engagement', 'Engagement'],
+  ['signals', 'Engagement'], ['paths', 'Paths'], ['changes', 'Changes'], ['problems', 'Problems'], ['visits', 'Visits'],
+  ['raw', 'Visits'], ['board', 'Boards'], ['boards', 'Boards'],
+]);
+
 export const REGISTRY_LIMITS = { metrics: 200, dims: 4, values: 200, signalKinds: 100, signalFields: 8, boards: 12, panels: 30, k: 1000 } as const;
 export const GRAIN_MS: Record<MetricGrain, number> = { hour: 3_600_000, day: 86_400_000 };
 
@@ -451,6 +463,12 @@ export function parseBoardsDoc(raw: unknown, mode: ParseMode = 'read', registry?
     if (seen.has(b.id as string)) fail(`${p}.id`, `duplicate board id "${b.id}"`);
     seen.add(b.id as string);
     const board = { ...bx, id: b.id as string, label: text(b.label, `${p}.label`, 40, true)!, panels: [] } as Board;
+    if (mode === 'write') {
+      for (const [field, value] of [['id', board.id], ['label', board.label]] as const) {
+        const tab = BUILTIN_TABS.get(value.trim().toLowerCase());
+        if (tab) fail(`${p}.${field}`, `"${value}" collides with the built-in "${tab}" tab; choose another ${field}`);
+      }
+    }
     const description = text(b.description, `${p}.description`, 300);
     if (description) board.description = description;
     if (!Array.isArray(b.panels) || !b.panels.length) fail(`${p}.panels`, 'must list at least one panel');

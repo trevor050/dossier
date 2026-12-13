@@ -2,9 +2,9 @@ import { addDays, dayKey, hourKey, parseRange, resolveWindow, type RangeKey } fr
 import type { Db } from '../db.js';
 import type { Site } from '../sites.js';
 import { boardsOn, metricsOn, moduleOn, signalsOn } from './ingest.js';
-import { fromDb, sumMicro, toNumber, type Micro } from './decimal.js';
+import { format, fromDb, sumMicro, toNumber, type Micro } from './decimal.js';
 import { displayKey, fold, suppress, suppressOne, type Cell, type Fold } from './math.js';
-import { AGGS, boardsOf, DOC_VERSION, kindsOf, metricZone, NAME_RE, registryOf, valueLabel, type Agg, type MetricDef } from './registry.js';
+import { AGGS, boardsOf, DOC_VERSION, kindsOf, metricZone, NAME_RE, registryOf, templatesRequired, valueLabel, type Agg, type MetricDef } from './registry.js';
 
 /**
  * Read routes of the metrics module (admin API, read-only; also allowed for read tokens):
@@ -40,6 +40,8 @@ export const OTHER = '#other';
 export const FEWER = '#fewer';
 
 const num = (x: Micro | null): number | null => (x === null ? null : toNumber(x));
+/** The exact decimal text of a figure (six places at most, trailing zeros trimmed), next to its number. */
+const exact = (x: Micro | null): string | null => (x === null ? null : format(x));
 
 export type MetricInfo = Pick<MetricDef, 'label' | 'unit' | 'kind' | 'grain' | 'k' | 'description'> & {
   id: string;
@@ -191,11 +193,13 @@ export type SeriesReport = {
   hourly: boolean;
   keys: string[];
   total: Array<number | null>;
+  /** `total` as exact decimal strings (numbers above 2^53 or with six decimals lose digits as JSON numbers). */
+  total_exact: Array<string | null>;
   /** Per display bucket: no point was stored for it (a gap, not a withheld figure). */
   missing: boolean[];
-  stat: { value: number | null; previous: number | null };
-  series: Array<{ value: string; label: string; values: Array<number | null> }>;
-  previous: { keys: string[]; total: Array<number | null> } | null;
+  stat: { value: number | null; previous: number | null; value_exact: string | null; previous_exact: string | null };
+  series: Array<{ value: string; label: string; values: Array<number | null>; values_exact: Array<string | null> }>;
+  previous: { keys: string[]; total: Array<number | null>; total_exact: Array<string | null> } | null;
   /** Some figure was withheld or folded because it was below the metric's k. */
   suppressed: boolean;
 };
@@ -214,14 +218,14 @@ export async function seriesReport(db: Db, site: Site, q: { metric: string | nul
   let cur = totals(def, agg, totalFold, forced);
 
   let previous: SeriesReport['previous'] = null;
-  let prevStat: number | null = null;
+  let prevStat: Micro | null = null;
   if (q.compare !== false && f.previous) {
     const cells = await loadCells(db, site.id, id, null, f.previous);
     const pf = fold(def, cells, f.previous.keys, (b) => displayKey(b, f.hourly, f.tz), agg, ['']);
     const p = totals(def, agg, pf);
     suppressed ||= p.hidden;
-    previous = { keys: f.previous.keys, total: p.values.map(num) };
-    prevStat = num(p.stat);
+    previous = { keys: f.previous.keys, total: p.values.map(num), total_exact: p.values.map(exact) };
+    prevStat = p.stat;
   }
 
   const series: SeriesReport['series'] = [];
@@ -280,11 +284,11 @@ export async function seriesReport(db: Db, site: Site, q: { metric: string | nul
       const values = out[j]!;
       // A series withheld in every bucket is left out entirely: its label alone would name it.
       if (def.k > 0 && values.every((v) => v === null)) return;
-      series.push({ value: g, label: g === OTHER ? 'Other' : valueLabel(dd, g), values: values.map(num) });
+      series.push({ value: g, label: g === OTHER ? 'Other' : valueLabel(dd, g), values: values.map(num), values_exact: values.map(exact) });
     });
     if (def.k > 0) {
       suppressed ||= out.some((r, j) => r.some((v, i) => v === null && raw[j]![i] !== null));
-      if (fewer.some((v) => v !== null && v !== 0n)) series.push({ value: FEWER, label: 'Withheld', values: fewer.map(num) });
+      if (fewer.some((v) => v !== null && v !== 0n)) series.push({ value: FEWER, label: 'Withheld', values: fewer.map(num), values_exact: fewer.map(exact) });
     }
   }
   suppressed ||= cur.hidden;
@@ -299,15 +303,16 @@ export async function seriesReport(db: Db, site: Site, q: { metric: string | nul
     hourly: f.hourly,
     keys: f.current.keys,
     total: cur.values.map(num),
+    total_exact: cur.values.map(exact),
     missing: totalRow.map((v) => v === null),
-    stat: { value: num(cur.stat), previous: prevStat },
+    stat: { value: num(cur.stat), previous: num(prevStat), value_exact: exact(cur.stat), previous_exact: exact(prevStat) },
     series,
     previous,
     suppressed,
   };
 }
 
-export type BreakdownRow = { value: string; label: string; current: number | null; previous: number | null };
+export type BreakdownRow = { value: string; label: string; current: number | null; previous: number | null; current_exact: string | null; previous_exact: string | null };
 export type BreakdownReport = {
   metric: MetricInfo;
   by: string;
@@ -315,9 +320,12 @@ export type BreakdownReport = {
   range: RangeKey;
   rows: BreakdownRow[];
   /** Cells below k, folded together (value null when even the group must be withheld). */
-  folded: { count: number; value: number | null } | null;
+  folded: { count: number; value: number | null; value_exact: string | null } | null;
   total: number | null;
   previousTotal: number | null;
+  /** `total` and `previousTotal` as exact decimal strings. */
+  total_exact: string | null;
+  previousTotal_exact: string | null;
   suppressed: boolean;
 };
 
@@ -369,10 +377,12 @@ export async function breakdownReport(db: Db, site: Site, q: { metric: string | 
     by: by!,
     agg,
     range: f.range,
-    rows: rows.map((r) => ({ ...r, current: num(r.current), previous: num(r.previous) })),
-    folded: c?.s.foldedCount ? { count: c.s.foldedCount, value: num(c.s.folded) } : null,
+    rows: rows.map((r) => ({ ...r, current: num(r.current), previous: num(r.previous), current_exact: exact(r.current), previous_exact: exact(r.previous) })),
+    folded: c?.s.foldedCount ? { count: c.s.foldedCount, value: num(c.s.folded), value_exact: exact(c.s.folded) } : null,
     total: c ? num(c.s.total) : null,
     previousTotal: p ? num(p.s.total) : null,
+    total_exact: c ? exact(c.s.total) : null,
+    previousTotal_exact: p ? exact(p.s.total) : null,
     suppressed: (c?.s.foldedCount ?? 0) > 0 || (p?.s.foldedCount ?? 0) > 0,
   };
 }
@@ -423,6 +433,8 @@ export async function signalsList(db: Db, site: Site, q: { range?: string | null
       ORDER BY (state = 'open') DESC NULLS LAST, at DESC, id DESC LIMIT $5::int`,
     [site.id, w.from.toISOString(), new Date(now.getTime() + 60_000).toISOString(), filter, limit],
   );
+  // Producer keys are identifiers, not display text; on sites with k-protected metrics they are not returned at all.
+  const hideKeys = templatesRequired(site);
   const signals = rows
     .filter((r) => Object.hasOwn(kinds, r.kind))
     .map((r) => ({
@@ -434,7 +446,7 @@ export async function signalsList(db: Db, site: Site, q: { range?: string | null
       title: r.title,
       count: r.count,
       link: r.link,
-      key: r.key,
+      key: hideKeys ? null : r.key,
       state: r.state,
       resolved_at: r.resolved_at ? new Date(r.resolved_at).toISOString() : null,
       reopens: Number(r.reopens),

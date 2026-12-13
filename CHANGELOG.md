@@ -34,9 +34,14 @@
   - On sites with k metrics, signal titles come from registered templates with typed fields, never free text.
   - Signals with a `key` and `state` (`open`, `resolved`) are conditions with one record per key, re-open counts, and bands on charts. Every transition is kept in an append-only log.
   - Alert rules gain `metric` (threshold; never fires on missing data; `avg`/`max` reduce over real buckets), `metric_stale` and `signal` (every transition within the rule window) triggers.
+  - Site read tokens can read the metrics routes (`metrics.registry`, `metrics.series`, `metrics.breakdown`, `signals.list`, `boards`). Series and breakdown figures also come as exact decimal strings (`*_exact`).
+  - Metric alerts are dated when first observed and stay eligible while the condition holds; thresholds are validated when a rule is saved, and one failing trigger or rule no longer stops a site's evaluation.
+  - Signal keys are identifiers, never display text; keyed markers need `at` so retries are idempotent.
+  - Board ids and labels that equal a built-in dashboard tab are refused.
+  - `dossier metrics|signals|boards` accept `--flag=value` and refuse unknown flags.
 - `dossier demo` includes a site with three boards (`?site=quillmark`).
 
-Migration 21 adds `metric_points`, `metric_sources`, `metric_batches`, `signals` and `signal_transitions`. Run `dossier migrate` before deploying.
+Migration 21 adds `metric_points`, `metric_sources`, `metric_batches` and `signals`; migration 22 adds `signal_transitions` (backfilled from existing signals) and `metric_alert_seen`. Run `dossier migrate` before deploying.
 
 ## 0.5.1
 
