@@ -1,3 +1,5 @@
+import { lookupReadToken, READ_TOKEN_PREFIX } from '../read-token.js';
+import { log } from '../log.js';
 import { ProspectInputError } from '../outreach/prospect-state.js';
 import { dataVersion } from '../data-version.js';
 import { NEXT_ASSETS, NEXT_HTML } from '../../generated/next-assets.js';
@@ -147,9 +149,18 @@ function sessionCookie(req: Request, value: string, maxAge: number): string {
 
 type Auth =
   | { ok: true; via: 'demo' | 'token' | 'access'; email: string | null }
+  | { ok: true; via: 'read-token'; email: string; siteId: string }
   | { ok: false; response: Response };
 
 const accessConfigured = (config: DossierConfig) => Boolean(config.access.teamDomain && config.access.audiences.length);
+
+// Explicit allowlist. New analytics routes need to opt in after their read behavior is checked.
+const READ_TOKEN_ROUTES = new Set([
+  'analytics.site', 'analytics.compare', 'analytics.brief', 'analytics.visits', 'analytics.segments',
+  'analytics.flows', 'analytics.attention', 'analytics.actions', 'analytics.overview', 'analytics.acquisition',
+  'analytics.content', 'analytics.page', 'analytics.behavior', 'analytics.funnels', 'analytics.audience',
+  'analytics.quality', 'analytics.live', 'sites', 'deploys',
+]);
 
 /**
  * Dashboard authentication. DOSSIER_AUTH picks the methods: `token` (bearer or the signed
@@ -237,6 +248,32 @@ export function createAdminHandler(options: AdminOptions = {}): Handler {
   const jwks = options.jwks ?? defaultJwks;
   return async (req: Request, ctx?: RequestContext) => {
     const url = new URL(req.url, 'http://localhost');
+    // A read-token bearer always takes precedence over cookies, Access and demo auth.
+    // Intercept before public assets/status/login so it cannot inherit broader privileges.
+    const bearer = /^Bearer\s+(.+)$/i.exec(req.headers.get('authorization') ?? '')?.[1]?.trim();
+    let readAuth: Extract<Auth, { ok: true; via: 'read-token' }> | null = null;
+    if (bearer?.startsWith(READ_TOKEN_PREFIX)) {
+      const tokenDb = options.db ?? getDb();
+      if (!tokenDb) return json({ error: 'no_database' }, { status: 503 });
+      try {
+        await assertSchemaReady(tokenDb);
+        const token = await lookupReadToken(tokenDb, bearer);
+        if (!token) return json({ error: 'forbidden' }, { status: 403 });
+        readAuth = { ok: true, via: 'read-token', email: `read-token:${token.label}`, siteId: token.siteId };
+        const route = url.searchParams.get('api');
+        const allowed = route !== null && READ_TOKEN_ROUTES.has(route);
+        log('info', 'admin read token', { actor: readAuth.email, site: token.siteId, route: allowed ? route : 'forbidden', method: req.method });
+        if (!route || url.searchParams.has('asset') || url.searchParams.has('next_asset') ||
+            !allowed || !['GET', 'POST'].includes(req.method) ||
+            url.searchParams.getAll('site').some((site) => site !== token.siteId)) {
+          return json({ error: 'forbidden' }, { status: 403 });
+        }
+      } catch (err) {
+        if (err instanceof SchemaNotReadyError) return json({ error: 'schema_not_ready' }, { status: 503 });
+        logError('admin:read-token', err);
+        return json({ error: 'internal_error' }, { status: 500 });
+      }
+    }
     const nextAsset = url.searchParams.get('next_asset');
     if (nextAsset) {
       const a = NEXT_ASSETS[nextAsset];
@@ -315,7 +352,7 @@ export function createAdminHandler(options: AdminOptions = {}): Handler {
         return json({ ok: true }, { headers: { 'set-cookie': sessionCookie(req, '', 0) } });
       }
 
-      const auth = await authenticate(req, base, demo, jwks);
+      const auth = readAuth ?? await authenticate(req, base, demo, jwks);
       if (!auth.ok) return auth.response;
       if (!db) return json({ error: 'no_database' }, { status: 503 });
       await assertSchemaReady(db);
@@ -327,7 +364,7 @@ export function createAdminHandler(options: AdminOptions = {}): Handler {
       }
 
       // Every data route is scoped to one site (`?site=`, default `default`).
-      const siteId = q(url, 'site') ?? DEFAULT_SITE;
+      const siteId = readAuth?.siteId ?? q(url, 'site') ?? DEFAULT_SITE;
       await dataVersion(db,siteId);
       const stored = (await loadSites(db)).find((s) => s.id === siteId);
       if (!stored) return json({ error: 'unknown_site' }, { status: 404 });
@@ -359,7 +396,7 @@ export function createAdminHandler(options: AdminOptions = {}): Handler {
         return data ? json(data) : json({ error: 'not_found' }, { status: 404 });
       }
 
-      if (req.method === 'GET') {
+      if (req.method === 'GET' || (readAuth && req.method === 'POST')) {
         const includeBots = url.searchParams.get('bots') === '1';
         if (route.startsWith('analytics.')) {
           const host = q(url, 'host');
@@ -493,7 +530,7 @@ export function createAdminHandler(options: AdminOptions = {}): Handler {
             return json(await api.settings(db, config, site));
           case 'sites': {
             const withSends = await sitesWithSends(db);
-            return json({ sites: (await loadSites(db)).map((s) => publicSite(s, withSends)) });
+            return json({ sites: (await loadSites(db)).filter((s) => !readAuth || s.id === readAuth.siteId).map((s) => publicSite(s, withSends)) });
           }
           case 'links':
             return json({ links: await api.links(db, siteId) });

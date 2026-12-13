@@ -35,7 +35,7 @@ Commands
   migrate            Create or upgrade the Postgres tables (needs DATABASE_URL)
   demo               Run the dashboard on fake data, no database needed
   serve              Run collector + dashboard + /health as a Node server (needs DATABASE_URL)
-  site               Manage sites: add | list | set | key   (dossier site --help)
+  site               Manage sites: add | list | set | key | token   (dossier site --help)
   links              Manage named links: add | list | rm     (dossier links --help)
   inbox              Form submissions and chats: list | show | rm (dossier inbox --help)
   outreach           Outreach sends: import | list           (dossier outreach --help)

@@ -1,3 +1,4 @@
+import { issueReadToken, revokeReadToken } from '../server/read-token.js';
 import { links as listLinks, publicSiteSettings } from '../server/admin/api.js';
 import { getConfig } from '../server/config.js';
 import { createPgDb, databaseUrl, type Db } from '../server/db.js';
@@ -59,6 +60,7 @@ const SITE_HELP = `Usage: dossier site <command>
                                         Create a site. Ids: lowercase letters, digits, dashes
   set <id> [--name N] [--hosts a,b] [--add-host h] [--remove-host h] [--team true|false] [key=value ...]
                                         Change a site; key= (empty) removes a setting
+  token <id> --read [--label N] [--rotate|--revoke]  Manage the site read token
   key <id> [--rotate]                   Create the site's server key (shown once), or replace it
 
 The 'default' site always exists; DOSSIER_ALLOWED_HOSTS stays its host list.
@@ -101,7 +103,7 @@ export async function siteCommand(argv: string[]): Promise<void> {
     return;
   }
   // `--team` is a plain flag for add; set takes `--team true|false`.
-  const { opts, positional, str } = parse(rest, cmd === 'add' ? ['rotate', 'team'] : ['rotate']);
+  const { opts, positional, str } = parse(rest, cmd === 'add' ? ['rotate', 'team'] : ['rotate', 'read', 'revoke']);
   await withDb(async (db) => {
     switch (cmd) {
       case 'list': {
@@ -141,6 +143,20 @@ export async function siteCommand(argv: string[]): Promise<void> {
         } catch (err) {
           fail(err instanceof Error ? err.message : String(err));
         }
+        return;
+      }
+      case 'token': {
+        const [id] = positional;
+        if (!id || positional.length !== 1 || !opts.read || opts.label === true || (opts.rotate && opts.revoke)) fail('Usage: dossier site token <id> --read [--label N] [--rotate|--revoke]');
+        if (opts.revoke) {
+          if (!(await getSite(db, id))) fail(`no site "${id}"`);
+          console.log(await revokeReadToken(db, id) ? `Read token for "${id}" revoked.` : `No read token for "${id}".`);
+          return;
+        }
+        try {
+          const token = await issueReadToken(db, id, str('label') ?? 'default', Boolean(opts.rotate));
+          console.log(`Read token for "${id}" (shown once; store it as a secret):\n\n  ${token}\n`);
+        } catch (err) { fail(err instanceof Error ? err.message : String(err)); }
         return;
       }
       case 'key': {
