@@ -1,6 +1,6 @@
 ---
 name: dossier
-description: Install, configure or check Dossier, self-hosted person-level web analytics (@trevor050/dossier), in a codebase. Use when adding Dossier or analytics with Dossier to a site or product, wiring its tracker, relay, server events, inbox forms, metrics or boards, or when a Dossier install needs doctor/verify.
+description: Install, configure or check Dossier (@trevor050/dossier), self-hosted first-party web analytics with presets and server-enforced privacy modes (cookieless, relay, aggregate metrics, or named links). Use when adding Dossier or analytics with Dossier to a site or product, wiring its tracker, relay, server events, inbox forms, metrics or boards, or when a Dossier install needs doctor/verify.
 ---
 
 # Install Dossier
@@ -26,9 +26,9 @@ Check: the three facts are written down with the file that shows each.
 | `personal` | A personal or portfolio site; the owner sends links to named people | Named links (`persist: link`), heading sections | Browser |
 | `business` | A business site with forms; leads, optional outreach | Cookieless, IPs truncated | Browser, plus server key for delivered forms |
 | `product` | A product with a backend and signed-in users | Cookieless, no IPs; only anonymous public pages | Relay through the host backend, plus metrics |
-| `analytics` | Visit analytics only: no named links, forms, outreach or backend | Instance defaults (cookieless) | Browser |
+| `analytics` | Visit analytics only: no named links, forms, outreach or backend | Instance defaults | Browser |
 
-A site with signed-in users on the same origin is `product`, whatever its size: the relay keeps signed-in traffic out by construction. Check: one preset, with the fact from step 1 that decided it.
+A site with signed-in users on the same origin is `product`, whatever its size: the relay keeps signed-in traffic out by construction. Full preset and module reference: `presets.md`. Check: one preset, with the fact from step 1 that decided it.
 
 ## 3. Pick hosting
 

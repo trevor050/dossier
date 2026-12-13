@@ -6,7 +6,7 @@ The working checklist for the loop in [`thesis.md`](thesis.md): tailor Dossier t
 
 - Read `thesis.md` and the current version's design doc.
 - Identify the consumer's shape and the closest preset (`personal`, `business`, `product`). If none fits, that is a finding, not a reason to fork.
-- Find the consumer's real questions. Ask the owner, read their existing analytics, dashboards, admin pages and backend data. Write them down as a list of questions, not features ("which pages bring district buyers to the pilot form", not "add a funnel tab").
+- Find the consumer's real questions. Ask the owner, read their existing analytics, dashboards, admin pages and backend data. Write them down as a list of questions, not features ("which pages bring buyers to the contact form", not "add a funnel tab").
 
 ## 1. Individualize in the consumer's repository
 

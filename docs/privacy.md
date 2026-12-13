@@ -1,6 +1,6 @@
 # What Dossier collects
 
-Dossier is meant to tell you what a specific person did on your site. That is personal data in most legal systems, and this page tries to be precise about it so you can disclose it accurately and decide what you need (a privacy notice, a consent banner, neither). It is not legal advice; you, as the person running Dossier, are responsible for telling visitors and for complying with the laws that apply to you (GDPR and the ePrivacy rules in the EU/UK, CCPA in California, and so on).
+Dossier supports several privacy modes per site, from aggregate-only backend metrics and relayed cookieless visits with no IP storage, to native cookieless analytics, named links, and full browser tracking. The operator picks the mode per site (see [presets.md](presets.md)), and the collector enforces it regardless of what a client sends. Even pseudonymous visit data is personal data in many legal systems, so this page states what each mode stores to help you disclose it accurately and decide what you need (a privacy notice, a consent banner, neither). It is not legal advice; you, as the operator running Dossier, are responsible for telling visitors and for complying with the laws that apply to you (GDPR and the ePrivacy rules in the EU/UK, CCPA in California, and so on).
 
 ## At a glance, per mode
 
@@ -141,6 +141,12 @@ For full tracking:
 
 > This site uses a self-hosted analytics tool. It records which pages and sections you view, how long you stay, your approximate location, and your browser and device, and keeps an identifier in your browser to recognize return visits. If you arrived through a personal link, your visits are associated with that link. [Some sessions are recorded for replay, with form inputs masked.] Data is kept for up to [365] days and is not shared with third parties [except IPinfo, which receives IP addresses for location lookups]. Your browser's Global Privacy Control or Do Not Track setting is respected. To opt out, visit [yoursite.com/?dossier=off].
 
+## Metrics, signals and read tokens
+
+The optional [metrics module](metrics.md) stores only aggregate numbers per hour or day bucket (`metric_points`), producer freshness timestamps (`metric_sources`), 7-day idempotency keys for `add` batches (`metric_batches`), and host-authored timeline markers or open/resolved conditions (`signals`, `signal_transitions`). It stores no visitor IDs, session IDs, IP addresses or page rows, regardless of the site's visit privacy mode. Metrics describing people can set a minimum contributor threshold (`k`) with complementary suppression applied across the whole response, and on sites with `k` metrics signal titles must match registered templates rather than free text. Metric points and signals are kept until deleted with `dossier metrics delete` or `dossier signals delete`.
+
+The optional [embed module](embed.md) issues hashed, site-scoped read tokens (`dsr_`) stored in `site_read_tokens`. A read token can only read analytics and metrics routes for its own site ([relay.md](relay.md#path-policy-and-dashboard-access)) and never exposes raw IPs or writes data.
+
 ## Local network organization lookup
 
-The optional local ASN table uses iptoasn's public-domain ip2asn-combined dataset (PDDL 1.0). Lookups run locally and send no visitor IP to the dataset provider. The lookup returns only an ASN and organization name, and does not retain the input IP. It can be used for anonymous visitors, subject to the operator's applicable privacy obligations. The collector does not yet use or store these results; existing IP storage rules above still apply independently. See [setup](setup.md#local-network-organization-table).
+The optional local ASN table uses iptoasn's public-domain ip2asn-combined dataset (PDDL 1.0). Lookups run locally and send no visitor IP to the dataset provider. The collector runs the lookup in memory once per session in every privacy mode (for [relay sites](relay.md), on `enrich.prefix` unless the relay supplies `asn`/`org`) and stores only the resulting ASN (`net_asn`) and organization name (`net_org`), never the input IP. Existing IP storage rules above apply independently. See [setup](setup.md#local-network-organization-table).
