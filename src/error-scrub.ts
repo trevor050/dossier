@@ -24,10 +24,10 @@ export function scrubErrorText(text: string): string {
   return scrubAddresses(text)
     .replace(/((?:[a-z][\w+.-]*:\/\/|(?:^|[\s("'=])\/)[^\s"'<>)?#]*)[?#][^\s"'<>)]*/gi, '$1?…')
     .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g, '[token]')
-    .replace(/\b[\da-f]{20,}\b/gi, '[token]')
-    .replace(/[A-Za-z0-9_+\/-]{20,}={0,2}/g, (token) => {
-      const distinct = new Set(token).size;
-      return distinct >= 10 && (/^[\da-f]+$/i.test(token) || /[0-9_+\/-]/.test(token) && /[A-Za-z]/.test(token) || /[a-z]/.test(token) && /[A-Z]/.test(token)) ? '[token]' : token;
+    .replace(/([A-Za-z0-9_+-]{24,})={0,2}/g, (match, token: string) => {
+      if (!/\d/.test(token) || !/[a-z]/i.test(token)) return match;
+      if (/^[\da-f]+$/i.test(token) && token.length < 32) return match;
+      return '[token]';
     });
 }
 

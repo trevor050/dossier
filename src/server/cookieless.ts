@@ -22,7 +22,7 @@ export { cookielessVid, utcDay } from './cookieless-ids.js';
  * The salt is random, kept only in the database and in memory, and replaced every
  * UTC day. Salts older than yesterday are deleted, so after that nobody (including
  * the operator) can recompute which IP and browser produced a stored hash. While
- * yesterday's salt is retained, requests can continue an existing visitor of that day.
+ * yesterday's salt is retained, requests can continue a session still active from that day.
  */
 
 export { COOKIELESS_SESSION_GAP_MINUTES } from './cookieless-ids.js';
@@ -90,11 +90,18 @@ export function clearSaltCache(): void {
   cache.clear();
 }
 
-/** Confirm that yesterday's visitor already exists and belongs to this site. */
-export async function previousCookielessVid(db: Db, siteId: string, vid: string | null): Promise<string | null> {
-  if (!vid) return null;
-  const { rows } = await db.query(`SELECT 1 FROM visitors WHERE vid = $1 AND site_id = $2 AND cookieless`, [vid, siteId]);
-  return rows.length ? vid : null;
+/** Find an active session for a visitor, including a candidate from yesterday's salt. */
+export async function activeCookielessSid(db: Db, vid: string, now: Date, siteId?: string): Promise<string | null> {
+  const activeAfter = new Date(now.getTime() - COOKIELESS_SESSION_GAP_MINUTES * 60_000);
+  // Relay IDs come from an authenticated host, so also verify the session's owner and privacy mode.
+  const { rows } = await db.query<{ sid: string }>(
+    `SELECT sid FROM sessions
+      WHERE vid = $1 AND updated_at > $2::timestamptz
+        AND ($3::text IS NULL OR (site_id = $3 AND cookieless))
+      ORDER BY updated_at DESC, sid LIMIT 1`,
+    [vid, activeAfter.toISOString(), siteId ?? null],
+  );
+  return rows[0]?.sid ?? null;
 }
 
 /**
@@ -103,14 +110,5 @@ export async function previousCookielessVid(db: Db, siteId: string, vid: string 
  * requests racing to open the same session agree on it.
  */
 export async function cookielessSid(db: Db, vid: string, now = new Date(), opts: { siteId?: string; fallbackSid?: string } = {}): Promise<string> {
-  const activeAfter = new Date(now.getTime() - COOKIELESS_SESSION_GAP_MINUTES * 60_000);
-  // Relay IDs come from an authenticated host, so also verify the session's owner and privacy mode.
-  const { rows } = await db.query<{ sid: string }>(
-    `SELECT sid FROM sessions
-      WHERE vid = $1 AND updated_at > $2::timestamptz
-        AND ($3::text IS NULL OR (site_id = $3 AND cookieless))
-      ORDER BY updated_at DESC, sid LIMIT 1`,
-    [vid, activeAfter.toISOString(), opts.siteId ?? null],
-  );
-  return rows[0]?.sid ?? opts.fallbackSid ?? cookielessBucketSid(vid, now);
+  return await activeCookielessSid(db, vid, now, opts.siteId) ?? opts.fallbackSid ?? cookielessBucketSid(vid, now);
 }

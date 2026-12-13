@@ -34,7 +34,7 @@ export function isCookielessVid(value: unknown): value is string {
   return typeof value === 'string' && /^cl_[\w-]{24}$/.test(value);
 }
 
-/** Derive both days' candidate IDs. Only the collector knows which visitor already exists. */
+/** Derive both days' candidate IDs. Only the collector can check for an active session. */
 export function cookielessCandidates(salt: string, previousSalt: string | null, key: string, ip: string, ua: string, now: Date) {
   const vid = cookielessVid(salt, key, ip, ua);
   const previousVid = previousSalt === null ? null : cookielessVid(previousSalt, key, ip, ua);
@@ -42,8 +42,8 @@ export function cookielessCandidates(salt: string, previousSalt: string | null, 
 }
 
 /** Preserve the page-view nonce's role in rollups without keeping the browser's original ID. */
-export function relayPageviewId(sid: string, pageview: string): string {
-  return `pv_${digest(sid, pageview).slice(0, 24)}`;
+export function relayPageviewId(scope: string, pageview: string): string {
+  return `pv_${digest('dossier-relay-pageview', scope, pageview).slice(0, 24)}`;
 }
 
 export function normalizeIp(raw: string): string | null {

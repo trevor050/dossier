@@ -16,12 +16,12 @@ import {
   type Handler,
   type RequestContext,
 } from './http.js';
-import { cookielessSid, dailySalt, existingSalt, previousCookielessVid } from './cookieless.js';
+import { activeCookielessSid, cookielessSid, dailySalt, existingSalt } from './cookieless.js';
 import { cookielessCandidates, cookielessSiteKey, isCookielessVid, previousUtcDay } from './cookieless-ids.js';
 import { storeChatCapture, ingestMessages } from './messages.js';
 import { isTeamNetwork, markTeamNetwork, networkHash, networkOf } from './network.js';
 import { ingestServerEvents } from './server-events.js';
-import { DEFAULT_SITE, hashServerKey, hostMatches, loadSites, requestServerKey, resolveSite, siteConfig, siteForServerKey, type Site } from './sites.js';
+import { DEFAULT_SITE, hashServerKey, hostMatches, loadSites, normalizeHost, requestServerKey, resolveSite, siteConfig, siteForServerKey, type Site } from './sites.js';
 import { buildIdentityEdges, upsertIdentityEdges } from './identity.js';
 import { storedIp, stricter, truncateIp } from './ipstore.js';
 import { resolveLinkId } from './links.js';
@@ -149,6 +149,10 @@ function privacyRequested(req: Request, ...sites: Site[]): boolean {
     (req.headers.get('sec-gpc')?.trim() === '1' || req.headers.get('dnt')?.trim() === '1');
 }
 
+function siteHasHostname(site: Site, hostname: string): boolean {
+  return site.hosts.some((pattern) => hostMatches(pattern.replace(/:\d+$/, ''), hostname));
+}
+
 async function linkedSession(db: Db, site: Site, sid: string, vid: string): Promise<boolean> {
   const { rows } = await db.query(`SELECT 1 FROM sessions WHERE site_id = $1 AND sid = $2 AND vid = $3 AND link_id IS NOT NULL AND cookieless = false`, [site.id, sid, vid]);
   return rows.length > 0;
@@ -226,7 +230,7 @@ export function createCollectHandler(options: CollectOptions = {}): Handler {
     if (relaySite) return text('Forbidden', 403, cors);
     const site = resolution.site;
     const sourceSite = source.ok ? source.site : site;
-    if (privacyRequested(req, site, sourceSite)) return empty(204, cors);
+    if (kind !== 'chat' && privacyRequested(req, site, sourceSite)) return empty(204, cors);
     const policy = nativePolicy(site, sourceSite);
 
     const ip = clientIp(req, ctx);
@@ -285,8 +289,11 @@ export async function cookielessIds(db: Db, site: Site, req: Request, ip: string
   const salt = await dailySalt(db, now, site.id);
   const previousSalt = await existingSalt(db, previousUtcDay(now), site.id);
   const { vid, previousVid } = cookielessCandidates(salt, previousSalt, cookielessSiteKey(site.id, host), ip ?? '', userAgent, now);
-  const chosen = await previousCookielessVid(db, site.id, previousVid) ?? vid;
-  return { vid: chosen, sid: await cookielessSid(db, chosen, now) };
+  if (previousVid) {
+    const sid = await activeCookielessSid(db, previousVid, now, site.id);
+    if (sid) return { vid: previousVid, sid };
+  }
+  return { vid, sid: await cookielessSid(db, vid, now, { siteId: site.id }) };
 }
 
 function rejectPath(kind: Parameters<typeof countPathRejection>[0]): number {
@@ -324,6 +331,10 @@ async function ingestRelay(req: Request, url: URL, db: Db | null): Promise<Respo
     if (!enrich) return invalidRelay('enrichment');
     const source = relaySourceUrl(wire.host);
     if ((site.id === DEFAULT_SITE || wire.host !== undefined) && !source) return invalidRelay('host');
+    if (source) {
+      const host = normalizeHost(source.host);
+      if (!host || !site.hosts.some((pattern) => hostMatches(pattern, host))) return invalidRelay('host_not_allowed');
+    }
     const previousVid = wire.previousVid;
     if (previousVid !== undefined && !isCookielessVid(previousVid)) return invalidRelay('previous_vid');
     const body = record(wire.body);
@@ -334,17 +345,17 @@ async function ingestRelay(req: Request, url: URL, db: Db | null): Promise<Respo
       if (!raw.ok) return invalidRelay(raw.detail);
       if (!collectPathAllowed(paths, raw.value)) return empty(rejectPath('relay'));
     }
-    const refHostMatches = (host: string) => source?.hostname.replace(/\.$/, '') === host || site.hosts.some((pattern) => hostMatches(pattern.replace(/:\d+$/, ''), host));
+    const refHostMatches = (host: string) => source?.hostname.replace(/\.$/, '') === host || siteHasHostname(site, host);
     body.referrer = referrerForPolicy(typeof body.referrer === 'string' ? body.referrer : null, paths, refHostMatches, true);
     const { ua, lang, org } = scrubRelayMetadata(cleanString(wire.ua, RELAY_UA_CHARS) ?? '', cleanString(wire.lang, RELAY_LANG_CHARS) ?? '', enrich.org);
     const relayed = { netHash: ids.net, ua, lang, enrich: { ...enrich, org }, host: source?.host ?? null };
     const status = await inTransaction(db, async (tx) => {
       const now = new Date();
-      const previous = await previousCookielessVid(tx, site.id, previousVid ?? null);
-      const vid = previous ?? ids.vid;
       // Serialize new-session selection for a visitor, including requests racing at a bucket boundary.
-      if (db.transaction) await tx.query(`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, [`dossier-relay:${site.id}:${vid}`]);
-      const sid = await cookielessSid(tx, vid, now, { siteId: site.id, fallbackSid: vid === ids.vid ? ids.sid : undefined });
+      if (db.transaction) await tx.query(`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, [`dossier-relay:${site.id}:${ids.vid}`]);
+      const previousSid = previousVid ? await activeCookielessSid(tx, previousVid, now, site.id) : null;
+      const vid = previousSid && previousVid ? previousVid : ids.vid;
+      const sid = previousSid ?? await cookielessSid(tx, vid, now, { siteId: site.id, fallbackSid: ids.sid });
       const parsed = parseRelayCollect(body, { ...ids, vid, sid });
       if (!parsed.ok) return invalidRelay(parsed.detail, parsed.detail === 'body_size' ? 413 : 400);
       if (!collectPathAllowed(paths, parsed.value)) return rejectPath('relay');
@@ -355,8 +366,8 @@ async function ingestRelay(req: Request, url: URL, db: Db | null): Promise<Respo
     return status == null && body.link_pending === true ? json({ link: false }) : empty(status ?? 204);
   } catch (err) {
     if (err instanceof HttpError) {
-      if (err.status === 400) return invalidRelay('body_json');
-      if (err.status === 413) return invalidRelay('envelope_size', 413);
+      if (err.detail === 'body_json') return invalidRelay('body_json');
+      if (err.detail === 'body_size') return invalidRelay('envelope_size', 413);
       return text(err.message, err.status);
     }
     if (err instanceof SchemaNotReadyError) return text('Dossier is not migrated yet', 503);
@@ -414,7 +425,7 @@ async function ingestEvents(
   if (hasPathRules(site.settings.paths)) {
     const pageHost = req.headers.get('origin') ?? req.headers.get('referer') ?? req.url;
     const pageHostname = relaySourceUrl(hostFromUrl(pageHost))?.hostname.replace(/\.$/, '');
-    input.referrer = referrerForPolicy(input.referrer, site.settings.paths, (host) => host === pageHostname, false);
+    input.referrer = referrerForPolicy(input.referrer, site.settings.paths, (host) => host === pageHostname || siteHasHostname(site, host), false);
   }
 
   // `persist: 'link'` with a tag the browser has not kept yet: only a registered link makes

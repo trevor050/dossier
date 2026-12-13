@@ -10,7 +10,7 @@ The `persist` option ([setup](setup.md#privacy-modes)) decides how much is kept.
 | --- | --- | --- | --- |
 | Cookies | None (except the `optOutCookie`, if you configured one and the visitor opts out) | `dossier_scid` (first-party session cookie); with `'cookie'` also `dossier_vid` (one year); the `optOutCookie` if the visitor opts out | None, apart from an explicit opt-out |
 | localStorage / sessionStorage | Nothing (except the opt-out flag, only if the visitor uses `?dossier=off` or an opt-out parameter, and no `optOutCookie` is configured) | Visitor id, link tag, fingerprint id (if enabled) in localStorage; session id, last activity and the replay decision in sessionStorage | Nothing, apart from an explicit opt-out |
-| Visitor id | `cl_` + a hash of a daily random salt, the site, the IP and the user agent. Can reuse yesterday's ID for an existing visitor | A random id that lasts until the visitor clears site data | `cl_` derived on the host with a host-owned daily salt. Can reuse yesterday's ID |
+| Visitor id | `cl_` + a hash of a daily random salt, the site, the IP and the user agent. Reuses yesterday's ID only for a session still active from that day | A random id that lasts until the visitor clears site data | `cl_` derived on the host with a host-owned daily salt. The collector applies the same active-session rule |
 | IP address stored | IPv4 /24 or IPv6 /48 at most (nothing with `DOSSIER_IP_STORAGE=none`) | As set by `DOSSIER_IP_STORAGE`: full by default | None. An optional /24 or /48 is used in memory and discarded |
 | Reverse DNS, IPinfo, ipwho.is | Never | Only if enabled, and only with full IP storage (IPinfo / ipwho.is also with truncated storage, on the network address) | Never |
 | Grouping into people | A visit can continue into the following UTC day. No identity graph | Across days, through the identity graph ([identity.md](identity.md)) | A visit can continue into the following UTC day. No identity graph |
@@ -39,7 +39,7 @@ The tracker and collector mask recognizable email addresses, JWTs, long tokens, 
 
 ### The daily salt
 
-For anonymous visitors the collector computes `SHA-256(salt, site, IP, user agent)` and keeps 24 characters of it as the visitor id. The default site uses the page's host, and other sites use their site ID. Each site has its own salt. A salt is 32 random bytes, created on the first visit of each UTC day and stored in `dossier_salts` or `dossier_site_salts`. While yesterday's salt is available, the collector can derive yesterday's ID and reuse an existing visitor and active session. It deletes salts older than yesterday. After deletion, the stored ID remains a pseudonymous identifier for the analytics retention period.
+For anonymous visitors the collector computes `SHA-256(salt, site, IP, user agent)` and keeps 24 characters of it as the visitor id. The default site uses the page's host, and other sites use their site ID. Each site has its own salt. A salt is 32 random bytes, created on the first visit of each UTC day and stored in `dossier_salts` or `dossier_site_salts`. While yesterday's salt is available, the collector can continue a session under yesterday's ID only when the session was active less than 30 minutes ago. Once that session expires, the next visit uses today's ID. The collector deletes salts older than yesterday. After deletion, the stored ID remains a pseudonymous identifier for the analytics retention period.
 
 ## Stored in your database
 
@@ -93,7 +93,7 @@ This depends on where you and your visitors are, so take it as orientation, not 
 
 - **Modes**: `persist: 'none'` or `'link'` keeps anonymous visitors' devices untouched; see the table above.
 - **IP storage**: `DOSSIER_IP_STORAGE=truncated` or `none`.
-- **GPC and Do Not Track**: honored by default in the tracker and native collector. The tracker option is `respectPrivacySignals` and the site setting is `respect_privacy_signals`.
+- **GPC and Do Not Track** are honored by default for analytics and replay. The tracker option is `respectPrivacySignals` and the site setting is `respect_privacy_signals`. The collector still accepts chat messages submitted to sites with chat capture enabled.
 - **Opt-out**: `?dossier=off` on any page stops tracking that browser permanently; `?dossier=on` reverses it. A site can add its own parameters for the same thing (`optOutParams`, e.g. `?isteam` for staff). `optOut()` / `optIn()` from the client package let you build a toggle. This is the one value written to the device in every mode, because the visitor asked for it: a localStorage flag, or, with `optOutCookie`, a first-party cookie (`<name>=1`, one year) that the site's own server can also read and set, for example to keep staff out of analytics.
 - **Replay masking**: every input value is masked; `data-dossier-mask` masks text, `data-dossier-block` excludes an element entirely. Replay is off unless you set a sample rate, and never runs for anonymous visitors.
 - **Fingerprinting**: off unless you set `fingerprint: true`, and never for anonymous visitors.
@@ -135,7 +135,7 @@ Something like this, adjusted to the mode and options you actually use.
 
 For `'none'`, or `'link'` with anonymous visitors in mind:
 
-> This site uses self-hosted analytics that stores nothing on your device. It records which pages and sections are viewed and for how long, your approximate location, and your browser and device, under an identifier that changes every day and cannot be traced back to you. Your IP address is shortened before it is stored. Data is kept for up to [365] days and is not shared with third parties. If you arrived through a personal link I sent you, your visits are associated with that link and remembered in your browser so I can see when you come back. Your browser's Global Privacy Control or Do Not Track setting is respected. To opt out, visit [yoursite.com/?dossier=off].
+> This site uses self-hosted analytics that stores nothing on your device. It records which pages and sections are viewed and for how long, your approximate location, and your browser and device, under a pseudonymous identifier that changes daily. A session still active at midnight UTC can keep its identifier until it ends. Your IP address is shortened before it is stored. Data is kept for up to [365] days and is not shared with third parties. If you arrived through a personal link I sent you, your visits are associated with that link and remembered in your browser so I can see when you come back. Your browser's Global Privacy Control or Do Not Track setting is respected. To opt out, visit [yoursite.com/?dossier=off].
 
 For full tracking:
 

@@ -100,35 +100,38 @@ describe('relay identity and ingest', () => {
     }
   });
 
-  it('keeps cookieless visitors and active sessions across midnight for native and relay ingestion', async () => {
-    const siteIds = ['rollover-native', 'rollover-relay'];
+  it.each([
+    { state: 'active', gap: 4_000, continues: true },
+    { state: 'expired', gap: 31 * 60_000, continues: false },
+  ])('handles an $state cookieless session across midnight for native and relay ingestion', async ({ state, gap, continues }) => {
+    const siteIds = [`rollover-${state}-native`, `rollover-${state}-relay`];
     const today = utcDay();
     const before = new Date(`${today}T23:59:58Z`);
-    const after = new Date(before.getTime() + 4000);
+    const after = new Date(before.getTime() + gap);
     const salts = new Map([[today, Buffer.alloc(32, 41)], [utcDay(after), Buffer.alloc(32, 42)]]);
     for (const id of siteIds) {
-      await createSite(db, { id, hosts: [`${id}.example`], settings: { ip_storage: 'none', ingest: id === 'rollover-relay' ? 'relay' : 'browser' } });
+      await createSite(db, { id, hosts: [`${id}.example`], settings: { ip_storage: 'none', ingest: id === siteIds[1] ? 'relay' : 'browser' } });
     }
     const dailySalt = (day: string) => salts.get(day) ?? null;
     for (const [day, salt] of salts) {
       await db.query('INSERT INTO dossier_site_salts(site_id, day, salt) VALUES ($1, $2::date, $3)', [siteIds[0], day, salt.toString('base64url')]);
     }
-    const serverKey = await issueServerKey(db, 'rollover-relay');
-    const relay = createRelay({ url: endpoint, site: 'rollover-relay', serverKey, dailySalt });
+    const serverKey = await issueServerKey(db, siteIds[1]!);
+    const relay = createRelay({ url: endpoint, site: siteIds[1]!, serverKey, dailySalt });
     const fetch = vi.fn((url: URL, init: RequestInit) => collect(new Request(url, init)));
     vi.stubGlobal('fetch', fetch);
     vi.useFakeTimers({ toFake: ['Date'] });
 
     const ip = '198.51.100.68';
-    const send = async (now: Date, seq: number, address = ip) => {
+    const send = async (now: Date, seq: number) => {
       vi.setSystemTime(now);
       const body = JSON.stringify({ ...track('/'), cookieless: true, events: [{ type: 'visit', seq, ts: now.toISOString() }],
         summary: { pageview_id: 'rollover-pageview', seq, started_at: before.toISOString(), active_seconds: seq } });
       const native = await collect(new Request(endpoint, {
-        method: 'POST', body, headers: { origin: 'https://rollover-native.example', 'user-agent': UA, 'accept-language': 'en-US' },
-      }), { ip: address });
+        method: 'POST', body, headers: { origin: `https://${siteIds[0]}.example`, 'user-agent': UA, 'accept-language': 'en-US' },
+      }), { ip });
       expect(native.status).toBe(204);
-      expect(await relay.forward(body, { ip: address, userAgent: UA, acceptLanguage: 'en-US', now, enrich: {} })).toEqual({ sent: true });
+      expect(await relay.forward(body, { ip, userAgent: UA, acceptLanguage: 'en-US', now, enrich: {} })).toEqual({ sent: true });
       return JSON.parse(String(fetch.mock.calls.at(-1)![1].body));
     };
     const sessions = async () => (await db.query<{ site_id: string; sid: string; vid: string; event_count: number; active_seconds: number }>(
@@ -146,21 +149,22 @@ describe('relay identity and ingest', () => {
     expect(rollover.previousVid).toBe(yesterday.ids.vid);
     expect(rollover.ids.vid).not.toBe(yesterday.ids.vid);
     expect(rollover.ids.net).not.toBe(yesterday.ids.net);
-    expect(await sessions()).toEqual(first.map((s) => ({ ...s, event_count: 2, active_seconds: 2 })));
-
-    const later = new Date(after.getTime() + 31 * 60_000);
-    await db.query(`UPDATE sessions SET updated_at=$1 WHERE site_id=ANY($2::text[])`, [after.toISOString(), siteIds]);
-    await send(later, 3);
+    if (continues) {
+      expect(await sessions()).toEqual(first.map((s) => ({ ...s, event_count: 2, active_seconds: 2 })));
+      await db.query(`UPDATE sessions SET updated_at=$1 WHERE site_id=ANY($2::text[])`, [after.toISOString(), siteIds]);
+      await send(new Date(after.getTime() + 31 * 60_000), 3);
+    }
     const resumed = await sessions();
     for (const original of first) {
       const rows = resumed.filter((s) => s.site_id === original.site_id);
-      expect(rows.map((s) => s.vid)).toEqual([original.vid, original.vid]);
-      expect(rows[1]!.sid).not.toBe(original.sid);
+      expect(rows).toHaveLength(2);
+      const previous = rows.find((row) => row.sid === original.sid);
+      const next = rows.find((row) => row.sid !== original.sid);
+      expect(previous?.vid).toBe(original.vid);
+      expect(next?.vid).toMatch(/^cl_/);
+      expect(next?.vid).not.toBe(original.vid);
+      if (original.site_id === siteIds[1]) expect(next?.vid).toBe(rollover.ids.vid);
     }
-    const stranger = await send(later, 4, '198.51.100.69');
-    expect(stranger.previousVid).toMatch(/^cl_/);
-    expect((await sessions()).find((s) => s.sid === stranger.ids.sid)?.vid).toBe(stranger.ids.vid);
-    expect((await db.query(`SELECT 1 FROM visitors WHERE vid=$1`, [stranger.previousVid])).rows).toEqual([]);
   });
 
   it('keeps an active relay page in the same session across a 30-minute bucket boundary', async () => {
@@ -349,23 +353,29 @@ describe('relay identity and ingest', () => {
       expect((await db.query(`SELECT s.referrer, v.first_referrer, v.last_referrer FROM sessions s JOIN visitors v ON v.vid=s.vid WHERE s.sid=$1`, [ids(seed).sid])).rows)
         .toEqual([{ referrer: expected, first_referrer: expected, last_referrer: expected }]);
     }
-    const native = { ...track('/public/referrer-test'), vid: 'referrer-native-vid', sid: 'referrer-native-sid',
-      referrer: 'https://browser.example/PUBLIC/PRIVATE;v=1/page?secret=four' };
-    expect((await post('', native, { origin: 'browser.example' })).status).toBe(204);
-    expect((await db.query(`SELECT referrer FROM sessions WHERE sid=$1`, [native.sid])).rows).toEqual([{ referrer: null }]);
-    expect((await db.query(`SELECT first_referrer FROM visitors WHERE vid=$1`, [native.vid])).rows).toEqual([{ first_referrer: null }]);
+    await updateSite(db, 'browser', { addHosts: ['*.alias.example:8443'] });
+    for (const [index, host] of ['browser.example', 'docs.alias.example:8443'].entries()) {
+      const native = { ...track('/public/referrer-test'), vid: `referrer-native-vid-${index}`, sid: `referrer-native-sid-${index}`,
+        referrer: `https://${host}/PUBLIC/PRIVATE;v=1/page?secret=four` };
+      expect((await post('', native, { origin: 'browser.example' })).status).toBe(204);
+      expect((await db.query(`SELECT referrer FROM sessions WHERE sid=$1`, [native.sid])).rows).toEqual([{ referrer: null }]);
+      expect((await db.query(`SELECT first_referrer FROM visitors WHERE vid=$1`, [native.vid])).rows).toEqual([{ first_referrer: null }]);
+    }
   });
 
   it('requires default-site relay envelopes to carry a valid source host', async () => {
-    await updateSite(db, 'default', { settings: { ingest: 'relay' } });
+    await updateSite(db, 'default', { addHosts: ['default-relay.example'], settings: { ingest: 'relay' } });
     try {
       const defaultKey = await issueServerKey(db, 'default');
       const wire = { ...envelope('k'), site: 'default' };
       expect((await post('?kind=relay', wire, { key: defaultKey })).status).toBe(400);
-      expect((await post('?kind=relay', { ...wire, host: 'https://browser.example:443' }, { key: defaultKey })).status).toBe(204);
-      expect((await db.query(`SELECT host FROM sessions WHERE sid=$1`, [wire.ids.sid])).rows).toEqual([{ host: 'browser.example' }]);
+      const unlisted = await post('?kind=relay', { ...wire, host: 'https://browser.example' }, { key: defaultKey });
+      expect(unlisted.status).toBe(400);
+      expect(await unlisted.json()).toEqual({ error: 'invalid', detail: 'host_not_allowed' });
+      expect((await post('?kind=relay', { ...wire, host: 'https://default-relay.example:443' }, { key: defaultKey })).status).toBe(204);
+      expect((await db.query(`SELECT host FROM sessions WHERE sid=$1`, [wire.ids.sid])).rows).toEqual([{ host: 'default-relay.example' }]);
     } finally {
-      await updateSite(db, 'default', { settings: { ingest: null } });
+      await updateSite(db, 'default', { removeHosts: ['default-relay.example'], settings: { ingest: null } });
     }
   });
 
@@ -381,7 +391,12 @@ describe('relay identity and ingest', () => {
     expect((await post('?kind=relay', { ...envelope('m'), site: 'limited-relay-b' }, { key: secondKey })).status).toBe(204);
     vi.stubEnv('DOSSIER_RELAY_RATE_LIMIT', '6000');
     const oversized = { ...wire, body: { ...wire.body, summary: { sections: [{ key: 'section', label: 'a'.repeat(65_536), seconds: 1 }] } } };
-    expect((await post('?kind=relay', oversized, { key: firstKey })).status).toBe(413);
+    const projected = await post('?kind=relay', oversized, { key: firstKey });
+    expect(projected.status).toBe(413);
+    expect(await projected.json()).toEqual({ error: 'invalid', detail: 'body_size' });
+    const envelopeTooLarge = await post('?kind=relay', { ...wire, discarded: 'x'.repeat(80_000) }, { key: firstKey });
+    expect(envelopeTooLarge.status).toBe(413);
+    expect(await envelopeTooLarge.json()).toEqual({ error: 'invalid', detail: 'envelope_size' });
   });
 
   it('accepts backend events and metadata-only messages, and requires opt-in for personal messages', async () => {
@@ -477,6 +492,7 @@ describe('relay identity and ingest', () => {
       [JSON.stringify({ ...valid, ids: { ...valid.ids, vid: 'browser-vid' } }), 'ids'],
       [JSON.stringify({ ...valid, enrich: { prefix: `${IP}/24` } }), 'enrichment'],
       [JSON.stringify({ ...valid, host: 'https://relay.example/private' }), 'host'],
+      [JSON.stringify({ ...valid, host: 'https://browser.example' }), 'host_not_allowed'],
       [JSON.stringify({ ...valid, previousVid: 'browser-vid' }), 'previous_vid'],
       [JSON.stringify({ ...valid, body: [] }), 'body_shape'],
       [JSON.stringify({ ...valid, body: { ...valid.body, events: Array(LIMITS.eventsPerRequest + 1).fill({ type: 'visit' }) } }), 'events_limit'],

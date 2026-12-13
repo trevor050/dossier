@@ -141,7 +141,7 @@ export function createRelay(options: RelayOptions): { forward(bodyText: string, 
         // Forward the tracker envelope with server-derived identity. Discard unknown top-level fields.
         const ids = { vid, sid, net };
         // Keep the page-view nonce stable while the collector decides whether to reuse an older session.
-        const body = relayTrackerBody(raw, ids, serverKey);
+        const body = relayTrackerBody(raw, ids, site);
         if (relayBodyTooLarge(body)) return invalid('body_size');
         if (paths) {
           const projected = parseCollect(body, now.getTime());

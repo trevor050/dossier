@@ -1,7 +1,7 @@
 export type CollectInvalidDetail = 'body_shape' | 'body_ids' | 'events_limit';
 
 const collectorDetails = [
-  'envelope', 'site', 'host', 'ids', 'previous_vid', 'enrichment',
+  'envelope', 'site', 'host', 'host_not_allowed', 'ids', 'previous_vid', 'enrichment',
   'body_json', 'body_shape', 'body_ids', 'events_limit', 'body_size', 'envelope_size',
 ] as const;
 

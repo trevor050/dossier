@@ -13,7 +13,11 @@ const clean = { message: 'Failed [email] at [ip] and [ip] token [token] URL http
 
 describe('error privacy', () => {
   it('keeps ordinary error and URL tokens while recognizing bounded addresses', () => {
-    for (const text of ['TypeError: Foo::bad is not a function', 'https://cdn.jsdelivr.net/npm/react@18.2.0/umd/react.js', 'Step::add']) {
+    for (const text of [
+      'TypeError: Foo::bad is not a function', 'https://cdn.jsdelivr.net/npm/react@18.2.0/umd/react.js', 'Step::add',
+      'https://app.example.com/assets/index-B3xYz9Q1.js', 'initializeAnalyticsDashboard', 'ClassroomManagementPanel',
+      'Checksum 0123456789abcdef0123456789abcde', 'Identifier abcdefabcdefabcdefabcdefabcdefab',
+    ]) {
       expect(scrubErrorText(text)).toBe(text);
       expect(scrubAddresses(text)).toBe(text);
     }
@@ -42,6 +46,7 @@ describe('error privacy', () => {
     expect(scrubErrorData({ message, source, line: 12 })).toEqual(clean);
     expect(scrubErrorText('JWT eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ0ZXN0In0.fakeSignatureForTesting')).toBe('JWT [token]');
     expect(scrubErrorText('hex 0123456789abcdef0123456789abcdef email alice%40example.test')).toBe('hex [token] email [email]');
+    expect(scrubErrorText('URL https://example.test/a9B8c7D6e5F4g3H2i1J0k9L8==/resource')).toBe('URL https://example.test/[token]/resource');
     expect(scrubErrorText('TypeError: Cannot read properties of undefined')).toBe('TypeError: Cannot read properties of undefined');
     expect(scrubErrorText('Failed on [::ffff:192.0.2.20] loading /settings?token=secret#tab')).toBe('Failed on [ip] loading /settings?…');
     expect(scrubErrorText('Cannot read private member #state')).toBe('Cannot read private member #state');

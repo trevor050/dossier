@@ -533,14 +533,20 @@ describe('native site privacy policy', () => {
     }
   });
 
-  it.each(['sec-gpc', 'dnt'])('honors %s for collection, chat and replay, with an explicit opt-out', async (header) => {
+  it.each(['sec-gpc', 'dnt'])('honors %s for analytics and replay while accepting opted-in chat', async (header) => {
     await updateSite(db, 'default', { settings: { chat_capture: true } });
-    for (const kind of ['', 'chat', 'replay']) expect((await request(kind, {}, { [header]: '1' })).status).toBe(204);
+    const headers = { [header]: '1' };
+    const body = pageLoad('/');
+    expect((await request('', body, headers)).status).toBe(204);
+    expect((await request('replay', { vid: body.vid, sid: body.sid, chunk_seq: 0, events: [{ type: 2 }] }, headers)).status).toBe(204);
     for (const table of ['visitors', 'sessions', 'events', 'messages', 'replay_events', 'dossier_salts']) {
       expect((await db.query(`SELECT 1 FROM ${table}`)).rows).toHaveLength(0);
     }
+    expect((await request('chat', { vid: body.vid, sid: body.sid, event: 'message', text: 'I need help' }, headers)).status).toBe(204);
+    expect((await db.query(`SELECT body FROM messages`)).rows).toEqual([{ body: 'I need help' }]);
+    expect((await db.query(`SELECT 1 FROM sessions`)).rows).toHaveLength(0);
     await updateSite(db, 'default', { settings: { respect_privacy_signals: false } });
-    expect((await request('', pageLoad('/'), { [header]: '1' })).status).toBe(204);
+    expect((await request('', body, headers)).status).toBe(204);
     expect((await db.query(`SELECT 1 FROM sessions`)).rows).toHaveLength(1);
   });
 });

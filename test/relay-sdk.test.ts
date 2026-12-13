@@ -131,6 +131,24 @@ describe('relay SDK', () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
+  it('scopes projected pageview IDs to the site across server key rotation', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response(null, { status: 204 }));
+    const input = JSON.stringify({ ...JSON.parse(body), summary: { pageview_id: 'pageview-nonce' },
+      events: [{ type: 'pageview', data: { pvid: 'pageview-nonce' } }] });
+    const options = [{}, { serverKey: `dsk_${'y'.repeat(43)}` }, { site: 'another-site' }];
+    for (const patch of options) {
+      expect(await createRelay(config({ ...patch, fetch })).forward(input, visitor)).toEqual({ sent: true });
+    }
+    const projected = fetch.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).body);
+    const [first, rotated, otherSite] = projected.map((body) => {
+      expect(body.summary.pageview_id).toBe(body.events[0].data.pvid);
+      return body.summary.pageview_id;
+    });
+    expect(first).toMatch(/^pv_/);
+    expect(rotated).toBe(first);
+    expect(otherSite).not.toBe(first);
+  });
+
   it('accepts a 0.4 ASN table or explicit enrichment without forwarding a prefix', async () => {
     const fetch = vi.fn(async (_url: URL, _opts: RequestInit) => new Response(null, { status: 204 }));
     vi.stubGlobal('fetch', fetch);

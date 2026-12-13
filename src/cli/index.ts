@@ -24,6 +24,7 @@ import { crmCommand } from './crm-command.js';
 import { alertsCommand } from './alerts-command.js';
 import { seedDemoOutreach } from '../demo/outreach-seed.js';
 import { VERSION } from '../version.js';
+import { reportPrivacyUpgrade } from './upgrade-notices.js';
 
 const HELP = `dossier ${VERSION}
 
@@ -157,6 +158,7 @@ Next:
       try {
         const applied = await migrate(db, (m) => console.log(`  ${m}`), { concurrently: flag('concurrently') });
         console.log(applied.length ? `Applied ${applied.length} migration(s).` : 'Already up to date.');
+        await reportPrivacyUpgrade(db, console.warn);
       } finally {
         await db.close();
       }
@@ -198,6 +200,7 @@ Next:
         try {
           const applied = await migrate(mdb, (m) => log('info', `migration ${m}`), { concurrently: flag('concurrently') });
           log('info', applied.length ? `applied ${applied.length} migration(s)` : 'schema up to date');
+          await reportPrivacyUpgrade(mdb, (message) => log('warn', message));
         } finally {
           await mdb.close();
         }
