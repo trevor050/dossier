@@ -43,7 +43,7 @@ Humans follow the same path. A tool an agent can install without help is a tool 
 5. Fold the integration's friction log into docs, schemas, CLI checks and error messages.
 6. Release, and upgrade every existing consumer.
 
-See `docs/design/carving.md` for the working checklist once it exists.
+The working checklist will live in `docs/design/carving.md` (added in 0.6).
 
 ## Where it goes next
 
