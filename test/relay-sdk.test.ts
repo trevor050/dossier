@@ -66,8 +66,13 @@ describe('relay SDK', () => {
     const failure = createRelay(config({ dailySalt: async () => { throw new Error('salt unavailable'); } }));
     expect(await failure.forward(body, visitor)).toEqual({ sent: false, reason: 'salt' });
     expect(await createRelay(config({ dailySalt: () => Buffer.alloc(0) })).forward(body, visitor)).toEqual({ sent: false, reason: 'salt' });
-    for (const value of ['{', '{}', 'a'.repeat(65_537)]) expect(await failure.forward(value, visitor)).toEqual({ sent: false, reason: 'invalid' });
-    expect(await failure.forward(body, { ...visitor, ip: 'not an IP' })).toEqual({ sent: false, reason: 'invalid' });
+    const invalidBodies = [
+      ['{', 'body_json'], ['[]', 'body_shape'], ['{}', 'body_ids'], ['a'.repeat(65_537), 'body_size'],
+      [JSON.stringify({ ...JSON.parse(body), internal: true }), 'internal'],
+    ] as const;
+    for (const [value, detail] of invalidBodies) expect(await failure.forward(value, visitor)).toEqual({ sent: false, reason: 'invalid', detail });
+    expect(await failure.forward(body, { ...visitor, ip: 'not an IP' })).toEqual({ sent: false, reason: 'invalid', detail: 'ip' });
+    expect(await createRelay(config({ serverKey: 'bad-key' })).forward(body, visitor)).toEqual({ sent: false, reason: 'invalid', detail: 'server_key' });
     expect(fetch).not.toHaveBeenCalled();
   });
 
@@ -106,8 +111,8 @@ describe('relay SDK', () => {
     const fetch = vi.fn(async (_url: URL, _opts: RequestInit) => new Response(null, { status: 204 }));
     vi.stubGlobal('fetch', fetch);
     const relay = createRelay(config({ site: 'default' }));
-    expect(await relay.forward(body, visitor)).toEqual({ sent: false, reason: 'invalid' });
-    expect(await relay.forward(body, { ...visitor, host: 'https://not-a-host.example/private' })).toEqual({ sent: false, reason: 'invalid' });
+    expect(await relay.forward(body, visitor)).toEqual({ sent: false, reason: 'invalid', detail: 'host' });
+    expect(await relay.forward(body, { ...visitor, host: 'https://not-a-host.example/private' })).toEqual({ sent: false, reason: 'invalid', detail: 'host' });
     expect(fetch).not.toHaveBeenCalled();
     for (const host of ['BROWSER.example:443', 'browser.example:80', 'https://browser.example', 'http://browser.example:80']) {
       expect(await relay.forward(body, { ...visitor, host })).toEqual({ sent: true });
@@ -122,7 +127,7 @@ describe('relay SDK', () => {
     vi.stubGlobal('fetch', fetch);
     const input = JSON.stringify({ ...JSON.parse(body), events: [{ type: 'visit', data: { title: '::1 '.repeat(14_500) } }] });
     expect(Buffer.byteLength(input)).toBeLessThan(65_536);
-    expect(await createRelay(config()).forward(input, visitor)).toEqual({ sent: false, reason: 'invalid' });
+    expect(await createRelay(config()).forward(input, visitor)).toEqual({ sent: false, reason: 'invalid', detail: 'body_size' });
     expect(fetch).not.toHaveBeenCalled();
   });
 
@@ -172,6 +177,61 @@ describe('relay SDK', () => {
     fetch.mockClear().mockRejectedValue(new Error('offline'));
     expect(await relay.forward(body, visitor)).toEqual({ sent: false, reason: 'http' });
     expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('merges fresh IAM credentials on each attempt using the supplied fetch', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(new Response(null, { status: 503 })).mockResolvedValueOnce(new Response(null, { status: 204 }));
+    const globalFetch = vi.fn();
+    vi.stubGlobal('fetch', globalFetch);
+    const headers = vi.fn<NonNullable<RelayOptions['headers']>>()
+      .mockReturnValueOnce({ Authorization: 'Bearer first-id-token', 'X-Request-Source': 'host' })
+      .mockResolvedValueOnce({ authorization: 'Bearer second-id-token', 'x-request-source': 'host' });
+    expect(await createRelay(config({ fetch, headers })).forward(body, visitor)).toEqual({ sent: true });
+    expect(globalFetch).not.toHaveBeenCalled();
+    expect(headers.mock.calls).toEqual([[], []]);
+    expect(fetch.mock.calls.map(([, init]) => Object.fromEntries(new Headers(init?.headers)))).toEqual(
+      ['first-id-token', 'second-id-token'].map((token) => ({
+        authorization: `Bearer ${token}`, 'x-dossier-key': config().serverKey,
+        'content-type': 'application/json', 'x-request-source': 'host',
+      })),
+    );
+    expect(fetch.mock.calls[0]![1]).toMatchObject({ method: 'POST', redirect: 'error', signal: expect.any(AbortSignal) });
+  });
+
+  it('refuses reserved or malformed headers without sending the request', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>();
+    const forbidden = createRelay(config({ fetch, headers: () => ({ 'CoNtEnT-TyPe': 'application/json' }) }));
+    expect(await forbidden.forward(body, visitor)).toEqual({ sent: false, reason: 'invalid', detail: 'content_type' });
+    const rejected = createRelay(config({ fetch, headers: async () => { throw new Error('provider failed'); } }));
+    expect(await rejected.forward(body, visitor)).toEqual({ sent: false, reason: 'invalid', detail: 'headers' });
+    const malformed = createRelay(config({ fetch, headers: () => ({ 'X-Request-Source': 'line\nbreak' }) }));
+    expect(await malformed.forward(body, visitor)).toEqual({ sent: false, reason: 'invalid', detail: 'headers' });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('uses the same timeout for a pending header provider and skips fetch when it resolves late', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>();
+    let finishHeaders!: (headers: Record<string, string>) => void;
+    const headers = vi.fn(() => new Promise<Record<string, string>>((resolve) => { finishHeaders = resolve; }));
+    const relay = createRelay(config({ fetch, headers, timeoutMs: 25 }));
+    expect(await relay.forward(body, visitor)).toEqual({ sent: false, reason: 'timeout' });
+    expect(headers).toHaveBeenCalledOnce();
+    finishHeaders({ Authorization: 'Bearer late-id-token' });
+    await Promise.resolve();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('surfaces recognized collector validation details and ignores unrelated error bodies', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(Response.json({ error: 'invalid', detail: 'ids' }, { status: 400 }))
+      .mockResolvedValueOnce(Response.json({ error: 'invalid', detail: 'unexpected response' }, { status: 400 }))
+      .mockResolvedValueOnce(new Response('Bad gateway request', { status: 400 }));
+    const relay = createRelay(config({ fetch }));
+    expect(await relay.forward(body, visitor)).toEqual({ sent: false, reason: 'invalid', detail: 'ids' });
+    expect(await relay.forward(body, visitor)).toEqual({ sent: false, reason: 'http' });
+    expect(await relay.forward(body, visitor)).toEqual({ sent: false, reason: 'http' });
+    expect(fetch).toHaveBeenCalledTimes(3);
   });
 
   it('waits before retrying a 429 and shares the original timeout', async () => {

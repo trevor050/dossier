@@ -54,7 +54,37 @@ exports.telemetry = onRequest({ secrets: ['DOSSIER_SERVER_KEY'] }, async (req, r
 });
 ```
 
-Resolve authentication before forwarding. Keep host account identifiers and personal data out of URLs, referrers, error strings and custom event properties. `forward()` returns `{ sent, reason? }`, refuses redirects, and retries once on 5xx or 429 within the same timeout. A 429 retry waits 100 ms. Record failure counts without recording request bodies.
+Resolve authentication before forwarding. Keep host account identifiers and personal data out of URLs, referrers, error strings and custom event properties. `forward()` returns `{ sent, reason? }`, refuses redirects, and retries once on 5xx or 429 within the same timeout. A 429 retry waits 100 ms. When `reason` is `'invalid'`, the result includes a machine-readable `detail` such as `body_json`, `body_ids`, or `content_type`. Relay validation failures from the collector use JSON with `error: 'invalid'` and a `detail` such as `ids` or `enrichment`. Record failure counts without recording request bodies.
+
+### Invoke a Cloud Run service that requires IAM
+
+Grant the telemetry backend’s runtime service account `roles/run.invoker` on the Dossier service. Install `google-auth-library` v10 or later in the host backend and use the service’s Cloud Run URL as the ID token audience, without the collector path. The client uses the runtime’s Application Default Credentials and refreshes its token when needed. [Cloud Run service-to-service authentication](https://docs.cloud.google.com/run/docs/authenticating/service-to-service)
+
+In the CommonJS example, create an ID token client inside `getRelay()` and keep it in the relay’s header provider.
+
+```js
+const { GoogleAuth } = require('google-auth-library');
+
+// Inside getRelay(), in the initialization block.
+const { createRelay } = await import('@trevor050/dossier/relay');
+const idClient = await new GoogleAuth().getIdTokenClient(process.env.DOSSIER_RUN_URL);
+relay = createRelay({
+  url: process.env.DOSSIER_COLLECT_URL,
+  serverKey: process.env.DOSSIER_SERVER_KEY,
+  site: 'marketing',
+  dailySalt: getDailyRelaySalt,
+  paths: { allow: ['/', '/pilot', '/blog/**'], deny: ['/blog/internal/**'] },
+  headers: async () => {
+    const authorization = (await idClient.getRequestHeaders()).get('authorization');
+    if (!authorization) throw new Error('Missing Cloud Run ID token');
+    return { Authorization: authorization };
+  },
+});
+```
+
+The SDK calls `headers` for each attempt and sends the configured `serverKey` in `X-Dossier-Key` when the provider sets `Authorization`. The provider can return its own `X-Dossier-Key` explicitly. Dossier gives that header precedence when both credentials are present. The same two-header setup works for direct `kind=server` and `kind=message` requests.
+
+Header names are case insensitive. The SDK rejects any `Content-Type` entry in the provider. Supply only service credentials and other host-owned headers. An optional `fetch` option accepts a Fetch-compatible implementation that honors the supplied abort signal and redirect policy.
 
 ## Daily salt and network enrichment
 
@@ -62,7 +92,7 @@ Use `crypto.randomBytes(32)` to create one secret per site and UTC day. Atomical
 
 The SDK derives fresh visitor and network hashes each UTC day. When yesterday's salt is available, it also sends yesterday's visitor ID. The collector can reuse that visitor on the same site. Sessions stay open across clock and UTC-day boundaries while activity is less than 30 minutes apart. A half-hour bucket supplies the fallback ID when there is no active session. Network hashes still rotate at midnight. Named sites use the site ID as their hash scope. For the `default` site, `meta.host` must contain the tracked page’s trusted host or HTTP(S) origin. Default ports are normalized.
 
-The only application request headers are `Authorization: Bearer <server key>` and `Content-Type: application/json`. The SDK posts to `?kind=relay` with `{ site, ids: { vid, sid, net }, previousVid?, host?, enrich, ua, lang, body }`. The body contains tracker analytics with relay-derived identity. Session cookies, fingerprints, tracked links and raw visitor IDs are stripped, and page-view nonces are rekeyed. Relay collection keeps built-in tracker fields and custom event counts. It drops arbitrary custom properties and scrubs literal IP and email addresses from fields. The SDK strips referrer queries and fragments. The collector drops denied same-host referrers and stores only the origin of other referrers. The relay limit defaults to 6,000 requests per server key per minute per process. Set `DOSSIER_RELAY_RATE_LIMIT` to override it.
+By default, the SDK sends `Authorization: Bearer <server key>` and `Content-Type: application/json`. A configured `headers` provider can add outbound service headers. The SDK posts to `?kind=relay` with `{ site, ids: { vid, sid, net }, previousVid?, host?, enrich, ua, lang, body }`. The body contains tracker analytics with relay-derived identity. Session cookies, fingerprints, tracked links and raw visitor IDs are stripped, and page-view nonces are rekeyed. Relay collection keeps built-in tracker fields and custom event counts. It drops arbitrary custom properties and scrubs literal IP and email addresses from fields. The SDK strips referrer queries and fragments. The collector drops denied same-host referrers and stores only the origin of other referrers. The relay limit defaults to 6,000 requests per server key per minute per process. Set `DOSSIER_RELAY_RATE_LIMIT` to override it.
 
 By default, `enrich.prefix` contains the IPv4 `/24` or IPv6 `/48`. Dossier uses it in memory for the local ASN lookup and stores only the result. To keep the prefix on the host too, supply `asnLookup` with a 0.4 ASN table, its binary data, or a lookup function. You can also pass `meta.enrich` with `{ asn, org, country }`. The raw IP, cookies, visitor request headers and the host’s user IDs stay on the host.
 

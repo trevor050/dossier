@@ -9,7 +9,7 @@ import { lookupNetwork } from './asn.js';
 import { countPathRejection, pathAllowed } from './paths.js';
 import { hasNetworkAddress } from './relay-payload.js';
 import { RateLimiter } from './security.js';
-import { siteForServerKey, type Site } from './sites.js';
+import { requestServerKey, siteForServerKey, type Site } from './sites.js';
 import { cleanString, type Result } from './validate.js';
 
 /**
@@ -169,8 +169,7 @@ const limiter = new RateLimiter(1200, 60_000);
 
 export async function ingestServerEvents(req: Request, db: Db | null, _config: DossierConfig, _ctx?: RequestContext): Promise<Response> {
   if (req.method !== 'POST') return text('Method not allowed', 405, { allow: 'POST' });
-  const auth = req.headers.get('authorization') ?? '';
-  const key = auth.toLowerCase().startsWith('bearer ') ? auth.slice(7).trim() : null;
+  const key = requestServerKey(req);
   if (!key) return json({ error: 'missing server key' }, { status: 401 });
   if (!db) return json({ error: 'no_database' }, { status: 503 });
   try {

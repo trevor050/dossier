@@ -1,5 +1,6 @@
 import type { Dwell } from '../protocol.js';
 import { scrubErrorData } from '../error-scrub.js';
+import type { CollectInvalidDetail } from '../relay-errors.js';
 
 /** Validated, normalized collector payload. Every field is bounded. */
 export type CollectInput = {
@@ -55,6 +56,7 @@ export type ChatInput = {
 export type ReplayInput = { vid: string; sid: string; chunkSeq: number | null; events: unknown[] };
 
 export type Result<T> = { ok: true; value: T } | { ok: false; error: string };
+type CollectResult = { ok: true; value: CollectInput } | { ok: false; error: string; detail: CollectInvalidDetail };
 
 export const LIMITS = {
   collectBodyBytes: 64 * 1024,
@@ -167,14 +169,14 @@ export function storedEventType(type: string, data: Record<string, unknown> | nu
   return `chat_${data.event}`;
 }
 
-export function parseCollect(body: unknown, now = Date.now()): Result<CollectInput> {
-  if (!isObject(body)) return { ok: false, error: 'body must be an object' };
+export function parseCollect(body: unknown, now = Date.now()): CollectResult {
+  if (!isObject(body)) return { ok: false, error: 'body must be an object', detail: 'body_shape' };
   const vid = cleanId(body.vid);
   const sid = cleanId(body.sid);
-  if (!vid || !sid) return { ok: false, error: 'vid and sid are required' };
+  if (!vid || !sid) return { ok: false, error: 'vid and sid are required', detail: 'body_ids' };
 
   const rawEvents = Array.isArray(body.events) ? body.events : [];
-  if (rawEvents.length > LIMITS.eventsPerRequest) return { ok: false, error: 'too many events' };
+  if (rawEvents.length > LIMITS.eventsPerRequest) return { ok: false, error: 'too many events', detail: 'events_limit' };
   const events: CollectInput['events'] = [];
   for (const e of rawEvents) {
     if (!isObject(e) || typeof e.type !== 'string' || !EVENT_TYPE_RE.test(e.type)) continue;

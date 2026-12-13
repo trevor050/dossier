@@ -21,7 +21,7 @@ import { cookielessCandidates, cookielessSiteKey, isCookielessVid, previousUtcDa
 import { storeChatCapture, ingestMessages } from './messages.js';
 import { isTeamNetwork, markTeamNetwork, networkHash, networkOf } from './network.js';
 import { ingestServerEvents } from './server-events.js';
-import { DEFAULT_SITE, hashServerKey, hostMatches, loadSites, resolveSite, siteConfig, siteForServerKey, type Site } from './sites.js';
+import { DEFAULT_SITE, hashServerKey, hostMatches, loadSites, requestServerKey, resolveSite, siteConfig, siteForServerKey, type Site } from './sites.js';
 import { buildIdentityEdges, upsertIdentityEdges } from './identity.js';
 import { storedIp, stricter, truncateIp } from './ipstore.js';
 import { resolveLinkId } from './links.js';
@@ -33,9 +33,10 @@ import { RateLimiter } from './security.js';
 import { LEGACY_PAGEVIEW, rollupPageViews, type PageViewRow, type PageViewSummary } from './rollup.js';
 import { parseUserAgent } from './ua.js';
 import { collectPathAllowed, countPathRejection, hasPathRules, pathAllowed, referrerForPolicy } from './paths.js';
-import { parseRelayCollect, parseRelayEnrichment, record, RELAY_BODY_TOO_LARGE, relayIds, scrubRelayMetadata, type RelayEnrichment } from './relay-payload.js';
+import { parseRelayCollect, parseRelayEnrichment, record, relayIds, scrubRelayMetadata, type RelayEnrichment } from './relay-payload.js';
 import { RELAY_LANG_CHARS, RELAY_UA_CHARS, RELAY_WIRE_BYTES, relaySourceUrl } from './relay-limits.js';
 import type { CollectResponse } from '../protocol.js';
+import type { RelayCollectorDetail } from '../relay-errors.js';
 import { cleanString, LIMITS, parseChat, parseCollect, parseReplay, type ChatInput, type CollectInput } from './validate.js';
 
 export type CollectOptions = {
@@ -295,9 +296,13 @@ function rejectPath(kind: Parameters<typeof countPathRejection>[0]): number {
 
 type Relayed = { netHash: string; ua: string; lang: string; enrich: RelayEnrichment; host: string | null };
 
+function invalidRelay(detail: RelayCollectorDetail, status = 400): Response {
+  return json({ error: 'invalid', detail }, { status });
+}
+
 async function ingestRelay(req: Request, url: URL, db: Db | null): Promise<Response> {
   if (req.method !== 'POST') return text('Method not allowed', 405, { allow: 'POST' });
-  const key = /^bearer (.+)$/i.exec(req.headers.get('authorization') ?? '')?.[1]?.trim();
+  const key = requestServerKey(req);
   if (!key) return text('Missing server key', 401);
   if (!db) return text('Dossier is not configured', 503);
   try {
@@ -310,20 +315,23 @@ async function ingestRelay(req: Request, url: URL, db: Db | null): Promise<Respo
     const config = siteConfig(getConfig(), site);
     if (!relayLimiter.take(hashServerKey(key), Date.now(), config.relayRateLimit)) return text('Too many requests', 429);
     const wire = record(await readJson(req, RELAY_WIRE_BYTES));
-    if (!wire || typeof wire.site !== 'string') return text('Invalid relay envelope', 400);
+    if (!wire) return invalidRelay('envelope');
+    if (typeof wire.site !== 'string') return invalidRelay('site');
     if (wire.site !== site.id) return text('Forbidden', 403);
     const ids = relayIds(wire.ids);
+    if (!ids) return invalidRelay('ids');
     const enrich = parseRelayEnrichment(wire.enrich);
+    if (!enrich) return invalidRelay('enrichment');
     const source = relaySourceUrl(wire.host);
-    if ((site.id === DEFAULT_SITE || wire.host !== undefined) && !source) return text('Invalid or missing relay host', 400);
+    if ((site.id === DEFAULT_SITE || wire.host !== undefined) && !source) return invalidRelay('host');
     const previousVid = wire.previousVid;
-    if (!ids || !enrich || (previousVid !== undefined && !isCookielessVid(previousVid))) return text('Invalid relay identity or enrichment', 400);
+    if (previousVid !== undefined && !isCookielessVid(previousVid)) return invalidRelay('previous_vid');
     const body = record(wire.body);
-    if (!body) return text('Invalid relay tracker body', 400);
+    if (!body) return invalidRelay('body_shape');
     const paths = site.settings.paths;
     if (hasPathRules(paths)) {
       const raw = parseCollect({ ...body, vid: ids.vid, sid: ids.sid });
-      if (!raw.ok) return text(raw.error, 400);
+      if (!raw.ok) return invalidRelay(raw.detail);
       if (!collectPathAllowed(paths, raw.value)) return empty(rejectPath('relay'));
     }
     const refHostMatches = (host: string) => source?.hostname.replace(/\.$/, '') === host || site.hosts.some((pattern) => hostMatches(pattern.replace(/:\d+$/, ''), host));
@@ -338,14 +346,19 @@ async function ingestRelay(req: Request, url: URL, db: Db | null): Promise<Respo
       if (db.transaction) await tx.query(`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, [`dossier-relay:${site.id}:${vid}`]);
       const sid = await cookielessSid(tx, vid, now, { siteId: site.id, fallbackSid: vid === ids.vid ? ids.sid : undefined });
       const parsed = parseRelayCollect(body, { ...ids, vid, sid });
-      if (!parsed.ok) throw new HttpError(parsed.error === RELAY_BODY_TOO_LARGE ? 413 : 400, parsed.error);
+      if (!parsed.ok) return invalidRelay(parsed.detail, parsed.detail === 'body_size' ? 413 : 400);
       if (!collectPathAllowed(paths, parsed.value)) return rejectPath('relay');
       if (parsed.value.internal) return 204;
       return storeEvents(tx, site, req, parsed.value, null, config, undefined, relayed);
     });
-    return status == null && record(wire.body)?.link_pending === true ? json({ link: false }) : empty(status ?? 204);
+    if (status instanceof Response) return status;
+    return status == null && body.link_pending === true ? json({ link: false }) : empty(status ?? 204);
   } catch (err) {
-    if (err instanceof HttpError) return text(err.message, err.status);
+    if (err instanceof HttpError) {
+      if (err.status === 400) return invalidRelay('body_json');
+      if (err.status === 413) return invalidRelay('envelope_size', 413);
+      return text(err.message, err.status);
+    }
     if (err instanceof SchemaNotReadyError) return text('Dossier is not migrated yet', 503);
     // Driver errors may include a rejected parameter. Relay errors never log them.
     logError('collect:relay', new Error('Relay ingest failed'));

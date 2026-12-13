@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Added tracker `transport` and the `@trevor050/dossier/relay` SDK for cookieless collection through a host backend. Relay sites keep raw IPs and prefixes out of storage and disable browser collection, link persistence, replay, fingerprinting and chat capture.
+- Added relay header and fetch hooks for IAM-protected collectors, `X-Dossier-Key` authentication for keyed ingest, and machine-readable relay validation errors.
 - Added site path allow and deny rules for every ingest kind.
 - Added hashed, site-scoped `dsr_` read tokens for embedded analytics. Run `dossier migrate` to add the read-token table.
 - Enforced native sites' cookieless and linked privacy modes at the collector and honored GPC and DNT headers by default.

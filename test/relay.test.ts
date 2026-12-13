@@ -13,6 +13,7 @@ import { migrate } from '../src/server/migrations.js';
 import { networkHash } from '../src/server/network.js';
 import { pathRejections } from '../src/server/paths.js';
 import { createSite, issueServerKey, updateSite } from '../src/server/sites.js';
+import { LIMITS } from '../src/server/validate.js';
 
 const IP = '203.0.113.67';
 const PREFIX = '203.0.113.0/24';
@@ -435,5 +436,56 @@ describe('relay identity and ingest', () => {
     const messages = await (await post('?kind=message', { messages: [{ subject: 'No page' }, { subject: 'Has page', page: '/' }] }, options)).json();
     expect(messages.messages).toHaveLength(2);
     expect(messages.rejected).toBeUndefined();
+  });
+
+  it('accepts an independent IAM bearer and Dossier key for every server-key kind', async () => {
+    const cases = [
+      ['relay', envelope('w'), 204],
+      ['server', { events: [{ name: 'iam_delivery' }] }, 200],
+      ['message', { id: 'iam-delivery', topic: 'iam', delivery: 'sent' }, 200],
+    ] as const;
+    for (const [kind, body, status] of cases) {
+      const submit = (headers: Record<string, string>) => collect(new Request(`${endpoint}?kind=${kind}`, {
+        method: 'POST', body: JSON.stringify(body), headers,
+      }));
+      expect((await submit({ Authorization: 'Bearer google-id-token', 'X-Dossier-Key': key })).status, kind).toBe(status);
+      expect((await submit({ 'X-Dossier-Key': key })).status, kind).toBe(status);
+      expect((await submit({ Authorization: 'Bearer google-id-token' })).status, kind).toBe(401);
+      expect((await submit({ Authorization: `Bearer ${key}`, 'X-Dossier-Key': 'wrong' })).status, kind).toBe(401);
+    }
+
+    // Stand in for Cloud Run's IAM gate while exercising the SDK against the real collector.
+    const fetch: typeof globalThis.fetch = async (url, init) => {
+      const request = new Request(url, init);
+      if (request.headers.get('authorization') !== 'Bearer google-id-token') return new Response(null, { status: 401 });
+      return collect(request);
+    };
+    const relay = createRelay({ url: endpoint, site: 'relay', serverKey: key, dailySalt: () => Buffer.alloc(32, 201),
+      headers: () => ({ Authorization: 'Bearer google-id-token' }), fetch });
+    expect(await relay.forward(JSON.stringify(track()), { ip: IP, userAgent: UA })).toEqual({ sent: true });
+  });
+
+  it('returns machine-readable JSON for distinct relay validation failures', async () => {
+    const submit = (body: string) => collect(new Request(`${endpoint}?kind=relay`, {
+      method: 'POST', body, headers: { 'X-Dossier-Key': key },
+    }));
+    const valid = envelope('v');
+    const fixtures = [
+      ['{ invalid-json', 'body_json'],
+      ['[]', 'envelope'],
+      [JSON.stringify({ ...valid, site: null }), 'site'],
+      [JSON.stringify({ ...valid, ids: { ...valid.ids, vid: 'browser-vid' } }), 'ids'],
+      [JSON.stringify({ ...valid, enrich: { prefix: `${IP}/24` } }), 'enrichment'],
+      [JSON.stringify({ ...valid, host: 'https://relay.example/private' }), 'host'],
+      [JSON.stringify({ ...valid, previousVid: 'browser-vid' }), 'previous_vid'],
+      [JSON.stringify({ ...valid, body: [] }), 'body_shape'],
+      [JSON.stringify({ ...valid, body: { ...valid.body, events: Array(LIMITS.eventsPerRequest + 1).fill({ type: 'visit' }) } }), 'events_limit'],
+    ] as const;
+    for (const [body, detail] of fixtures) {
+      const response = await submit(body);
+      expect(response.status, detail).toBe(400);
+      expect(response.headers.get('content-type')).toContain('application/json');
+      expect(await response.json()).toEqual({ error: 'invalid', detail });
+    }
   });
 });

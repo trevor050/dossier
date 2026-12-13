@@ -1,13 +1,13 @@
 import { scrubAddresses, scrubErrorData } from '../error-scrub.js';
 import { truncateIp } from './ipstore.js';
 import { isCookielessVid, relayPageviewId } from './cookieless-ids.js';
-import { cleanId, cleanString, LIMITS, parseCollect, type CollectInput, type Result } from './validate.js';
+import { cleanId, cleanString, LIMITS, parseCollect, type CollectInput } from './validate.js';
+import type { CollectInvalidDetail } from '../relay-errors.js';
 import { relayBodyTooLarge, RELAY_ORG_CHARS } from './relay-limits.js';
 
 export type RelayIds = { vid: string; sid: string; net: string };
 export type RelayNetwork = { asn?: number; org?: string; country?: string };
 export type RelayEnrichment = RelayNetwork & { prefix?: string };
-export const RELAY_BODY_TOO_LARGE = 'Relay tracker body is too large';
 
 export function record(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
@@ -122,11 +122,12 @@ export function relayTrackerBody(wire: Record<string, unknown>, ids: RelayIds, p
 }
 
 /** Reuse the browser validator. Only server-derived identity is passed to the writer. */
-export function parseRelayCollect(body: unknown, ids: RelayIds): Result<CollectInput> {
-  const wire = record(body);
-  if (!wire) return { ok: false, error: 'body must be an object' };
-  if (Array.isArray(wire.events) && wire.events.length > LIMITS.eventsPerRequest) return parseCollect({ ...wire, vid: ids.vid, sid: ids.sid });
-  const projected = relayTrackerBody(wire, ids);
-  if (relayBodyTooLarge(projected)) return { ok: false, error: RELAY_BODY_TOO_LARGE };
+export function parseRelayCollect(body: Record<string, unknown>, ids: RelayIds):
+  { ok: true; value: CollectInput } | { ok: false; detail: CollectInvalidDetail | 'body_size' } {
+  if (Array.isArray(body.events) && body.events.length > LIMITS.eventsPerRequest) {
+    return parseCollect({ ...body, vid: ids.vid, sid: ids.sid });
+  }
+  const projected = relayTrackerBody(body, ids);
+  if (relayBodyTooLarge(projected)) return { ok: false, detail: 'body_size' };
   return parseCollect(projected);
 }

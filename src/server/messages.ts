@@ -10,7 +10,7 @@ import { RateLimiter } from './security.js';
 import { countPathRejection, pathAllowed } from './paths.js';
 import { hasNetworkAddress } from './relay-payload.js';
 import { SID_SKEW_MS } from './server-events.js';
-import { siteForServerKey, type Site } from './sites.js';
+import { requestServerKey, siteForServerKey, type Site } from './sites.js';
 import { cleanString, type ChatInput, type Result } from './validate.js';
 
 /**
@@ -674,8 +674,7 @@ const limiter = new RateLimiter(600, 60_000);
 /** `POST <collector>?kind=message` with the site's server key. */
 export async function ingestMessages(req: Request, db: Db | null, ctx?: RequestContext): Promise<Response> {
   if (req.method !== 'POST') return json({ error: 'method not allowed' }, { status: 405, headers: { allow: 'POST' } });
-  const auth = req.headers.get('authorization') ?? '';
-  const key = auth.toLowerCase().startsWith('bearer ') ? auth.slice(7).trim() : null;
+  const key = requestServerKey(req);
   if (!key) return json({ error: 'missing server key' }, { status: 401 });
   if (!db) return json({ error: 'no_database' }, { status: 503 });
   try {

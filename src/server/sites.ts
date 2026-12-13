@@ -587,7 +587,14 @@ export async function serverKeyInfo(db: Db, siteId: string): Promise<{ exists: b
   return { exists: Boolean(r.server_key_hash), createdAt: at ? (at instanceof Date ? at.toISOString() : String(at)) : null };
 }
 
-/** The site a bearer server key belongs to, or null. Compared by hash, in constant time. */
+/** A dedicated key takes precedence so Authorization can authenticate to the hosting service. */
+export function requestServerKey(req: Request): string | null {
+  const dedicated = req.headers.get('x-dossier-key');
+  if (dedicated !== null) return dedicated.trim() || null;
+  return /^bearer (.+)$/i.exec(req.headers.get('authorization') ?? '')?.[1]?.trim() || null;
+}
+
+/** The site a server key belongs to, or null. Compared by hash, in constant time. */
 export async function siteForServerKey(db: Db, key: string | null): Promise<Site | null> {
   if (!key || !key.startsWith(SERVER_KEY_PREFIX) || key.length > 200) return null;
   const hash = hashServerKey(key);

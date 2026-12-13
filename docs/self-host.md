@@ -117,9 +117,9 @@ With `DOSSIER_AUTH=cloudflare-access` alone, the admin token is ignored and the 
 
 Put the collector on an address reachable only by the host’s telemetry backend. Give the backend the relay site’s server key and use an HTTPS URL on the private network. The browser uses the host’s existing telemetry endpoint. See [Relay sites](relay.md) for the configuration and wire format.
 
-For an IAM-only Cloud Run deployment, grant the calling service account invoker access. An authenticated forwarding proxy can place a Google ID token in `X-Serverless-Authorization` while preserving Dossier’s bearer in `Authorization`. [Cloud Run service-to-service authentication](https://docs.cloud.google.com/run/docs/authenticating/service-to-service)
+For a Cloud Run deployment that requires IAM, grant the telemetry backend’s service account `roles/run.invoker` on the Dossier service. Send a Google ID token for the service URL in `Authorization: Bearer <Google ID token>` and the site’s `dsk_` key in `X-Dossier-Key`. This works for relay events, server events, and backend messages. [Relay SDK setup for Cloud Run](relay.md#invoke-a-cloud-run-service-that-requires-iam) · [Cloud Run service-to-service authentication](https://docs.cloud.google.com/run/docs/authenticating/service-to-service)
 
-Keep the admin API private for embedding hosts and issue each site a read token. If humans use the standalone dashboard, protect that entry point with Cloudflare Access. The host backend must have a path to Dossier that accepts its read token without a browser Access login.
+Keep the admin API private for embedding hosts and issue each site a read token. If humans use the standalone dashboard, protect that entry point with Cloudflare Access. The host backend must have a path to Dossier that accepts its read token without a browser Access login. For admin reads through Cloud Run IAM, send the Google bearer in `X-Serverless-Authorization` and the `dsr_` bearer in `Authorization`. [Cloud Run ID token headers](https://docs.cloud.google.com/run/docs/authenticating/service-to-service)
 
 ## Operations
 
