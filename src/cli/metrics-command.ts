@@ -15,8 +15,9 @@ const HELP = `Metrics module: aggregate numbers and signals your backend pushes,
   dossier boards set --site S --file boards.json [--dry-run]        Set the boards (checked against the registry)
   dossier boards clear --site S                                     Remove every board
 
-The site may also be given as the first argument after the action. Files are JSON.
-A site without a registry, signal kinds or boards has the module off.`;
+The site may also be given as the first argument after the action. Files are JSON documents with
+"version": 1, validated strictly (unknown fields are refused). A site without a registry, signal
+kinds or boards has the module off.`;
 
 async function readJsonFile(path: string | undefined): Promise<unknown> {
   if (!path) throw new MetricConfigError('--file <path.json> is required');

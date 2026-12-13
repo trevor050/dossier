@@ -29,6 +29,7 @@ import { deleteMessages, inboxBadge, inboxItem, inboxList } from './inbox.js';
 import { IMPORT_BODY_BYTES, OUTREACH_GET_ROUTES, OUTREACH_POST_ROUTES, OutreachInputError, outreachGet, outreachPost } from '../outreach/api.js';
 import { ALERT_GET_ROUTES, ALERT_POST_ROUTES, ALERT_WRITE_ROUTES, AlertInputError, alertsGet, alertsPost } from '../alerts/api.js';
 import { METRICS_ROUTES, MetricsReadError, metricsGet } from '../metrics/read.js';
+import { boardsOf } from '../metrics/registry.js';
 
 export type AdminOptions = {
   db?: Db;
@@ -289,7 +290,7 @@ function publicSite(s: Site, outreach: ReadonlySet<string> = new Set()) {
     // Modules on for this site; the dashboards hide tabs of modules that are off.
     modules: siteModules(s),
     // Metrics module: the dashboard shows a tab per board (none = module off, no tab).
-    boards: (s.settings.boards ?? []).map((x) => ({ id: x.id, label: x.label })),
+    boards: boardsOf(s).map((x) => ({ id: x.id, label: x.label })),
   };
 }
 

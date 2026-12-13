@@ -1,17 +1,25 @@
 /**
  * Metric registry, signal kinds and boards
  * ----------------------------------------
- * Three site settings describe the numbers a host pushes to Dossier and how they are laid out:
+ * Three site settings describe the numbers a host pushes to Dossier and how they are laid out.
+ * Each is a versioned document:
  *
- *   metrics       { "<metric>": { label, unit, kind, grain, dims, k, description } }
- *   signal_kinds  { "<kind>": { label, description } }
- *   boards        [ { id, label, panels: [ { type, metric, by, agg, ... } ] } ]
+ *   metrics       { "version": 1, "metrics": { "<metric>": { label, unit, kind, grain, timezone, dims, k, description } } }
+ *   signal_kinds  { "version": 1, "kinds": { "<kind>": { label, description } } }
+ *   boards        { "version": 1, "boards": [ { id, label, description, panels: [ { type, metric, by, ... } ] } ] }
  *
- * Each has a strict parser that throws `MetricConfigError` with the path of the first problem
- * (used by the CLI and the admin API so a bad file gets a readable answer), and a lenient wrapper
- * for the site-settings mechanism (stored JSON is re-validated on every read; invalid = unset).
- * Nothing here is domain specific: every name, label and value comes from the host's JSON.
+ * Every parser runs in one of two modes:
+ *   - `write` (CLI, admin API): strict. Unknown fields, unknown panel types and documents of a
+ *     newer version are refused with `MetricConfigError` naming the path, so a typo fails loudly.
+ *   - `read` (the site-settings reader): unknown fields and unknown panel types are kept as they
+ *     are, so a document written by a newer Dossier survives being read (and re-saved) by an older
+ *     one. Anything else invalid makes the whole document read as unset.
+ * Both modes cap the document's size and nesting depth. Layout is flow-only (`span`), never
+ * coordinates. Nothing here is domain specific: every name, label and value is the host's.
  */
+
+export const DOC_VERSION = 1;
+export const DOC_LIMITS = { bytes: 256 * 1024, depth: 8 } as const;
 
 export const METRIC_UNITS = ['count', 'usd', 'ms', 'percent', 'ratio', 'bytes'] as const;
 export const METRIC_KINDS = ['sum', 'gauge'] as const;
@@ -26,6 +34,7 @@ export type MetricGrain = (typeof METRIC_GRAINS)[number];
 export type Agg = (typeof AGGS)[number];
 export type Severity = (typeof SEVERITIES)[number];
 export type PanelType = (typeof PANEL_TYPES)[number];
+export type ParseMode = 'write' | 'read';
 
 export type DimDef = {
   label?: string;
@@ -40,8 +49,13 @@ export type MetricDef = {
   unit: MetricUnit;
   kind: MetricKind;
   grain: MetricGrain;
+  /**
+   * IANA time zone the metric's buckets are cut in. Pinned when the metric is first defined (the
+   * site's time zone then) and immutable: changing it would move stored days.
+   */
+  timezone?: string;
   dims: Record<string, DimDef>;
-  /** Cells below k are folded on read (0 = off). Only for `count` metrics. */
+  /** Minimum number of contributors behind a published figure (0 = off). Points must then carry `contributors`. */
   k: number;
   description?: string;
 };
@@ -73,6 +87,10 @@ export type Panel = {
 
 export type Board = { id: string; label: string; description?: string; panels: Panel[] };
 
+export type MetricsDoc = { version: number; metrics: MetricRegistry };
+export type SignalKindsDoc = { version: number; kinds: SignalKinds };
+export type BoardsDoc = { version: number; boards: Board[] };
+
 /** Built-in analytics blocks a board can embed, per report route. */
 export const ANALYTICS_BLOCKS: Record<string, readonly string[]> = {
   'analytics.pulse': ['activity', 'pages', 'sources', 'campaigns', 'places', 'devices', 'networks', 'engagement', 'hours', 'quality'],
@@ -86,6 +104,20 @@ const BOARD_ID_RE = /^[a-z0-9][a-z0-9_-]{0,39}$/;
 export const REGISTRY_LIMITS = { metrics: 200, dims: 4, values: 200, signalKinds: 100, boards: 12, panels: 30, k: 1000 } as const;
 export const GRAIN_MS: Record<MetricGrain, number> = { hour: 3_600_000, day: 86_400_000 };
 
+const FIELDS = {
+  metricsFile: ['version', 'metrics', 'signal_kinds'],
+  metricsDoc: ['version', 'metrics'],
+  kindsDoc: ['version', 'kinds'],
+  kindsFile: ['version', 'signal_kinds'],
+  boardsDoc: ['version', 'boards'],
+  metric: ['label', 'unit', 'kind', 'grain', 'timezone', 'dims', 'k', 'description'],
+  dim: ['label', 'values', 'labels'],
+  kind: ['label', 'description'],
+  board: ['id', 'label', 'description', 'panels'],
+  panel: ['type', 'title', 'note', 'span', 'metric', 'by', 'agg', 'compare', 'thresholds', 'query', 'block', 'kinds'],
+  thresholds: ['warn', 'critical', 'direction'],
+} as const;
+
 export class MetricConfigError extends Error {}
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -93,13 +125,62 @@ const fail = (path: string, why: string): never => {
   throw new MetricConfigError(`${path}: ${why}`);
 };
 
-function parseJsonish(v: unknown, what: string): unknown {
-  if (typeof v !== 'string') return v;
-  try {
-    return JSON.parse(v);
-  } catch {
-    throw new MetricConfigError(`${what} is not valid JSON`);
+function distance(a: string, b: string): number {
+  const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array<number>(b.length).fill(0)]);
+  for (let j = 1; j <= b.length; j++) d[0]![j] = j;
+  for (let i = 1; i <= a.length; i++)
+    for (let j = 1; j <= b.length; j++) d[i]![j] = Math.min(d[i - 1]![j]! + 1, d[i]![j - 1]! + 1, d[i - 1]![j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1));
+  return d[a.length]![b.length]!;
+}
+
+/**
+ * Known fields of one object. `write`: an unknown field is an error (with a suggestion when it is
+ * a near miss). `read`: unknown fields are returned so the caller keeps them.
+ */
+function fields(o: Record<string, unknown>, allowed: readonly string[], path: string, mode: ParseMode): Record<string, unknown> {
+  const extra: Record<string, unknown> = {};
+  for (const key of Object.keys(o)) {
+    if (allowed.includes(key)) continue;
+    if (mode === 'write') {
+      const near = allowed.find((a) => distance(a, key) <= 2);
+      fail(`${path}.${key}`, `unknown field${near ? ` (did you mean "${near}"?)` : ''}; allowed: ${allowed.join(', ')}`);
+    }
+    extra[key] = o[key];
   }
+  return extra;
+}
+
+function depth(v: unknown): number {
+  if (Array.isArray(v)) return 1 + Math.max(0, ...v.map(depth));
+  if (isObj(v)) return 1 + Math.max(0, ...Object.values(v).map(depth));
+  return 0;
+}
+
+/** JSON text or a value; checked against the size and depth caps. */
+function load(v: unknown, what: string): unknown {
+  let value = v;
+  let size: number;
+  if (typeof v === 'string') {
+    size = v.length;
+    if (size > DOC_LIMITS.bytes) fail(what, `is larger than ${DOC_LIMITS.bytes / 1024} KiB`);
+    try {
+      value = JSON.parse(v);
+    } catch {
+      return fail(what, 'is not valid JSON');
+    }
+  } else {
+    size = JSON.stringify(v ?? null).length;
+    if (size > DOC_LIMITS.bytes) fail(what, `is larger than ${DOC_LIMITS.bytes / 1024} KiB`);
+  }
+  if (depth(value) > DOC_LIMITS.depth) fail(what, `nests deeper than ${DOC_LIMITS.depth} levels`);
+  return value;
+}
+
+function version(v: unknown, path: string, mode: ParseMode): number {
+  if (v === undefined || v === null) return mode === 'write' ? fail(`${path}.version`, `is required (${DOC_VERSION})`) : DOC_VERSION;
+  if (typeof v !== 'number' || !Number.isInteger(v) || v < 1) return fail(`${path}.version`, 'must be a whole number');
+  if (v > DOC_VERSION && mode === 'write') fail(`${path}.version`, `${v} is newer than this Dossier understands (${DOC_VERSION}); upgrade Dossier or write version ${DOC_VERSION}`);
+  return v;
 }
 
 function text(v: unknown, path: string, max: number, required = false): string | undefined {
@@ -120,91 +201,145 @@ function oneOf<T extends string>(v: unknown, path: string, list: readonly T[], f
   return v as T;
 }
 
-/** Validate a metric registry (object keyed by metric name, or its JSON text). */
-export function parseRegistry(raw: unknown): MetricRegistry {
-  const v = parseJsonish(raw, 'metrics');
-  if (!isObj(v)) return fail('metrics', 'must be an object keyed by metric name');
-  const names = Object.keys(v);
-  if (names.length > REGISTRY_LIMITS.metrics) fail('metrics', `at most ${REGISTRY_LIMITS.metrics} metrics`);
-  const out: MetricRegistry = {};
-  for (const name of names) {
-    const p = `metrics.${name}`;
-    if (!NAME_RE.test(name)) fail(p, 'metric names are lowercase letters, digits and _, starting with a letter (max 64)');
-    const m = v[name];
-    if (!isObj(m)) fail(p, 'must be an object');
-    const d = m as Record<string, unknown>;
-    const unit = oneOf(d.unit, `${p}.unit`, METRIC_UNITS, 'count');
-    const kind = oneOf(d.kind, `${p}.kind`, METRIC_KINDS, 'sum');
-    const grain = oneOf(d.grain, `${p}.grain`, METRIC_GRAINS, 'day');
-    let k = 0;
-    if (d.k !== undefined && d.k !== null) {
-      if (typeof d.k !== 'number' || !Number.isInteger(d.k) || d.k < 0 || d.k > REGISTRY_LIMITS.k) fail(`${p}.k`, `must be a whole number from 0 to ${REGISTRY_LIMITS.k}`);
-      k = d.k as number;
-    }
-    if (k > 0 && unit !== 'count') fail(`${p}.k`, 'k applies to count metrics only (a cell below k is a small group of people or things)');
-    const dims: Record<string, DimDef> = {};
-    if (d.dims !== undefined && d.dims !== null) {
-      if (!isObj(d.dims)) fail(`${p}.dims`, 'must be an object keyed by dimension name');
-      const dn = Object.keys(d.dims as object);
-      if (dn.length > REGISTRY_LIMITS.dims) fail(`${p}.dims`, `at most ${REGISTRY_LIMITS.dims} dimensions per metric`);
-      for (const dim of dn) {
-        const dp = `${p}.dims.${dim}`;
-        if (!NAME_RE.test(dim)) fail(dp, 'dimension names are lowercase letters, digits and _, starting with a letter');
-        const raw = (d.dims as Record<string, unknown>)[dim];
-        if (raw !== undefined && raw !== null && !isObj(raw)) fail(dp, 'must be an object ({} for any value)');
-        const def = (raw ?? {}) as Record<string, unknown>;
-        const out: DimDef = {};
-        const label = text(def.label, `${dp}.label`, 60);
-        if (label) out.label = label;
-        if (def.values !== undefined && def.values !== null) {
-          if (!Array.isArray(def.values) || !def.values.length || def.values.length > REGISTRY_LIMITS.values) {
-            fail(`${dp}.values`, `must list 1 to ${REGISTRY_LIMITS.values} values`);
-          }
-          for (const [i, x] of (def.values as unknown[]).entries()) {
-            if (typeof x !== 'string' || !VALUE_RE.test(x)) fail(`${dp}.values[${i}]`, 'values are 1-64 characters of a-z 0-9 _ . : -');
-          }
-          out.values = [...new Set(def.values as string[])];
+export function validTimezone(tz: string): boolean {
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: tz });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function parseMetric(name: string, m: unknown, p: string, mode: ParseMode): MetricDef {
+  if (!NAME_RE.test(name)) fail(p, 'metric names are lowercase letters, digits and _, starting with a letter (max 64)');
+  if (!isObj(m)) return fail(p, 'must be an object');
+  const extra = fields(m, FIELDS.metric, p, mode);
+  const unit = oneOf(m.unit, `${p}.unit`, METRIC_UNITS, 'count');
+  const kind = oneOf(m.kind, `${p}.kind`, METRIC_KINDS, 'sum');
+  const grain = oneOf(m.grain, `${p}.grain`, METRIC_GRAINS, 'day');
+  let k = 0;
+  if (m.k !== undefined && m.k !== null) {
+    if (typeof m.k !== 'number' || !Number.isInteger(m.k) || m.k < 0 || m.k > REGISTRY_LIMITS.k) fail(`${p}.k`, `must be a whole number from 0 to ${REGISTRY_LIMITS.k}`);
+    k = m.k as number;
+  }
+  const dims: Record<string, DimDef> = {};
+  if (m.dims !== undefined && m.dims !== null) {
+    if (!isObj(m.dims)) fail(`${p}.dims`, 'must be an object keyed by dimension name');
+    const dn = Object.keys(m.dims as object);
+    if (dn.length > REGISTRY_LIMITS.dims) fail(`${p}.dims`, `at most ${REGISTRY_LIMITS.dims} dimensions per metric`);
+    for (const dim of dn) {
+      const dp = `${p}.dims.${dim}`;
+      if (!NAME_RE.test(dim)) fail(dp, 'dimension names are lowercase letters, digits and _, starting with a letter');
+      const raw = (m.dims as Record<string, unknown>)[dim];
+      if (raw !== undefined && raw !== null && !isObj(raw)) fail(dp, 'must be an object ({} for any value)');
+      const def = (raw ?? {}) as Record<string, unknown>;
+      const out: DimDef = { ...fields(def, FIELDS.dim, dp, mode) };
+      const label = text(def.label, `${dp}.label`, 60);
+      if (label) out.label = label;
+      if (def.values !== undefined && def.values !== null) {
+        if (!Array.isArray(def.values) || !def.values.length || def.values.length > REGISTRY_LIMITS.values) {
+          fail(`${dp}.values`, `must list 1 to ${REGISTRY_LIMITS.values} values`);
         }
-        if (def.labels !== undefined && def.labels !== null) {
-          if (!isObj(def.labels)) fail(`${dp}.labels`, 'must map values to labels');
-          const labels: Record<string, string> = {};
-          for (const [val, l] of Object.entries(def.labels as object)) {
-            if (!VALUE_RE.test(val)) fail(`${dp}.labels.${val}`, 'is not a valid value');
-            if (out.values && !out.values.includes(val)) fail(`${dp}.labels.${val}`, 'is not one of the listed values');
-            labels[val] = text(l, `${dp}.labels.${val}`, 60, true)!;
-          }
-          out.labels = labels;
+        for (const [i, x] of (def.values as unknown[]).entries()) {
+          if (typeof x !== 'string' || !VALUE_RE.test(x)) fail(`${dp}.values[${i}]`, 'values are 1-64 characters of a-z 0-9 _ . : -');
         }
-        dims[dim] = out;
+        out.values = [...new Set(def.values as string[])];
       }
+      if (def.labels !== undefined && def.labels !== null) {
+        if (!isObj(def.labels)) fail(`${dp}.labels`, 'must map values to labels');
+        const labels: Record<string, string> = {};
+        for (const [val, l] of Object.entries(def.labels as object)) {
+          if (!VALUE_RE.test(val)) fail(`${dp}.labels.${val}`, 'is not a valid value');
+          if (out.values && !out.values.includes(val)) fail(`${dp}.labels.${val}`, 'is not one of the listed values');
+          labels[val] = text(l, `${dp}.labels.${val}`, 60, true)!;
+        }
+        out.labels = labels;
+      }
+      dims[dim] = out;
     }
-    const def: MetricDef = { label: text(d.label, `${p}.label`, 80) ?? name, unit, kind, grain, dims, k };
-    const description = text(d.description, `${p}.description`, 300);
+  }
+  const def: MetricDef = { ...extra, label: text(m.label, `${p}.label`, 80) ?? name, unit, kind, grain, dims, k } as MetricDef;
+  if (m.timezone !== undefined && m.timezone !== null) {
+    if (typeof m.timezone !== 'string' || !validTimezone(m.timezone)) fail(`${p}.timezone`, 'must be an IANA time zone such as America/Chicago');
+    def.timezone = m.timezone as string;
+  }
+  const description = text(m.description, `${p}.description`, 300);
+  if (description) def.description = description;
+  return def;
+}
+
+/** The registry object itself (`{ "<metric>": {...} }`), in a document's `metrics`. */
+export function parseRegistry(raw: unknown, mode: ParseMode = 'write', path = 'metrics'): MetricRegistry {
+  const v = load(raw, path);
+  if (!isObj(v)) return fail(path, 'must be an object keyed by metric name');
+  const names = Object.keys(v);
+  if (names.length > REGISTRY_LIMITS.metrics) fail(path, `at most ${REGISTRY_LIMITS.metrics} metrics`);
+  const out: MetricRegistry = {};
+  for (const name of names) out[name] = parseMetric(name, v[name], `${path}.${name}`, mode);
+  return out;
+}
+
+/** Signal kinds object (`{ "<kind>": { label, description } }`). */
+export function parseSignalKinds(raw: unknown, mode: ParseMode = 'write', path = 'signal_kinds'): SignalKinds {
+  const v = load(raw, path);
+  if (!isObj(v)) return fail(path, 'must be an object keyed by kind');
+  const names = Object.keys(v);
+  if (names.length > REGISTRY_LIMITS.signalKinds) fail(path, `at most ${REGISTRY_LIMITS.signalKinds} kinds`);
+  const out: SignalKinds = {};
+  for (const name of names) {
+    const p = `${path}.${name}`;
+    if (!NAME_RE.test(name)) fail(p, 'kind names are lowercase letters, digits and _, starting with a letter');
+    const d = v[name] ?? {};
+    if (!isObj(d)) fail(p, 'must be an object');
+    const o = d as Record<string, unknown>;
+    const def = { ...fields(o, FIELDS.kind, p, mode), label: text(o.label, `${p}.label`, 60) ?? name.replace(/_/g, ' ') } as SignalKindDef;
+    const description = text(o.description, `${p}.description`, 300);
     if (description) def.description = description;
     out[name] = def;
   }
   return out;
 }
 
-/** Validate signal kinds: `{ kind: { label, description } }` or a list of kind names. */
-export function parseSignalKinds(raw: unknown): SignalKinds {
-  let v = parseJsonish(raw, 'signal_kinds');
-  if (Array.isArray(v)) v = Object.fromEntries(v.map((k) => [k, {}]));
-  if (!isObj(v)) return fail('signal_kinds', 'must be an object keyed by kind (or a list of kind names)');
-  const names = Object.keys(v);
-  if (names.length > REGISTRY_LIMITS.signalKinds) fail('signal_kinds', `at most ${REGISTRY_LIMITS.signalKinds} kinds`);
-  const out: SignalKinds = {};
-  for (const name of names) {
-    const p = `signal_kinds.${name}`;
-    if (!NAME_RE.test(name)) fail(p, 'kind names are lowercase letters, digits and _, starting with a letter');
-    const d = v[name] ?? {};
-    if (!isObj(d)) fail(p, 'must be an object');
-    const def: SignalKindDef = { label: text((d as Record<string, unknown>).label, `${p}.label`, 60) ?? name.replace(/_/g, ' ') };
-    const description = text((d as Record<string, unknown>).description, `${p}.description`, 300);
-    if (description) def.description = description;
-    out[name] = def;
-  }
+/**
+ * A metrics file for `dossier metrics define`: `{ "version": 1, "metrics": {...}, "signal_kinds": {...} }`
+ * (either part may be left out; a left-out part is not changed).
+ */
+export function parseMetricsFile(raw: unknown): { version: number; metrics?: MetricRegistry; signal_kinds?: SignalKinds } {
+  const v = load(raw, 'file');
+  if (!isObj(v)) return fail('file', 'must be an object: {"version": 1, "metrics": {...}, "signal_kinds": {...}}');
+  const out: { version: number; metrics?: MetricRegistry; signal_kinds?: SignalKinds } = { version: version(v.version, 'file', 'write') };
+  fields(v, FIELDS.metricsFile, 'file', 'write');
+  if (v.metrics === undefined && v.signal_kinds === undefined) fail('file', 'needs "metrics", "signal_kinds" or both');
+  if (v.metrics !== undefined) out.metrics = parseRegistry(v.metrics, 'write');
+  if (v.signal_kinds !== undefined) out.signal_kinds = parseSignalKinds(v.signal_kinds, 'write');
   return out;
+}
+
+/** A signal kinds file for `dossier signals define`: `{ "version": 1, "signal_kinds": {...} }`. */
+export function parseSignalKindsFile(raw: unknown): SignalKinds {
+  const v = load(raw, 'file');
+  if (!isObj(v)) return fail('file', 'must be an object: {"version": 1, "signal_kinds": {...}}');
+  version(v.version, 'file', 'write');
+  fields(v, FIELDS.kindsFile, 'file', 'write');
+  return parseSignalKinds(v.signal_kinds ?? {}, 'write');
+}
+
+/** Stored setting `metrics`. */
+export function parseMetricsDoc(raw: unknown, mode: ParseMode = 'read'): MetricsDoc {
+  const v = load(raw, 'metrics');
+  if (!isObj(v)) return fail('metrics', 'must be {"version": 1, "metrics": {...}}');
+  const ver = version(v.version, 'metrics', mode);
+  const extra = fields(v, FIELDS.metricsDoc, 'metrics', mode);
+  return { ...extra, version: ver, metrics: parseRegistry(v.metrics ?? {}, mode, 'metrics.metrics') };
+}
+
+/** Stored setting `signal_kinds`. */
+export function parseSignalKindsDoc(raw: unknown, mode: ParseMode = 'read'): SignalKindsDoc {
+  const v = load(raw, 'signal_kinds');
+  if (!isObj(v)) return fail('signal_kinds', 'must be {"version": 1, "kinds": {...}}');
+  const ver = version(v.version, 'signal_kinds', mode);
+  const extra = fields(v, FIELDS.kindsDoc, 'signal_kinds', mode);
+  return { ...extra, version: ver, kinds: parseSignalKinds(v.kinds ?? {}, mode, 'signal_kinds.kinds') };
 }
 
 function number(v: unknown, path: string): number {
@@ -213,39 +348,48 @@ function number(v: unknown, path: string): number {
 }
 
 /** Panel types that read one metric. */
-export const METRIC_PANELS: ReadonlySet<PanelType> = new Set(['stat', 'line', 'bar', 'stacked', 'table', 'breakdown']);
+export const METRIC_PANELS: ReadonlySet<string> = new Set(['stat', 'line', 'bar', 'stacked', 'table', 'breakdown']);
 
 /**
- * Validate boards. With a registry, panels are also checked against it (metric registered, `by`
- * one of its dims, no `sum` over time for gauges): the CLI always passes one so a typo fails at
- * write time; the settings reader does not (a later registry change shows an error in the panel).
+ * Boards document (`{ "version": 1, "boards": [...] }`; also stored as the `boards` setting). With
+ * a registry, panels are checked against it (metric registered, `by` one of its dims, no `sum`
+ * over time for gauges): `dossier boards set` always passes one so a typo fails at write time; the
+ * settings reader does not (a later registry change shows an error in the panel instead).
  */
-export function parseBoards(raw: unknown, registry?: MetricRegistry, kinds?: SignalKinds): Board[] {
-  const v = parseJsonish(raw, 'boards');
-  const list = isObj(v) && Array.isArray(v.boards) ? v.boards : v;
-  if (!Array.isArray(list)) return fail('boards', 'must be a list of boards');
-  if (list.length > REGISTRY_LIMITS.boards) fail('boards', `at most ${REGISTRY_LIMITS.boards} boards`);
+export function parseBoardsDoc(raw: unknown, mode: ParseMode = 'read', registry?: MetricRegistry, kinds?: SignalKinds): BoardsDoc {
+  const v = load(raw, 'boards');
+  if (!isObj(v)) return fail('boards', 'must be {"version": 1, "boards": [...]}');
+  // Version first: a document from a newer Dossier is reported as such, not as unknown fields.
+  const ver = version(v.version, 'boards', mode);
+  const extra = fields(v, FIELDS.boardsDoc, 'boards', mode);
+  const list = v.boards ?? [];
+  if (!Array.isArray(list)) return fail('boards.boards', 'must be a list of boards');
+  if (list.length > REGISTRY_LIMITS.boards) fail('boards.boards', `at most ${REGISTRY_LIMITS.boards} boards`);
   const seen = new Set<string>();
-  return list.map((b, i) => {
-    const p = `boards[${i}]`;
-    if (!isObj(b)) fail(p, 'must be an object');
+  const boards = list.map((b, i) => {
+    const p = `boards.boards[${i}]`;
+    if (!isObj(b)) return fail(p, 'must be an object');
+    const bx = fields(b, FIELDS.board, p, mode);
     if (typeof b.id !== 'string' || !BOARD_ID_RE.test(b.id)) fail(`${p}.id`, 'must be a short slug (a-z, 0-9, - and _)');
     if (seen.has(b.id as string)) fail(`${p}.id`, `duplicate board id "${b.id}"`);
     seen.add(b.id as string);
-    const board: Board = { id: b.id as string, label: text(b.label, `${p}.label`, 40, true)!, panels: [] };
+    const board = { ...bx, id: b.id as string, label: text(b.label, `${p}.label`, 40, true)!, panels: [] } as Board;
     const description = text(b.description, `${p}.description`, 300);
     if (description) board.description = description;
     if (!Array.isArray(b.panels) || !b.panels.length) fail(`${p}.panels`, 'must list at least one panel');
     if ((b.panels as unknown[]).length > REGISTRY_LIMITS.panels) fail(`${p}.panels`, `at most ${REGISTRY_LIMITS.panels} panels per board`);
-    board.panels = (b.panels as unknown[]).map((x, j) => parsePanel(x, `${p}.panels[${j}]`, registry, kinds));
+    board.panels = (b.panels as unknown[]).map((x, j) => parsePanel(x, `${p}.panels[${j}]`, mode, registry, kinds));
     return board;
   });
+  return { ...extra, version: ver, boards };
 }
 
-function parsePanel(x: unknown, p: string, registry?: MetricRegistry, kinds?: SignalKinds): Panel {
+function parsePanel(x: unknown, p: string, mode: ParseMode, registry?: MetricRegistry, kinds?: SignalKinds): Panel {
   if (!isObj(x)) return fail(p, 'must be an object');
+  // A panel type from a newer Dossier is kept untouched on read; the dashboard skips it.
+  if (mode === 'read' && typeof x.type === 'string' && !(PANEL_TYPES as readonly string[]).includes(x.type)) return { ...x } as Panel;
   const type = oneOf(x.type, `${p}.type`, PANEL_TYPES);
-  const panel: Panel = { type };
+  const panel = { ...fields(x, FIELDS.panel, p, mode), type } as Panel;
   const title = text(x.title, `${p}.title`, 80);
   if (title) panel.title = title;
   const note = text(x.note, `${p}.note`, 200);
@@ -276,11 +420,10 @@ function parsePanel(x: unknown, p: string, registry?: MetricRegistry, kinds?: Si
     }
     if (x.thresholds !== undefined && x.thresholds !== null) {
       const t = x.thresholds;
-      if (!isObj(t)) fail(`${p}.thresholds`, 'must be an object');
-      const th: Thresholds = { direction: oneOf((t as Record<string, unknown>).direction, `${p}.thresholds.direction`, ['above', 'below'] as const, 'above') };
-      const tt = t as Record<string, unknown>;
-      if (tt.warn !== undefined && tt.warn !== null) th.warn = number(tt.warn, `${p}.thresholds.warn`);
-      if (tt.critical !== undefined && tt.critical !== null) th.critical = number(tt.critical, `${p}.thresholds.critical`);
+      if (!isObj(t)) return fail(`${p}.thresholds`, 'must be an object');
+      const th = { ...fields(t, FIELDS.thresholds, `${p}.thresholds`, mode), direction: oneOf(t.direction, `${p}.thresholds.direction`, ['above', 'below'] as const, 'above') } as Thresholds;
+      if (t.warn !== undefined && t.warn !== null) th.warn = number(t.warn, `${p}.thresholds.warn`);
+      if (t.critical !== undefined && t.critical !== null) th.critical = number(t.critical, `${p}.thresholds.critical`);
       if (th.warn === undefined && th.critical === undefined) fail(`${p}.thresholds`, 'needs warn, critical or both');
       if (th.warn !== undefined && th.critical !== undefined && (th.direction === 'above' ? th.critical < th.warn : th.critical > th.warn)) {
         fail(`${p}.thresholds`, `critical must be ${th.direction === 'above' ? 'at least' : 'at most'} warn when the direction is ${th.direction}`);
@@ -288,7 +431,7 @@ function parsePanel(x: unknown, p: string, registry?: MetricRegistry, kinds?: Si
       panel.thresholds = th;
     }
   } else {
-    for (const key of ['metric', 'by', 'agg', 'thresholds'] as const) if (x[key] !== undefined) fail(`${p}.${key}`, `does not apply to ${type} panels`);
+    for (const key of ['metric', 'by', 'agg', 'thresholds', 'compare'] as const) if (x[key] !== undefined) fail(`${p}.${key}`, `does not apply to ${type} panels`);
   }
   if (type === 'signals' || METRIC_PANELS.has(type)) {
     if (x.kinds !== undefined && x.kinds !== null) {
@@ -296,6 +439,8 @@ function parsePanel(x: unknown, p: string, registry?: MetricRegistry, kinds?: Si
       if (kinds) for (const k of x.kinds as string[]) if (!kinds[k]) fail(`${p}.kinds`, `"${k}" is not a registered signal kind`);
       panel.kinds = x.kinds as string[];
     }
+  } else if (x.kinds !== undefined) {
+    fail(`${p}.kinds`, `does not apply to ${type} panels`);
   }
   if (type === 'analytics') {
     const query = oneOf(x.query, `${p}.query`, Object.keys(ANALYTICS_BLOCKS));
@@ -308,13 +453,13 @@ function parsePanel(x: unknown, p: string, registry?: MetricRegistry, kinds?: Si
   return panel;
 }
 
-/** Lenient forms for the site-settings mechanism: invalid stored JSON reads as unset. */
-export const lenient =
-  <T>(parse: (v: unknown) => T) =>
+/** Settings-reader form: parse in `read` mode; anything invalid reads as unset. */
+export const readDoc =
+  <T>(parse: (v: unknown, mode: ParseMode) => T) =>
   (v: unknown): T | undefined => {
     if (v === undefined || v === null || v === '') return undefined;
     try {
-      return parse(v);
+      return parse(v, 'read');
     } catch {
       return undefined;
     }
@@ -335,3 +480,11 @@ export function valueLabel(def: DimDef | undefined, value: string): string {
   const s = value.replace(/[_.:-]+/g, ' ').trim();
   return s ? s[0]!.toUpperCase() + s.slice(1) : value;
 }
+
+type Settings = { metrics?: MetricsDoc; signal_kinds?: SignalKindsDoc; boards?: BoardsDoc; timezone?: string };
+/** The site's registry (empty without the module). */
+export const registryOf = (s: { settings: Settings }): MetricRegistry => s.settings.metrics?.metrics ?? {};
+export const kindsOf = (s: { settings: Settings }): SignalKinds => s.settings.signal_kinds?.kinds ?? {};
+export const boardsOf = (s: { settings: Settings }): Board[] => s.settings.boards?.boards ?? [];
+/** The zone a metric's buckets are cut in: its pinned zone, else the site's. */
+export const metricZone = (def: MetricDef, s: { settings: Settings }): string => def.timezone ?? (s.settings.timezone || 'UTC');

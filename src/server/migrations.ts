@@ -890,17 +890,38 @@ export const MIGRATIONS: Migration[] = [
   `},
 
   // Metrics module (docs/metrics.md). Id 21: 20 is taken by the relay lane's read tokens.
+  // metric_points: one row per (bucket, cell, producer source); values are NUMERIC so sums of
+  // money do not drift. contributors = distinct people or things behind the cell (k-suppression).
+  // metric_sources: freshness per producer. metric_batches: Idempotency-Key of `add` batches.
+  // signals: stateless markers, or one record per (site, kind, key) with open/resolved state.
   {id:21,name:'metrics-signals',sql:`
     CREATE TABLE IF NOT EXISTS metric_points (
       site_id TEXT NOT NULL REFERENCES sites(id),
       metric TEXT NOT NULL,
       bucket TIMESTAMPTZ NOT NULL,
       dims_key TEXT NOT NULL DEFAULT '',
+      source TEXT NOT NULL DEFAULT 'default',
       dims JSONB NOT NULL DEFAULT '{}'::jsonb,
-      value DOUBLE PRECISION NOT NULL,
+      value NUMERIC(24,6) NOT NULL,
+      contributors INTEGER CHECK (contributors >= 0),
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-      PRIMARY KEY (site_id, metric, bucket, dims_key)
+      PRIMARY KEY (site_id, metric, bucket, dims_key, source)
     );
+    CREATE TABLE IF NOT EXISTS metric_sources (
+      site_id TEXT NOT NULL REFERENCES sites(id),
+      metric TEXT NOT NULL,
+      source TEXT NOT NULL,
+      last_received_at TIMESTAMPTZ NOT NULL,
+      PRIMARY KEY (site_id, metric, source)
+    );
+    CREATE TABLE IF NOT EXISTS metric_batches (
+      site_id TEXT NOT NULL REFERENCES sites(id),
+      idem_key TEXT NOT NULL,
+      body_hash TEXT NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      PRIMARY KEY (site_id, idem_key)
+    );
+    CREATE INDEX IF NOT EXISTS idx_metric_batches_created ON metric_batches(site_id, created_at);
     CREATE TABLE IF NOT EXISTS signals (
       id BIGSERIAL PRIMARY KEY,
       site_id TEXT NOT NULL REFERENCES sites(id),
@@ -911,9 +932,15 @@ export const MIGRATIONS: Migration[] = [
       count INTEGER,
       link TEXT,
       key TEXT,
-      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      state TEXT CHECK (state IN ('open','resolved')),
+      resolved_at TIMESTAMPTZ,
+      reopens INTEGER NOT NULL DEFAULT 0,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      CHECK (state IS NULL OR key IS NOT NULL)
     );
     CREATE INDEX IF NOT EXISTS idx_signals_site_at ON signals(site_id, at DESC);
+    CREATE INDEX IF NOT EXISTS idx_signals_open ON signals(site_id, kind) WHERE state = 'open';
     CREATE UNIQUE INDEX IF NOT EXISTS idx_signals_key ON signals(site_id, kind, key) WHERE key IS NOT NULL;
   `},
 

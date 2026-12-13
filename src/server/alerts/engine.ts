@@ -7,7 +7,7 @@ import { loadSites, moduleOn, type Site } from '../sites.js';
 import { backoffMs, buildPayload, MAX_ATTEMPTS, sendPayload, type Env, type FetchFn, type Payload } from './channels.js';
 import { applyTemplate, composeChat, composeDigest, composeForm, tagsOf, type Message } from './compose.js';
 import { detectMoments, LIKELY_DEFAULT, type DetectContext, type Moment } from './detect.js';
-import { composeMetric, metricMoments } from '../metrics/alerts.js';
+import { composeMetric, METRIC_TRIGGERS, metricMoments } from '../metrics/alerts.js';
 import { configKey, INBOX_TRIGGERS, pageMatches, parseSpec, SpecError, type Conditions, type RuleSpec, type TriggerSpec } from './spec.js';
 
 /**
@@ -162,7 +162,7 @@ function composeGroup(subject: string, ms: Moment[], ctx: DetectContext, rule: R
   const c = rule.spec.conditions;
   const tags = tagsOf(ms, c.exclude_hosts_mode === 'tag' ? (c.exclude_hosts ?? []) : []);
   let msg: Message | null;
-  if (ms[0]!.trigger === 'metric') msg = composeMetric(subject, ms, ctx, { dashboard, tags });
+  if (METRIC_TRIGGERS.has(ms[0]!.trigger)) msg = composeMetric(subject, ms, ctx, { dashboard, tags });
   else if (ms[0]!.trigger === 'inbox_form') msg = composeForm(ms[0]!.message!, ctx, { dashboard, tags });
   else if (ms[0]!.trigger === 'inbox_chat') {
     const lines = ms.map((m) => m.message!);

@@ -7,11 +7,11 @@ import { createCollectHandler } from '../src/server/collect.js';
 import { createPgliteDb, type Db } from '../src/server/db.js';
 import { migrate } from '../src/server/migrations.js';
 import { defineMetrics, setBoards } from '../src/server/metrics/config.js';
-import { METRIC_LIMITS, parseMetricPoints, parseSignals } from '../src/server/metrics/ingest.js';
-import { fold, suppress, truncate } from '../src/server/metrics/math.js';
+import { METRIC_LIMITS, parseMetricPoints, parseSignals, storeSignals, type SignalInput } from '../src/server/metrics/ingest.js';
+import { fold, suppress, suppressOne, truncate } from '../src/server/metrics/math.js';
 import { breakdownReport, seriesReport } from '../src/server/metrics/read.js';
-import { MetricConfigError, parseBoards, parseRegistry, type MetricRegistry } from '../src/server/metrics/registry.js';
-import { createSite, getSite, invalidateSites, issueServerKey, type Site } from '../src/server/sites.js';
+import { MetricConfigError, parseBoardsDoc, parseMetricsDoc, parseRegistry, registryOf, type MetricRegistry } from '../src/server/metrics/registry.js';
+import { createSite, getSite, invalidateSites, issueServerKey, updateSite, type Site } from '../src/server/sites.js';
 
 const TOKEN = 'test-admin-token-0123456789';
 const H = 3_600_000;
@@ -23,7 +23,10 @@ const REGISTRY = {
   signups: { label: 'Signups', unit: 'count', kind: 'sum', grain: 'day', dims: { plan: { values: ['free', 'team', 'business', 'trial'] } }, k: 5 },
   queue_depth: { label: 'Queue depth', unit: 'count', kind: 'gauge', grain: 'hour' },
   errors: { label: 'Errors', unit: 'count', kind: 'sum', grain: 'hour' },
+  spend_usd: { label: 'Spend', unit: 'usd', kind: 'sum', grain: 'day', dims: { team: { values: ['a', 'b', 'c'] } }, k: 3 },
+  editors: { label: 'Editors', unit: 'count', kind: 'sum', grain: 'hour', k: 3 },
 };
+const K_METRICS = new Set(Object.entries(REGISTRY).filter(([, d]) => (d as { k?: number }).k).map(([m]) => m));
 
 let db: Db;
 let collect: ReturnType<typeof createCollectHandler>;
@@ -41,16 +44,17 @@ beforeAll(async () => {
   await createSite(db, { id: 'plain', hosts: ['plain.example'] });
   key = await issueServerKey(db, 'app');
   plainKey = await issueServerKey(db, 'plain');
-  await defineMetrics(db, 'app', { metrics: REGISTRY, signal_kinds: { deploy_guard: { label: 'Deploy guard' }, cost_guard: { label: 'Cost guard' } } });
-  await setBoards(db, 'app', [
-    { id: 'usage', label: 'Usage', panels: [{ type: 'stat', metric: 'active_users' }, { type: 'stacked', metric: 'signups', by: 'plan' }, { type: 'signals' }] },
-  ]);
+  await defineMetrics(db, 'app', { version: 1, metrics: REGISTRY, signal_kinds: { deploy_guard: { label: 'Deploy guard' }, cost_guard: { label: 'Cost guard' } } });
+  await setBoards(db, 'app', {
+    version: 1,
+    boards: [{ id: 'usage', label: 'Usage', panels: [{ type: 'stat', metric: 'active_users' }, { type: 'stacked', metric: 'signups', by: 'plan' }, { type: 'signals' }] }],
+  });
 });
 
 afterAll(() => db.close());
 
 beforeEach(async () => {
-  await db.exec(`DELETE FROM metric_points; DELETE FROM signals; DELETE FROM alert_rules; DELETE FROM alert_moments; DELETE FROM alert_subjects; DELETE FROM alert_deliveries`);
+  await db.exec(`DELETE FROM metric_points; DELETE FROM metric_sources; DELETE FROM metric_batches; DELETE FROM signals; DELETE FROM alert_rules; DELETE FROM alert_moments; DELETE FROM alert_subjects; DELETE FROM alert_deliveries`);
 });
 
 async function app(): Promise<Site> {
@@ -58,11 +62,11 @@ async function app(): Promise<Site> {
   return (await getSite(db, 'app'))!;
 }
 
-function post(kind: 'metrics' | 'signals', body: unknown, auth: string | null = key, extra = '') {
+function post(kind: 'metrics' | 'signals', body: unknown, auth: string | null = key, extra = '', headers: Record<string, string> = {}) {
   return collect(
     new Request(`https://dossier.example/api/collect?kind=${kind}${extra}`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', ...(auth ? { authorization: `Bearer ${auth}` } : {}) },
+      headers: { 'content-type': 'application/json', ...(auth ? { authorization: `Bearer ${auth}` } : {}), ...headers },
       body: typeof body === 'string' ? body : JSON.stringify(body),
     }),
   );
@@ -82,17 +86,18 @@ describe('registry and boards', () => {
     bad({ x: { unit: 'euros' } }, /metrics\.x\.unit: must be one of count, usd/);
     bad({ x: { kind: 'counter' } }, /metrics\.x\.kind/);
     bad({ x: { grain: 'minute' } }, /metrics\.x\.grain: must be one of hour, day/);
-    bad({ x: { unit: 'usd', k: 5 } }, /k applies to count metrics only/);
     bad({ x: { k: 2.5 } }, /metrics\.x\.k: must be a whole number/);
     bad({ x: { dims: { a: {}, b: {}, c: {}, d: {}, e: {} } } }, /at most 4 dimensions/);
     bad({ x: { dims: { role: { values: ['Has Space'] } } } }, /values\[0\]/);
     bad('{not json', /not valid JSON/);
     expect(parseRegistry({ x: {} }).x).toEqual({ label: 'x', unit: 'count', kind: 'sum', grain: 'day', dims: {}, k: 0 });
+    bad({ x: { timezone: 'Mars/Olympus' } }, /metrics\.x\.timezone: must be an IANA time zone/);
   });
 
   test('boards are checked against the registry', () => {
     const reg = parseRegistry(REGISTRY);
-    const bad = (panel: unknown, re: RegExp) => expect(() => parseBoards([{ id: 'b', label: 'B', panels: [panel] }], reg)).toThrow(re);
+    const boards = (list: unknown[]) => parseBoardsDoc({ version: 1, boards: list }, 'write', reg);
+    const bad = (panel: unknown, re: RegExp) => expect(() => boards([{ id: 'b', label: 'B', panels: [panel] }])).toThrow(re);
     bad({ type: 'line', metric: 'nope' }, /"nope" is not in the metric registry/);
     bad({ type: 'line', metric: 'signups', by: 'country' }, /"country" is not a dimension of signups \(dims: plan\)/);
     bad({ type: 'stacked', metric: 'signups' }, /a stacked panel needs "by"/);
@@ -102,15 +107,15 @@ describe('registry and boards', () => {
     bad({ type: 'analytics', query: 'analytics.secret' }, /query: must be one of analytics.pulse, analytics.funnels/);
     bad({ type: 'analytics', query: 'analytics.pulse', block: 'everything' }, /block: must be one of activity/);
     bad({ type: 'signals', metric: 'errors' }, /metric: does not apply to signals panels/);
-    expect(() => parseBoards([{ id: 'a', label: 'A', panels: [{ type: 'signals' }] }, { id: 'a', label: 'A2', panels: [{ type: 'signals' }] }])).toThrow(/duplicate board id/);
-    const ok = parseBoards({ boards: [{ id: 'ok', label: 'OK', panels: [{ type: 'analytics', query: 'analytics.funnels' }] }] }, reg);
-    expect(ok[0]!.panels[0]).toEqual({ type: 'analytics', query: 'analytics.funnels', block: 'funnel' });
+    expect(() => boards([{ id: 'a', label: 'A', panels: [{ type: 'signals' }] }, { id: 'a', label: 'A2', panels: [{ type: 'signals' }] }])).toThrow(/duplicate board id/);
+    const ok = boards([{ id: 'ok', label: 'OK', panels: [{ type: 'analytics', query: 'analytics.funnels' }] }]);
+    expect(ok.boards[0]!.panels[0]).toEqual({ type: 'analytics', query: 'analytics.funnels', block: 'funnel' });
   });
 
   test('boards set via the config API refuses panels that do not fit the registry', async () => {
-    await expect(setBoards(db, 'app', [{ id: 'x', label: 'X', panels: [{ type: 'line', metric: 'unknown_metric' }] }])).rejects.toBeInstanceOf(MetricConfigError);
+    await expect(setBoards(db, 'app', { version: 1, boards: [{ id: 'x', label: 'X', panels: [{ type: 'line', metric: 'unknown_metric' }] }] })).rejects.toBeInstanceOf(MetricConfigError);
     // A registry change that breaks the stored boards is reported, not silently accepted.
-    const r = await defineMetrics(db, 'app', { errors: REGISTRY.errors }, { dryRun: true });
+    const r = await defineMetrics(db, 'app', { version: 1, metrics: { errors: REGISTRY.errors } }, { dryRun: true });
     expect(r.warnings[0]).toMatch(/existing boards no longer validate: .*active_users/);
   });
 });
@@ -118,25 +123,29 @@ describe('registry and boards', () => {
 describe('ingest validation', () => {
   const reg = parseRegistry(REGISTRY) as MetricRegistry;
   const now = Date.UTC(2026, 11, 13, 15, 30);
-  const one = (p: Record<string, unknown>, mode?: string) => parseMetricPoints({ ...(mode ? { mode } : {}), points: [{ at: iso(now - H), value: 1, ...p }] }, reg, 'UTC', now);
+  const utc = () => 'UTC';
+  const one = (p: Record<string, unknown>, mode?: string, extra: Record<string, unknown> = {}) =>
+    parseMetricPoints({ ...(mode ? { mode } : {}), ...extra, points: [{ at: iso(now - H), value: 1, ...p }] }, reg, utc, now);
 
   test('only registered metrics, dims and values; numbers finite; batches bounded', () => {
     expect(one({ metric: 'nope' })).toMatchObject({ ok: false, error: expect.stringMatching(/"nope" is not registered/) });
     expect(one({ metric: 'errors', dims: { host: 'x' } })).toMatchObject({ ok: false, error: expect.stringMatching(/dims.host is not a dimension of errors \(it has none\)/) });
-    expect(one({ metric: 'signups', dims: {} })).toMatchObject({ ok: false, error: expect.stringMatching(/dims.plan is required/) });
-    expect(one({ metric: 'signups', dims: { plan: 'enterprise' } })).toMatchObject({ ok: false, error: expect.stringMatching(/must be one of free, team/) });
+    expect(one({ metric: 'signups', dims: {}, contributors: 1 })).toMatchObject({ ok: false, error: expect.stringMatching(/dims.plan is required/) });
+    expect(one({ metric: 'signups', dims: { plan: 'enterprise' }, contributors: 1 })).toMatchObject({ ok: false, error: expect.stringMatching(/must be one of free, team/) });
     // Free text and ids never pass a dimension without a value list.
     for (const model of ['Some Model', 'user@example.com', 'x'.repeat(65), '']) {
       expect(one({ metric: 'api_cost_usd', dims: { model, feature: 'chat' } }).ok).toBe(false);
     }
     expect(one({ metric: 'api_cost_usd', dims: { model: 'm-1.5:fast', feature: 'chat' } }).ok).toBe(true);
     for (const value of [NaN, Infinity, -Infinity, '3', null, 1e16]) expect(one({ metric: 'errors', value }).ok).toBe(false);
-    expect(one({ metric: 'signups', dims: { plan: 'free' }, value: -1 })).toMatchObject({ ok: false, error: expect.stringMatching(/must not be negative/) });
+    expect(one({ metric: 'errors' }, 'set', { source: 'Has Space' })).toMatchObject({ ok: false, error: expect.stringMatching(/^source must be/) });
+    expect(one({ metric: 'errors' }, 'set', { source: 'billing-worker' })).toMatchObject({ ok: true, value: { source: 'billing-worker' } });
+    expect(one({ metric: 'errors' })).toMatchObject({ ok: true, value: { source: 'default' } });
     expect(one({ metric: 'errors', at: iso(now + 10 * 60_000) })).toMatchObject({ ok: false, error: expect.stringMatching(/future/) });
     expect(one({ metric: 'errors', at: 'yesterday' }).ok).toBe(false);
     expect(one({ metric: 'errors' }, 'replace')).toMatchObject({ ok: false, error: 'mode must be "set" or "add"' });
     const many = Array.from({ length: METRIC_LIMITS.points + 1 }, () => ({ metric: 'errors', at: iso(now), value: 1 }));
-    expect(parseMetricPoints({ points: many }, reg, 'UTC', now)).toMatchObject({ ok: false, error: expect.stringMatching(/at most 1000 points/) });
+    expect(parseMetricPoints({ points: many }, reg, utc, now)).toMatchObject({ ok: false, error: expect.stringMatching(/at most 1000 points/) });
   });
 
   test('grain truncation follows the site time zone', () => {
@@ -149,10 +158,27 @@ describe('ingest validation', () => {
     expect(iso(truncate(t, 'hour', 'Asia/Kolkata'))).toBe('2026-12-13T03:30:00.000Z');
     // Points inside one bucket merge: set keeps the last, add sums.
     const pts = [{ metric: 'errors', at: iso(t), value: 2 }, { metric: 'errors', at: iso(t + 60_000), value: 5 }];
-    const set = parseMetricPoints({ points: pts }, reg, 'UTC', t + H);
-    const add = parseMetricPoints({ mode: 'add', points: pts }, reg, 'UTC', t + H);
+    const set = parseMetricPoints({ points: pts }, reg, utc, t + H);
+    const add = parseMetricPoints({ mode: 'add', points: pts }, reg, utc, t + H);
     expect(set.ok && set.value.points.map((p) => p.value)).toEqual([5]);
     expect(add.ok && add.value.points.map((p) => p.value)).toEqual([7]);
+  });
+
+  test('k metrics: every point names its contributors, and add is refused (contributors do not add up)', () => {
+    expect(one({ metric: 'signups', dims: { plan: 'free' } })).toMatchObject({ ok: false, error: expect.stringMatching(/contributors is required: signups has k = 5/) });
+    expect(one({ metric: 'signups', dims: { plan: 'free' }, contributors: 1.5 })).toMatchObject({ ok: false, error: expect.stringMatching(/contributors must be a whole number/) });
+    expect(one({ metric: 'signups', dims: { plan: 'free' }, contributors: 0, value: 4 })).toMatchObject({ ok: false, error: expect.stringMatching(/at least 1 when value is not 0/) });
+    expect(one({ metric: 'signups', dims: { plan: 'free' }, contributors: 0, value: 0 }).ok).toBe(true);
+    expect(one({ metric: 'spend_usd', dims: { team: 'a' }, value: 812.5, contributors: 2 })).toMatchObject({ ok: true, value: { points: [{ value: 812.5, contributors: 2 }] } });
+    expect(one({ metric: 'signups', dims: { plan: 'free' }, contributors: 1 }, 'add')).toMatchObject({ ok: false, error: expect.stringMatching(/k = 5: send the cell's current value and contributors with mode "set"/) });
+    // Metrics without k may carry contributors; they are stored but not required.
+    expect(one({ metric: 'errors' }).ok).toBe(true);
+  });
+
+  test('daily buckets are cut in the metric zone the caller passes', () => {
+    const t = Date.UTC(2026, 11, 13, 3, 47);
+    const r = parseMetricPoints({ points: [{ metric: 'spend_usd', at: iso(t), value: 1, contributors: 3, dims: { team: 'a' } }] }, reg, () => 'America/New_York', t + H);
+    expect(r.ok && iso(r.value.points[0]!.bucket)).toBe('2026-12-12T05:00:00.000Z');
   });
 
   test('signals: registered kinds, bounded host-written titles, http links', () => {
@@ -162,7 +188,12 @@ describe('ingest validation', () => {
     expect(parseSignals({ kind: 'deploy_guard', title: 'x'.repeat(121) }, kinds)).toMatchObject({ ok: false, error: 'title must be at most 120 characters' });
     expect(parseSignals({ kind: 'deploy_guard', title: 'x', link: 'javascript:alert(1)' }, kinds).ok).toBe(false);
     const ok = parseSignals({ kind: 'deploy_guard', title: 'Rollback\n\tstarted', count: 2 }, kinds);
-    expect(ok.ok && ok.value[0]).toMatchObject({ title: 'Rollback started', severity: 'info', count: 2 });
+    expect(ok.ok && ok.value[0]).toMatchObject({ title: 'Rollback started', severity: 'info', count: 2, state: null });
+    // Conditions: state needs a key; a resolve may leave out title and severity (the record keeps them).
+    expect(parseSignals({ kind: 'deploy_guard', title: 'x', state: 'open' }, kinds)).toMatchObject({ ok: false, error: expect.stringMatching(/state needs a key/) });
+    expect(parseSignals({ kind: 'deploy_guard', title: 'x', key: 'k1', state: 'closed' }, kinds).ok).toBe(false);
+    expect(parseSignals({ kind: 'deploy_guard', key: 'k1', state: 'open' }, kinds)).toMatchObject({ ok: false, error: 'title is required' });
+    expect(parseSignals({ kind: 'deploy_guard', key: 'k1', state: 'resolved' }, kinds)).toMatchObject({ ok: true, value: [{ state: 'resolved', title: null, severity: null }] });
   });
 });
 
@@ -187,15 +218,59 @@ describe('ingest over HTTP', () => {
   test('set is idempotent, add increments, and set replaces again', async () => {
     const at = iso(Date.now() - 30 * 60_000);
     const p = (value: number) => ({ metric: 'api_cost_usd', at, value, dims: { model: 'm1', feature: 'chat' } });
-    const value = async () => (await db.query<{ value: number }>(`SELECT value FROM metric_points WHERE metric = 'api_cost_usd'`)).rows.map((r) => Number(r.value));
+    const value = async () => (await db.query<{ value: string }>(`SELECT value::text AS value FROM metric_points WHERE metric = 'api_cost_usd'`)).rows.map((r) => Number(r.value));
     expect((await post('metrics', { points: [p(1.25)] })).status).toBe(200);
-    expect(await (await post('metrics', { mode: 'set', points: [p(1.25)] })).json()).toMatchObject({ ok: true, mode: 'set', points: 1 });
+    expect(await (await post('metrics', { mode: 'set', points: [p(1.25)] })).json()).toMatchObject({ ok: true, mode: 'set', source: 'default', points: 1 });
     expect(await value()).toEqual([1.25]);
-    await post('metrics', { mode: 'add', points: [p(0.5)] });
-    await post('metrics', { mode: 'add', points: [p(0.5)] });
+    await post('metrics', { mode: 'add', points: [p(0.5)] }, key, '', { 'idempotency-key': 'b1' });
+    await post('metrics', { mode: 'add', points: [p(0.5)] }, key, '', { 'idempotency-key': 'b2' });
     expect(await value()).toEqual([2.25]);
     await post('metrics', { points: [p(4)] });
     expect(await value()).toEqual([4]);
+  });
+
+  test('add needs an Idempotency-Key: a retried batch is a no-op, a reused key with another body is refused', async () => {
+    const at = iso(Date.now() - 30 * 60_000);
+    const body = (value: number) => ({ mode: 'add', points: [{ metric: 'errors', at, value }] });
+    const stored = async () => (await db.query<{ value: string }>(`SELECT sum(value)::text AS value FROM metric_points WHERE metric = 'errors'`)).rows[0]!.value;
+    const missing = await post('metrics', body(2));
+    expect(missing.status).toBe(400);
+    expect((await missing.json()).error).toMatch(/needs an Idempotency-Key header/);
+    expect((await post('metrics', body(2), key, '', { 'idempotency-key': 'has space' })).status).toBe(400);
+    expect(await (await post('metrics', body(2), key, '', { 'idempotency-key': 'job-7:batch-1' })).json()).toMatchObject({ ok: true, points: 1 });
+    const retry = await post('metrics', body(2), key, '', { 'idempotency-key': 'job-7:batch-1' });
+    expect(retry.status).toBe(200);
+    expect(await retry.json()).toMatchObject({ ok: true, points: 0, duplicate: true });
+    const clash = await post('metrics', body(3), key, '', { 'idempotency-key': 'job-7:batch-1' });
+    expect(clash.status).toBe(422);
+    expect(await stored()).toBe('2.000000');
+    // Keys are per site: another site may use the same key.
+    const rows = await db.query(`SELECT site_id, idem_key FROM metric_batches`);
+    expect(rows.rows).toEqual([{ site_id: 'app', idem_key: 'job-7:batch-1' }]);
+  });
+
+  test('values are exact decimals: repeated cents do not drift', async () => {
+    const at = iso(Date.now() - 30 * 60_000);
+    for (let i = 0; i < 10; i++) {
+      await post('metrics', { mode: 'add', points: [{ metric: 'api_cost_usd', at, value: 0.1, dims: { model: 'm1', feature: 'chat' } }] }, key, '', { 'idempotency-key': `cents-${i}` });
+    }
+    const { rows } = await db.query<{ value: string }>(`SELECT value::text AS value FROM metric_points WHERE metric = 'api_cost_usd'`);
+    expect(rows[0]!.value).toBe('1.000000');
+    const r = await seriesReport(db, await app(), { metric: 'api_cost_usd', range: 'today' });
+    expect(r.stat.value).toBe(1);
+  });
+
+  test('each producer source owns its partial; reads add sources up', async () => {
+    const at = iso(Date.now() - 30 * 60_000);
+    const send = (source: string, value: number) => post('metrics', { source, points: [{ metric: 'errors', at, value }] });
+    await send('web-1', 4);
+    await send('web-2', 6);
+    await send('web-1', 5); // web-1 recomputes its own figure; web-2's stays.
+    const r = await seriesReport(db, await app(), { metric: 'errors', range: 'today' });
+    expect(r.stat.value).toBe(11);
+    const sources = await db.query<{ source: string }>(`SELECT source FROM metric_sources WHERE metric = 'errors' ORDER BY source`);
+    expect(sources.rows.map((x) => x.source)).toEqual(['web-1', 'web-2']);
+    expect(r.metric.last_received_at).not.toBeNull();
   });
 
   test('a dimension without a value list is capped per bucket', async () => {
@@ -204,7 +279,7 @@ describe('ingest over HTTP', () => {
     expect((await post('metrics', { points: pts(0, 400) })).status).toBe(200);
     const over = await post('metrics', { points: pts(400, 101) });
     expect(over.status).toBe(400);
-    expect((await over.json()).error).toMatch(/more than 500 dimension combinations/);
+    expect((await over.json()).error).toMatch(/more than 500 stored cells/);
     // Rewriting existing cells is always fine.
     expect((await post('metrics', { points: pts(0, 400) })).status).toBe(200);
   });
@@ -221,17 +296,50 @@ describe('ingest over HTTP', () => {
     const only = await (await read('signals.list', { range: '7d', kinds: 'cost_guard' })).json();
     expect(only.signals).toHaveLength(1);
   });
+
+  test('conditions: one record per key, opened and resolved by the host, re-opens counted', async () => {
+    const t0 = Date.now() - 5 * H;
+    const cond = (state: string, at: number, extra: Record<string, unknown> = {}) =>
+      post('signals', { kind: 'cost_guard', key: 'daily-cap', state, at: iso(at), title: 'Daily cap reached', severity: 'warn', ...extra });
+    expect((await cond('open', t0)).status).toBe(200);
+    await cond('open', t0 + H, { title: 'Daily cap reached again' }); // still open: opened time kept
+    const list = async () => (await (await read('signals.list', { range: '7d' })).json()) as { open: number; signals: Array<Record<string, unknown>> };
+    let l = await list();
+    expect(l.open).toBe(1);
+    expect(l.signals).toEqual([expect.objectContaining({ key: 'daily-cap', state: 'open', at: iso(t0), resolved_at: null, reopens: 0, title: 'Daily cap reached again' })]);
+    await post('signals', { kind: 'cost_guard', key: 'daily-cap', state: 'resolved', at: iso(t0 + 2 * H) });
+    l = await list();
+    expect(l.open).toBe(0);
+    expect(l.signals[0]).toMatchObject({ state: 'resolved', at: iso(t0), resolved_at: iso(t0 + 2 * H), severity: 'warn', title: 'Daily cap reached again' });
+    await cond('open', t0 + 3 * H);
+    l = await list();
+    expect(l.signals).toHaveLength(1);
+    expect(l.signals[0]).toMatchObject({ state: 'open', at: iso(t0 + 3 * H), resolved_at: null, reopens: 1 });
+    // An open condition shows in any range that it overlaps, even when it opened before the range.
+    await db.query(`UPDATE signals SET at = $1`, [iso(Date.now() - 40 * D)]);
+    expect((await list()).signals.map((s) => s.state)).toEqual(['open']);
+    // Stateless markers are unchanged.
+    await post('signals', { kind: 'deploy_guard', title: 'Canary held' });
+    expect((await list()).signals.map((s) => s.state)).toEqual(['open', null]);
+  });
 });
 
-async function seed(points: Array<{ metric: string; at: number; value: number; dims?: Record<string, string> }>) {
+/** Store points directly. k metrics default to one contributor per unit (`c` overrides). */
+async function seed(points: Array<{ metric: string; at: number; value: number; dims?: Record<string, string>; c?: number; source?: string }>, site = 'app') {
   for (const p of points) {
-    await db.query(`INSERT INTO metric_points (site_id, metric, bucket, dims_key, dims, value) VALUES ('app', $1, $2, $3, $4::jsonb, $5)`, [
-      p.metric,
-      iso(p.at),
-      Object.entries(p.dims ?? {}).sort().map(([k, v]) => `${k}=${v}`).join('|'),
-      JSON.stringify(p.dims ?? {}),
-      p.value,
-    ]);
+    await db.query(
+      `INSERT INTO metric_points (site_id, metric, bucket, dims_key, source, dims, value, contributors) VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8::int)`,
+      [
+        site,
+        p.metric,
+        iso(p.at),
+        Object.entries(p.dims ?? {}).sort().map(([k, v]) => `${k}=${v}`).join('|'),
+        p.source ?? 'default',
+        JSON.stringify(p.dims ?? {}),
+        p.value,
+        p.c ?? (K_METRICS.has(p.metric) ? p.value : null),
+      ],
+    );
   }
 }
 
@@ -249,6 +357,11 @@ describe('series and breakdown math', () => {
     const keyOf = (b: number) => (b < 3 ? 'a' : 'b');
     const sum = fold({ kind: 'sum' }, cells, keys, keyOf, undefined, ['']);
     expect(sum.series.get('')).toEqual([40, 5]);
+    // A sum display bucket without data is a gap too (missing is not zero); a range without data has no figure.
+    expect(fold({ kind: 'sum' }, cells, ['a', 'b', 'c'], keyOf, undefined, ['']).series.get('')).toEqual([40, 5, null]);
+    expect(fold({ kind: 'sum' }, [], ['a'], keyOf, undefined, ['']).range.get('')).toBeNull();
+    // avg is per display bucket with data.
+    expect(fold({ kind: 'sum' }, cells, ['a', 'b', 'c'], keyOf, 'avg', ['']).range.get('')).toBe(22.5);
     expect(sum.range.get('')).toBe(45);
     expect(fold({ kind: 'sum' }, cells, keys, keyOf, 'avg', ['']).range.get('')).toBe(22.5);
     expect(fold({ kind: 'sum' }, cells, keys, keyOf, 'max', ['']).range.get('')).toBe(40);
@@ -273,12 +386,19 @@ describe('series and breakdown math', () => {
     const r = await seriesReport(db, await app(), { metric: 'errors', range: '7d' }, NOW);
     expect(r.keys).toHaveLength(7);
     expect(r.keys.at(-1)).toBe('2026-12-13');
-    expect(r.total).toEqual([0, 0, 0, 0, 10, 0, 7]);
+    // Days without any stored point are gaps (null), not zeros.
+    expect(r.total).toEqual([null, null, null, null, 10, null, 7]);
     expect(r.stat).toEqual({ value: 17, previous: 6 });
-    expect(r.previous!.total).toEqual([0, 0, 0, 0, 0, 6, 0]);
+    expect(r.previous!.total).toEqual([null, null, null, null, null, 6, null]);
     const today = await seriesReport(db, await app(), { metric: 'errors', range: 'today' }, NOW);
     expect(today.hourly).toBe(true);
-    expect(today.total.slice(0, 10)).toEqual([0, 0, 3, 0, 0, 0, 0, 0, 0, 4]);
+    expect(today.total.slice(0, 10)).toEqual([null, null, 3, null, null, null, null, null, null, 4]);
+    // A producer that reports quiet hours sends 0: those read as 0.
+    await seed([{ metric: 'errors', at: day(0) + 3 * H, value: 0 }]);
+    expect((await seriesReport(db, await app(), { metric: 'errors', range: 'today' }, NOW)).total[3]).toBe(0);
+    // Nothing at all in the range: the figure is unknown, not 0.
+    await db.exec(`DELETE FROM metric_points`);
+    expect((await seriesReport(db, await app(), { metric: 'errors', range: '7d' }, NOW)).stat.value).toBeNull();
   });
 
   test('a gauge by day: latest snapshot per bucket, latest for the range; agg=sum is refused', async () => {
@@ -315,20 +435,50 @@ describe('series and breakdown math', () => {
 });
 
 describe('k-suppression', () => {
+  // Counts where every unit is one contributor: contributors = values, groups add up.
+  const counts = (values: number[], k: number) => suppress(values, values, k, (hidden) => values.reduce((n, v, i) => n + (hidden[i] ? v : 0), 0));
+
   test('cells below k fold; a lone small cell pulls the next smallest in so totals cannot be subtracted', () => {
-    expect(suppress([100, 30, 8], 5)).toEqual({ shown: [100, 30, 8], folded: null, foldedCount: 0, total: 138 });
+    expect(counts([100, 30, 8], 5)).toEqual({ shown: [100, 30, 8], folded: null, foldedCount: 0, total: 138 });
     // Without the rule, total 153 - 100 - 50 would reveal the 3. With it, 3 and 50 fold together.
-    const s = suppress([100, 3, 50], 5);
+    const s = counts([100, 3, 50], 5);
     expect(s).toEqual({ shown: [100, null, null], folded: 53, foldedCount: 2, total: 153 });
     expect(s.total! - (s.shown[0] ?? 0)).toBe(s.folded);
     // Two small cells that add up to k or more fold on their own.
-    expect(suppress([40, 2, 3], 5)).toEqual({ shown: [40, null, null], folded: 5, foldedCount: 2, total: 45 });
+    expect(counts([40, 2, 3], 5)).toEqual({ shown: [40, null, null], folded: 5, foldedCount: 2, total: 45 });
     // Two small cells below k together: the next smallest joins.
-    expect(suppress([40, 1, 2, 9], 5)).toEqual({ shown: [40, null, null, null], folded: 12, foldedCount: 3, total: 52 });
+    expect(counts([40, 1, 2, 9], 5)).toEqual({ shown: [40, null, null, null], folded: 12, foldedCount: 3, total: 52 });
     // Everything small: nothing (not even the total) is published.
-    expect(suppress([1, 2], 5)).toEqual({ shown: [null, null], folded: null, foldedCount: 2, total: null });
-    expect(suppress([0, 0], 5).total).toBe(0);
-    expect(suppress([2, 1], 0).shown).toEqual([2, 1]);
+    expect(counts([1, 2], 5)).toEqual({ shown: [null, null], folded: null, foldedCount: 2, total: null });
+    expect(counts([0, 0], 5).total).toBe(0);
+    expect(counts([2, 1], 0).shown).toEqual([2, 1]);
+  });
+
+  test('contributors decide, not the value: a large amount from one person is hidden', () => {
+    // Spend per team: $5,000 from 1 person, $900 from 10, $40 from 4 (k = 3).
+    const values = [5000, 900, 40];
+    const people = [1, 10, 4];
+    const s = suppress(values, people, 3, (hidden) => people.reduce((n, c, i) => n + (hidden[i] ? c : 0), 0));
+    // The lone hidden cell pulls in the visible cell with the fewest people, so total - shown = the fold.
+    expect(s).toEqual({ shown: [null, 900, null], folded: 5040, foldedCount: 2, total: 5940 });
+    expect(s.total! - 900).toBe(s.folded);
+    expect(suppressOne(5000, 1, 3)).toBeNull();
+    expect(suppressOne(3, 3, 3)).toBe(3);
+    expect(suppressOne(0, 0, 3)).toBe(0);
+  });
+
+  test('contributors are not added across time: the same person in many hours is still one person', () => {
+    // Two hours, one contributor each, folded into one day: the day has at least 1 contributor, not 2.
+    const f = fold({ kind: 'sum' }, [{ bucket: 1, v: '', value: 4, c: 1 }, { bucket: 2, v: '', value: 6, c: 1 }], ['d'], () => 'd', undefined, ['']);
+    expect(f.series.get('')).toEqual([10]);
+    expect(f.seriesC.get('')).toEqual([1]);
+    expect(f.rangeC.get('')).toBe(1);
+    // Within one bucket, cells partition contributors, so they add up.
+    const g = fold({ kind: 'sum' }, [{ bucket: 1, v: 'a', value: 4, c: 2 }, { bucket: 1, v: 'b', value: 6, c: 2 }], ['d'], () => 'd', undefined, ['a', 'b']);
+    expect(g.groupC(['a', 'b'], g.grains)).toBe(4);
+    // A gauge figure built from several snapshots counts the weakest snapshot.
+    const h = fold({ kind: 'gauge' }, [{ bucket: 1, v: '', value: 50, c: 50 }, { bucket: 2, v: '', value: 2, c: 2 }], ['d'], () => 'd', 'avg', ['']);
+    expect(h.rangeC.get('')).toBe(2);
   });
 
   test('through the API: breakdown and stacked series never show a cell below k, and the total minus the rows equals the fold', async () => {
@@ -356,6 +506,128 @@ describe('k-suppression', () => {
     const json = (await res.json()) as { total: Array<number | null>; stat: { value: number | null } };
     expect(json.total.filter((x) => x !== null)).toEqual([]);
     expect(json.stat.value).toBeNull();
+  });
+});
+
+describe('contributors through the API', () => {
+  const NOW = new Date(Date.UTC(2026, 11, 13, 15));
+  const d = Date.UTC(2026, 11, 12);
+
+  test('a breakdown of spend hides a team whose large amount comes from one person', async () => {
+    await seed([
+      { metric: 'spend_usd', at: d, value: 5000, c: 1, dims: { team: 'a' } },
+      { metric: 'spend_usd', at: d, value: 900, c: 10, dims: { team: 'b' } },
+      { metric: 'spend_usd', at: d, value: 40, c: 4, dims: { team: 'c' } },
+    ]);
+    const b = await breakdownReport(db, await app(), { metric: 'spend_usd', by: 'team', range: '7d', compare: false }, NOW);
+    expect(b.rows.map((r) => [r.value, r.current])).toEqual([['b', 900]]);
+    expect(b.folded).toEqual({ count: 2, value: 5040 });
+    expect(b.total).toBe(5940);
+    expect(JSON.stringify(b)).not.toMatch(/5000/);
+  });
+
+  test('hours with one contributor each never add up to k across a day', async () => {
+    // Three hours, one editor each (possibly the same person): the day stays hidden at k = 3.
+    await seed([
+      { metric: 'editors', at: d + 9 * H, value: 1, c: 1 },
+      { metric: 'editors', at: d + 10 * H, value: 1, c: 1 },
+      { metric: 'editors', at: d + 11 * H, value: 1, c: 1 },
+    ]);
+    const r = await seriesReport(db, await app(), { metric: 'editors', range: '7d', compare: false }, NOW);
+    expect(r.total.filter((x) => x !== null)).toEqual([]);
+    expect(r.stat.value).toBeNull();
+    // A busy hour with 3 distinct editors publishes the day.
+    await seed([{ metric: 'editors', at: d + 12 * H, value: 3, c: 3 }]);
+    const r2 = await seriesReport(db, await app(), { metric: 'editors', range: '7d', compare: false }, NOW);
+    expect(r2.total[r2.keys.indexOf('2026-12-12')]).toBe(6);
+  });
+});
+
+describe('time zone pinning', () => {
+  test('a metric keeps the zone it was defined in; days stay whole when the site zone changes', async () => {
+    await createSite(db, { id: 'tz', hosts: ['tz.example'], settings: { timezone: 'America/New_York' } });
+    const tzKey = await issueServerKey(db, 'tz');
+    await defineMetrics(db, 'tz', { version: 1, metrics: { orders: { grain: 'day' }, pings: { grain: 'hour' } } });
+    invalidateSites(db);
+    let site = (await getSite(db, 'tz'))!;
+    expect(registryOf(site).orders!.timezone).toBe('America/New_York');
+    // Redefining keeps the pinned zone; changing zone or grain is refused.
+    await updateSite(db, 'tz', { settings: { timezone: 'Pacific/Pago_Pago' } });
+    await defineMetrics(db, 'tz', { version: 1, metrics: { orders: { grain: 'day', label: 'Orders' }, pings: { grain: 'hour' } } });
+    invalidateSites(db);
+    site = (await getSite(db, 'tz'))!;
+    expect(registryOf(site).orders).toMatchObject({ label: 'Orders', timezone: 'America/New_York' });
+    await expect(defineMetrics(db, 'tz', { version: 1, metrics: { orders: { grain: 'day', timezone: 'UTC' } } })).rejects.toThrow(/is America\/New_York and cannot change/);
+    await expect(defineMetrics(db, 'tz', { version: 1, metrics: { orders: { grain: 'hour' } } })).rejects.toThrow(/grain: is day and cannot change/);
+    // A new metric takes the site's current zone.
+    await defineMetrics(db, 'tz', { version: 1, metrics: { orders: { grain: 'day' }, pings: { grain: 'hour' }, refunds: { grain: 'day' } } });
+    invalidateSites(db);
+    expect(registryOf((await getSite(db, 'tz'))!).refunds!.timezone).toBe('Pacific/Pago_Pago');
+
+    // Ingest after the site zone changed still cuts days in New York.
+    const at = Date.now() - H;
+    const res = await post('metrics', { points: [{ metric: 'orders', at: iso(at), value: 7 }] }, tzKey);
+    expect(res.status).toBe(200);
+    const { rows } = await db.query<{ bucket: Date }>(`SELECT bucket FROM metric_points WHERE site_id = 'tz' AND metric = 'orders'`);
+    expect(new Date(rows[0]!.bucket).getTime()).toBe(truncate(at, 'day', 'America/New_York'));
+    await db.query(`DELETE FROM metric_points WHERE site_id = 'tz'`);
+
+    // Reading: the New York day 2026-12-12 starts 05:00 UTC, which is still 2026-12-11 in Pago Pago.
+    await seed([{ metric: 'orders', at: Date.UTC(2026, 11, 12, 5), value: 4 }], 'tz');
+    const r = await seriesReport(db, (await getSite(db, 'tz'))!, { metric: 'orders', range: '7d', compare: false }, new Date(Date.UTC(2026, 11, 13, 15)));
+    expect(r.tz).toBe('America/New_York');
+    expect(r.metric.timezone).toBe('America/New_York');
+    expect(r.total[r.keys.indexOf('2026-12-12')]).toBe(4);
+    // Hourly metrics are re-bucketed into the site's current zone.
+    await seed([{ metric: 'pings', at: Date.UTC(2026, 11, 12, 5), value: 2 }], 'tz');
+    const h = await seriesReport(db, (await getSite(db, 'tz'))!, { metric: 'pings', range: '7d', compare: false }, new Date(Date.UTC(2026, 11, 13, 15)));
+    expect(h.tz).toBe('Pacific/Pago_Pago');
+    expect(h.total[h.keys.indexOf('2026-12-11')]).toBe(2);
+  });
+});
+
+describe('versioned documents', () => {
+  test('write: unknown fields fail loudly with their path, newer versions are refused, version is required', () => {
+    expect(() => parseMetricsDoc({ version: 1, metrics: { x: { lable: 'X' } } }, 'write')).toThrow(/metrics\.metrics\.x\.lable: unknown field \(did you mean "label"\?\)/);
+    expect(() => parseMetricsDoc({ version: 1, metircs: {} }, 'write')).toThrow(/metrics\.metircs: unknown field \(did you mean "metrics"\?\)/);
+    expect(() => parseBoardsDoc({ version: 1, boards: [{ id: 'b', label: 'B', panels: [{ type: 'line', metirc: 'errors' }] }] }, 'write')).toThrow(/boards\.boards\[0\]\.panels\[0\]\.metirc: unknown field/);
+    expect(() => parseBoardsDoc({ version: 1, boards: [{ id: 'b', label: 'B', panels: [{ type: 'heatmap' }] }] }, 'write')).toThrow(/type: must be one of/);
+    expect(() => parseBoardsDoc({ version: 1, boards: [{ id: 'b', label: 'B', x: 0, panels: [{ type: 'signals' }] }] }, 'write')).toThrow(/boards\.boards\[0\]\.x: unknown field/);
+    expect(() => parseBoardsDoc({ version: 2, boards: [] }, 'write')).toThrow(/version: 2 is newer than this Dossier understands/);
+    expect(() => parseBoardsDoc({ boards: [] }, 'write')).toThrow(/boards\.version: is required/);
+  });
+
+  test('write: size and nesting are capped', () => {
+    expect(() => parseMetricsDoc({ version: 1, metrics: {}, pad: 'x'.repeat(256 * 1024) }, 'read')).toThrow(/larger than 256 KiB/);
+    expect(() => parseMetricsDoc(`{"version":1,"pad":"${'x'.repeat(256 * 1024)}"}`, 'write')).toThrow(/larger than 256 KiB/);
+    let deep: unknown = 1;
+    for (let i = 0; i < 9; i++) deep = { a: deep };
+    expect(() => parseMetricsDoc({ version: 1, metrics: {}, future: deep }, 'read')).toThrow(/nests deeper than 8 levels/);
+  });
+
+  test('read: a newer writer’s fields, panels and version survive being read and re-saved by this version', async () => {
+    const newer = {
+      version: 2,
+      layout: { density: 'compact' },
+      boards: [{ id: 'usage', label: 'Usage', theme: 'night', panels: [{ type: 'stat', metric: 'errors', sparkline: true }, { type: 'heatmap', metric: 'errors', cells: 7 }] }],
+    };
+    await db.query(`UPDATE sites SET settings = jsonb_set(settings, '{boards}', $1::jsonb) WHERE id = 'app'`, [JSON.stringify(newer)]);
+    const site = await app();
+    expect(site.settings.boards).toMatchObject({ version: 2, layout: { density: 'compact' } });
+    // An unrelated settings change re-saves every setting: nothing of the newer document is lost.
+    await updateSite(db, 'app', { settings: { timezone: 'UTC' } });
+    const { rows } = await db.query<{ boards: unknown }>(`SELECT settings->'boards' AS boards FROM sites WHERE id = 'app'`);
+    expect(rows[0]!.boards).toEqual(newer);
+    // The sites route lists the board; the boards route serves the unknown panel as is (the dashboard skips it).
+    const boards = await (await read('boards')).json();
+    expect(boards.version).toBe(2);
+    expect(boards.boards[0].panels[1]).toEqual({ type: 'heatmap', metric: 'errors', cells: 7 });
+    // Writing through the settings API is strict, like the CLI.
+    await expect(updateSite(db, 'app', { settings: { boards: newer } })).rejects.toThrow(/newer than this Dossier understands/);
+    await setBoards(db, 'app', {
+      version: 1,
+      boards: [{ id: 'usage', label: 'Usage', panels: [{ type: 'stat', metric: 'active_users' }, { type: 'stacked', metric: 'signups', by: 'plan' }, { type: 'signals' }] }],
+    });
   });
 });
 
@@ -401,7 +673,12 @@ describe('read routes and the module switch', () => {
     const calls: string[] = [];
     const spy = { ...db, query: (sql: string, params?: unknown[]) => (calls.push(sql), db.query(sql, params)) } as Db;
     const { metricMoments } = await import('../src/server/metrics/alerts.js');
-    expect(await metricMoments(spy, plain, [{ type: 'metric', metric: 'errors', op: 'above', value: 1 }], Date.now())).toEqual([]);
+    const triggers = [
+      { type: 'metric' as const, metric: 'errors', op: 'above' as const, value: 1 },
+      { type: 'metric_stale' as const, metric: 'errors', minutes: 60 },
+      { type: 'signal' as const },
+    ];
+    expect(await metricMoments(spy, plain, triggers, Date.now())).toEqual([]);
     expect(calls).toEqual([]);
   });
 });
@@ -483,5 +760,73 @@ describe('metric alert rules', () => {
     await seed([{ metric: 'queue_depth', at: Date.UTC(2026, 11, 13, 16), value: 300 }]);
     await run(NOW + H);
     expect((await deliveries()).map((d) => d.subject)).toEqual(['metric:queue_depth']);
+  });
+
+  test('missing data: a below rule stays quiet, a stale rule fires once per silence', async () => {
+    await saveRule(db, 'app', {
+      id: 'quiet',
+      shadow: true,
+      spec: {
+        triggers: [
+          { type: 'metric', metric: 'errors', op: 'below', value: 5 },
+          { type: 'metric_stale', metric: 'errors', minutes: 30, severity: 'critical' },
+        ],
+        actions: [],
+        throttle_minutes: 60,
+        hold_seconds: 0,
+      },
+    });
+    await db.query(`UPDATE alert_rules SET started_at = $1`, [iso(NOW - D)]);
+    // No points and no producer yet: nothing is "below", and there is no silence to report.
+    await run(NOW);
+    expect(await deliveries()).toEqual([]);
+    // The producer last reported two hours ago and the window is empty: stale fires, below still does not.
+    await db.query(`INSERT INTO metric_sources (site_id, metric, source, last_received_at) VALUES ('app', 'errors', 'default', $1)`, [iso(NOW - 2 * H)]);
+    await run(NOW);
+    let d = await deliveries();
+    expect(d.map((x) => [x.subject, x.urgent])).toEqual([['metric:errors:stale', true]]);
+    expect(d[0]!.body).toContain('Errors has received no points for 2 h');
+    await run(NOW + 10 * 60_000);
+    expect(await deliveries()).toHaveLength(1);
+    // A quiet hour reported as 0 is data: below fires on it.
+    await seed([{ metric: 'errors', at: Date.UTC(2026, 11, 13, 15), value: 0 }]);
+    await db.query(`UPDATE metric_sources SET last_received_at = $1`, [iso(NOW)]);
+    await run(NOW + 15 * 60_000);
+    d = await deliveries();
+    expect(d.map((x) => x.subject).sort()).toEqual(['metric:errors', 'metric:errors:stale']);
+    expect(d.find((x) => x.subject === 'metric:errors')!.body).toContain('Errors totals 0 over the last 1 h, below 5');
+  });
+
+  test('signal rules fire when a condition opens, once per opening; resolve is opt-in; severity filters', async () => {
+    await saveRule(db, 'app', {
+      id: 'guards',
+      shadow: true,
+      spec: { triggers: [{ type: 'signal', kinds: ['cost_guard'], severity: 'warn', resolve: true }], actions: [], throttle_minutes: 0, hold_seconds: 0 },
+    });
+    await db.query(`UPDATE alert_rules SET started_at = $1`, [iso(NOW - D)]);
+    const sig = (at: number, extra: Partial<SignalInput>): SignalInput => ({ at, kind: 'cost_guard', severity: 'warn', title: 'Daily cap reached', count: null, link: null, key: 'cap', state: 'open', ...extra });
+    await storeSignals(db, 'app', [
+      sig(NOW - 20 * 60_000, {}),
+      sig(NOW - 20 * 60_000, { key: null, state: null, severity: 'info', title: 'Cache warmed' }), // below the rule's severity
+      sig(NOW - 20 * 60_000, { kind: 'deploy_guard', key: 'canary', title: 'Canary held' }), // another kind
+    ]);
+    await run(NOW);
+    let d = await deliveries();
+    expect(d.map((x) => [x.subject, x.title])).toEqual([['signal:cost_guard:cap', 'Signal: Cost guard: Daily cap reached opened']]);
+    // The host repeats the open: same opening, no new message.
+    await storeSignals(db, 'app', [sig(NOW - 15 * 60_000, {})]);
+    await run(NOW + 60_000);
+    expect(await deliveries()).toHaveLength(1);
+    // Resolved, then re-opened: one message each.
+    await storeSignals(db, 'app', [sig(NOW - 10 * 60_000, { state: 'resolved', title: null, severity: null })]);
+    await run(NOW + 2 * 60_000);
+    d = await deliveries();
+    expect(d).toHaveLength(2);
+    expect(d.some((x) => x.body.includes('Daily cap reached resolved'))).toBe(true);
+    await storeSignals(db, 'app', [sig(NOW - 5 * 60_000, { severity: 'critical' })]);
+    await run(NOW + 3 * 60_000);
+    d = await deliveries();
+    expect(d).toHaveLength(3);
+    expect(d.filter((x) => x.urgent)).toHaveLength(1);
   });
 });

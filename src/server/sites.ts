@@ -3,7 +3,7 @@ import { parseGoals, type DossierConfig, type IpStorage, type NotifyFormat } fro
 import type { Db } from './db.js';
 import { hostFromUrl } from './http.js';
 import { safeEqual } from './security.js';
-import { lenient, parseBoards, parseRegistry, parseSignalKinds, type Board, type MetricRegistry, type SignalKinds } from './metrics/registry.js';
+import { parseBoardsDoc, parseMetricsDoc, parseSignalKindsDoc, readDoc, type BoardsDoc, type MetricsDoc, type SignalKindsDoc } from './metrics/registry.js';
 import { parsePathPolicy, type PathPolicy } from './paths.js';
 import { isPresetName, parseModules, resolveModules, withPresetDefaults, type ModuleName, type Modules, type PresetName } from '../presets.js';
 
@@ -103,9 +103,9 @@ export type SiteSettings = {
   /** Extra words the dashboard writes in capitals when it turns paths and codes into labels (`faq,crm`), comma separated. */
   acronyms?: string;
   /** Metrics module: the host's metric registry, signal kinds and boards (docs/metrics.md). Unset = module off. */
-  metrics?: MetricRegistry;
-  signal_kinds?: SignalKinds;
-  boards?: Board[];
+  metrics?: MetricsDoc;
+  signal_kinds?: SignalKindsDoc;
+  boards?: BoardsDoc;
 };
 
 export const WHO_SEGMENT_KEYS = ['k12', 'gov', 'higher-ed', 'business', 'isp', 'mobile', 'hosting', 'unknown'] as const;
@@ -298,9 +298,9 @@ const SETTING_PARSERS: { [K in keyof SiteSettings]-?: (v: unknown) => SiteSettin
   conversion_events: (v) => (typeof v === 'string' && /^[A-Za-z0-9_:.,\s-]{1,500}$/.test(v) && v.trim() ? v.trim() : undefined),
   staff_hosts: (v) => (typeof v === 'string' && v.length <= 1000 && /^[a-z0-9.:,\s-]+$/i.test(v) && v.trim() ? v.trim().toLowerCase() : undefined),
   acronyms: (v) => (typeof v === 'string' && v.length <= 1000 && /^[a-z0-9,\s-]+$/i.test(v) && v.trim() ? v.trim().toLowerCase() : undefined),
-  metrics: lenient(parseRegistry),
-  signal_kinds: lenient(parseSignalKinds),
-  boards: lenient((v) => parseBoards(v)),
+  metrics: readDoc(parseMetricsDoc),
+  signal_kinds: readDoc(parseSignalKindsDoc),
+  boards: readDoc((v, mode) => parseBoardsDoc(v, mode)),
 };
 
 function numberIn(v: unknown, min: number, max: number): number | undefined {
@@ -309,6 +309,13 @@ function numberIn(v: unknown, min: number, max: number): number | undefined {
 }
 
 export const SITE_SETTING_KEYS = Object.keys(SETTING_PARSERS) as Array<keyof SiteSettings>;
+
+/** Settings written through a strict parser (throws with the path of the problem) instead of the lenient reader. */
+const STRICT_WRITERS: Partial<Record<keyof SiteSettings, (v: unknown) => unknown>> = {
+  metrics: (v) => parseMetricsDoc(v, 'write'),
+  signal_kinds: (v) => parseSignalKindsDoc(v, 'write'),
+  boards: (v) => parseBoardsDoc(v, 'write'),
+};
 
 /** The site's `staff_hosts`, normalized (empty when unset). */
 export function staffHosts(settings: SiteSettings): string[] {
@@ -333,6 +340,9 @@ export function validateSetting(key: string, value: unknown): [keyof SiteSetting
   }
   const k = key as keyof SiteSettings;
   if (value === null || value === '') return [k, null];
+  // Versioned documents (metrics module) are validated strictly on write: unknown fields fail loudly.
+  const strict = STRICT_WRITERS[k];
+  if (strict) return [k, strict(value)];
   const parsed = SETTING_PARSERS[k](value);
   if (parsed === undefined) throw new Error(`invalid value for ${key}: ${JSON.stringify(value)}`);
   return [k, parsed];
