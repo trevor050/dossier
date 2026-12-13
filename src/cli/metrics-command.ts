@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises';
-import { createPgDb, databaseUrl, type Db } from '../server/db.js';
+import { databaseUrl, type Db } from '../server/db.js';
+import { openDb } from './common.js';
 import { assertSchemaReady } from '../server/migrations.js';
 import { getSite, metricsAllowed, moduleOffMessage } from '../server/sites.js';
 import { defineMetrics, defineSignalKinds, deleteMetricPoints, deleteSignals, setBoards } from '../server/metrics/config.js';
@@ -98,7 +99,7 @@ export async function metricsCommand(group: 'metrics' | 'signals' | 'boards', ra
   if (!db) {
     const url = databaseUrl();
     if (!url) throw new Error('DATABASE_URL is required');
-    db = createPgDb(url);
+    db = await openDb(url);
   }
   try {
     await assertSchemaReady(db);

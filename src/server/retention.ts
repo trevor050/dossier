@@ -17,7 +17,8 @@ export const DEFAULT_SETTINGS: Settings = {
   retention_replay_days: 30,
 };
 
-const BOUNDS: Record<keyof Settings, [number, number]> = {
+/** Allowed range per retention setting (days). The CLI and the dashboard both validate with it. */
+export const RETENTION_BOUNDS: Record<keyof Settings, readonly [number, number]> = {
   retention_human_days: [1, 3650],
   retention_bot_days: [1, 365],
   retention_replay_days: [1, 365],
@@ -26,7 +27,7 @@ const BOUNDS: Record<keyof Settings, [number, number]> = {
 function bounded(key: keyof Settings, value: unknown, fallback: number): number {
   const n = typeof value === 'number' ? value : typeof value === 'string' ? Number(value) : NaN;
   if (!Number.isFinite(n)) return fallback;
-  const [min, max] = BOUNDS[key];
+  const [min, max] = RETENTION_BOUNDS[key];
   return Math.max(min, Math.min(max, Math.trunc(n)));
 }
 

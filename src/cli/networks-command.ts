@@ -1,5 +1,6 @@
+import { openDb } from './common.js';
 import { readFileSync } from 'node:fs';
-import { createPgDb, databaseUrl } from '../server/db.js';
+import { databaseUrl } from '../server/db.js';
 import { assertSchemaReady } from '../server/migrations.js';
 import { NETWORK_SOURCES, networkStatus, refreshNetworks } from '../server/networks.js';
 
@@ -25,7 +26,7 @@ export async function networksCommand(args: string[]): Promise<void> {
   }
   const url = databaseUrl();
   if (!url) throw new Error('DATABASE_URL is required');
-  const db = createPgDb(url);
+  const db = await openDb(url);
   try {
     await assertSchemaReady(db);
     if (sub === 'status') {

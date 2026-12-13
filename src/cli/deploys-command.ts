@@ -1,7 +1,8 @@
+import { openDb } from './common.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { readFile, stat } from 'node:fs/promises';
-import { createPgDb, databaseUrl } from '../server/db.js';
+import { databaseUrl } from '../server/db.js';
 import { assertSchemaReady } from '../server/migrations.js';
 import { getSite } from '../server/sites.js';
 import { addDeploy, importDeploys, parseDeployLog, type Commit, type DeployRaw } from '../server/dashboard/deploys.js';
@@ -39,7 +40,7 @@ export async function deploysCommand(args:string[]) {
   const opt=(name:string)=>{const i=args.indexOf('--'+name);return i<0?undefined:args[i+1];};
   if (!args[0] || args.includes('--help')) {console.log(HELP);return;}
   const url=databaseUrl();if(!url) throw new Error('DATABASE_URL is required');
-  const db=createPgDb(url);
+  const db=await openDb(url);
   try {
     await assertSchemaReady(db);
     const site=await getSite(db,opt('site')??'default');if(!site) throw new Error('unknown site');

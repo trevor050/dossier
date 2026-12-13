@@ -1,8 +1,9 @@
+import { openDb } from './common.js';
 import { issueReadToken, revokeReadToken } from '../server/read-token.js';
 import { MODULE_NAMES, PRESET_NAMES, PRESETS, trackerChunks, trackerSnippet } from '../presets.js';
 import { links as listLinks, publicSiteSettings } from '../server/admin/api.js';
 import { getConfig } from '../server/config.js';
-import { createPgDb, databaseUrl, type Db } from '../server/db.js';
+import { databaseUrl, type Db } from '../server/db.js';
 import { createLink, deleteLink, findLink } from '../server/links.js';
 import { assertSchemaReady } from '../server/migrations.js';
 import { dashboardBase } from '../server/notify.js';
@@ -46,7 +47,7 @@ function fail(message: string): never {
 async function withDb<T>(fn: (db: Db) => Promise<T>): Promise<T> {
   const url = databaseUrl();
   if (!url) fail('DATABASE_URL is not set. Put it in .env or export it.');
-  const db = createPgDb(url);
+  const db = await openDb(url);
   try {
     await assertSchemaReady(db);
     return await fn(db);
@@ -321,7 +322,7 @@ export async function linksCommand(argv: string[]): Promise<void> {
   let backend: LinkBackend;
   const url = databaseUrl();
   if (url) {
-    const db = createPgDb(url);
+    const db = await openDb(url);
     await assertSchemaReady(db);
     if (!(await getSite(db, siteId))) {
       await db.close();

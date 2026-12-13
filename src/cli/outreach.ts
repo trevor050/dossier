@@ -1,7 +1,8 @@
+import { openDb } from './common.js';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { basename } from 'node:path';
 import { getConfig } from '../server/config.js';
-import { createPgDb, databaseUrl, type Db } from '../server/db.js';
+import { databaseUrl, type Db } from '../server/db.js';
 import { assertSchemaReady } from '../server/migrations.js';
 import { dashboardBase } from '../server/notify.js';
 import { importSends, listSends, type ImportResult, type SendRow } from '../server/outreach/sends.js';
@@ -118,7 +119,7 @@ export async function outreachCommand(argv: string[]): Promise<void> {
   let backend: Backend;
   const url = databaseUrl();
   if (url) {
-    const db = createPgDb(url);
+    const db = await openDb(url);
     await assertSchemaReady(db);
     const site = await getSite(db, siteId);
     const problem = !site ? `no site "${siteId}"` : moduleOffMessage(site, 'outreach');
