@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createRelay } from '../src/relay.js';
+import { loadVisits } from '../src/server/analytics/visits.js';
 import { encodeIpOrg, resetIpOrg } from '../src/server/asn.js';
 import { cookielessIds, createCollectHandler } from '../src/server/collect.js';
 import { clearSaltCache, utcDay } from '../src/server/cookieless.js';
@@ -129,6 +130,45 @@ describe('relay identity and ingest', () => {
     expect(logged).toContain('Relay ingest failed');
     for (const value of [IP, PREFIX, '203.0.113.0', '192.0.2.33']) expect(logged).not.toContain(value);
     expect(rawFetch).not.toHaveBeenCalled();
+  });
+
+  it('classifies relayed headless traffic and encoded-fragment crawls like native visits', async () => {
+    vi.stubGlobal('fetch', (url: URL, init: RequestInit) => collect(new Request(url, init)));
+    const relay = createRelay({ url: endpoint, site: 'relay', serverKey: key, dailySalt: () => Buffer.alloc(32, 78) });
+    const now = new Date();
+    const from = new Date(now.getTime() - 60_000);
+    const cases = [
+      { ua: UA.replace('Chrome/', 'HeadlessChrome/'), ip: '198.51.100.57', pages: ['/public/headless'], tier: 'bot', reason: 'known bot user agent' },
+      { ua: UA, ip: '198.51.100.58', pages: ['/public/crawl%23alpha', '/public/crawl%23beta'], tier: 'automated', reason: 'encoded-fragment' },
+    ];
+    for (const sample of cases) {
+      for (const [i, page] of sample.pages.entries()) {
+        const ts = new Date(from.getTime() + (20 + i) * 1000).toISOString();
+        const body = JSON.stringify({
+          ...track(page), cookieless: true, events: [{ type: 'visit', seq: i, ts }],
+          summary: { pageview_id: `quality-page-${i}`, started_at: ts, active_seconds: 1, interactions: 0, max_scroll_pct: 0 },
+        });
+        const native = await collect(new Request(endpoint, {
+          method: 'POST', body,
+          headers: { origin: 'https://browser.example', 'user-agent': sample.ua, 'accept-language': 'en-US' },
+        }), { ip: sample.ip });
+        expect(native.status).toBe(204);
+        expect(await relay.forward(body, { ip: sample.ip, userAgent: sample.ua, acceptLanguage: 'en-US', now })).toEqual({ sent: true });
+      }
+
+      const { rows } = await db.query<{ sid: string; site_id: string; is_bot: boolean; bot_score: number; bot_reasons: string }>(
+        `SELECT sid, site_id, is_bot, bot_score, bot_reasons FROM sessions WHERE page=$1 ORDER BY site_id`, [sample.pages[0]],
+      );
+      expect(rows.map((row) => row.site_id)).toEqual(['browser', 'relay']);
+      expect(rows.map((row) => row.is_bot)).toEqual(sample.tier === 'bot' ? [true, true] : [false, false]);
+      expect(rows[1]).toMatchObject({ bot_score: rows[0]!.bot_score, bot_reasons: rows[0]!.bot_reasons });
+      for (const { sid, site_id } of rows) {
+        const { visits } = await loadVisits(db, {
+          siteId: site_id, from, to: now, includeBots: true, includeStaff: false, host: null, goals: [], ownHosts: [], onlySids: [sid],
+        });
+        expect(visits).toMatchObject([{ tier: sample.tier, tierReason: expect.stringContaining(sample.reason) }]);
+      }
+    }
   });
 
   it('refuses relay key, site, id, prefix and session ownership mismatches', async () => {

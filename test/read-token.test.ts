@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { writeVisit } from '../src/demo/visit-writer.js';
 import { createAdminHandler } from '../src/server/admin/handler.js';
 import { createPgliteDb, type Db } from '../src/server/db.js';
 import { migrate } from '../src/server/migrations.js';
@@ -26,8 +27,9 @@ afterAll(async () => {
   if (oldAdmin === undefined) delete process.env.DOSSIER_ADMIN_TOKEN; else process.env.DOSSIER_ADMIN_TOKEN = oldAdmin;
   await db.close();
 });
-function call(api: string, method = 'GET', site?: string, extra: Record<string,string> = {}) {
+function call(api: string, method = 'GET', site?: string, extra: Record<string,string> = {}, params: Record<string, string> = {}) {
   const url = new URL('https://dossier.example/api/admin');
+  for (const [key, value] of Object.entries(params)) url.searchParams.set(key, value);
   if (api) url.searchParams.set('api', api);
   if (site !== undefined) url.searchParams.set('site', site);
   return admin(new Request(url, { method, headers: { authorization: `Bearer ${token}`, ...extra } }));
@@ -57,14 +59,51 @@ describe('site read tokens', () => {
     const dup = await admin(new Request('https://dossier.example/api/admin?api=sites&site=alpha&site=beta', {headers:{authorization:`Bearer ${token}`}}));
     expect(dup.status).toBe(403);
   });
+  it('reads Pulse and its filtered visit drilldowns without crossing site boundaries', async () => {
+    const start = new Date(Date.now() - 60_000);
+    for (const [site, sid, campaign] of [
+      ['alpha', 'alpha-match', 'pilot'], ['alpha', 'alpha-other', 'newsletter'], ['beta', 'beta-match', 'pilot'],
+    ] as const) {
+      await writeVisit(db, site, {
+        sid, vid: `visitor-${sid}`, start, host: `${site}.example`, landing: `/pilot?utm_campaign=${campaign}`,
+        org: 'Example Broadband', geo: { country: 'CA' },
+        pages: [{ path: '/pilot', at: 0, active: 12, sections: [['details', 6]] }],
+        events: [{ type: 'choose_plan', at: 5, data: { subject: 'starter' } }],
+      });
+    }
+    const cohort = { range: 'all', campaign: 'pilot', network: 'Example Broadband', place: 'CA' };
+    for (const method of ['GET', 'POST']) {
+      const pulse = await call('analytics.pulse', method, undefined, {}, cohort);
+      expect(pulse.status).toBe(200);
+      expect(await pulse.json()).toMatchObject({ current: { visits: 1 }, sections: [{ key: 'details', visits: 1 }] });
+
+      const filters = {
+        ...cohort, pg: '/pilot', bucket: start.toISOString().slice(0, 13), hour: String(start.getUTCHours()),
+        weekday: String((start.getUTCDay() + 6) % 7), action: 'choose_plan', subject: 'starter',
+        area: 'details', tier: 'engaged', mode: 'engaged',
+      };
+      const visits = await call('analytics.visits', method, undefined, {}, filters);
+      expect(visits.status).toBe(200);
+      expect(await visits.json()).toMatchObject({ total: 1, stories: [{ sid: 'alpha-match' }] });
+      const wrongSubject = await call('analytics.visits', method, undefined, {}, { ...filters, subject: 'other' });
+      expect(await wrongSubject.json()).toMatchObject({ total: 0, stories: [] });
+
+      expect((await call('analytics.pulse', method, 'beta', {}, cohort)).status).toBe(403);
+      expect((await call('analytics.visits', method, 'beta', {}, filters)).status).toBe(403);
+      const foreignVisit = await call('analytics.visits', method, undefined, {}, { range: 'all', sid: 'beta-match' });
+      expect(await foreignVisit.json()).toMatchObject({ total: 0, selected: null, stories: [] });
+    }
+  });
   it('rejects all other routes, methods and alternate authentication, and audits the label', async () => {
     const spy = vi.spyOn(console, 'log').mockImplementation(() => {});
     try {
-      for (const route of ['', 'status', 'login', 'logout', 'tasks', 'outreach.graph', 'analytics.unknown', 'link']) {
+      for (const route of ['', 'status', 'login', 'logout', 'tasks', 'outreach.graph', 'prospects', 'sends', 'inbox', 'inbox_item', 'inbox_badge', 'settings', 'analytics.unknown', 'link']) {
         expect((await call(route, 'GET', undefined, {cookie:'dossier_session=anything'})).status, route).toBe(403);
       }
       expect((await call('sites', 'DELETE')).status).toBe(403);
-      expect((await call('task', 'POST')).status).toBe(403);
+      for (const route of ['task', 'delete', 'label', 'mark', 'prune', 'links', 'link', 'settings', 'inbox_delete', 'outreach_import', 'prospect.upsert', 'prospect.set', 'prospect.note']) {
+        expect((await call(route, 'POST')).status, route).toBe(403);
+      }
       const demo = createAdminHandler({ db, demo: true });
       for (const bearer of [token, 'dsr_invalid']) {
         const request = new Request('https://dossier.example/api/admin?api=task', {

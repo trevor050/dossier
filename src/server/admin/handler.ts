@@ -159,7 +159,7 @@ const READ_TOKEN_ROUTES = new Set([
   'analytics.site', 'analytics.compare', 'analytics.brief', 'analytics.visits', 'analytics.segments',
   'analytics.flows', 'analytics.attention', 'analytics.actions', 'analytics.overview', 'analytics.acquisition',
   'analytics.content', 'analytics.page', 'analytics.behavior', 'analytics.funnels', 'analytics.audience',
-  'analytics.quality', 'analytics.live', 'sites', 'deploys',
+  'analytics.quality', 'analytics.live', 'analytics.pulse', 'sites', 'deploys',
 ]);
 
 /**
