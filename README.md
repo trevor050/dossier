@@ -122,17 +122,17 @@ See [docs/inbox.md](docs/inbox.md) for `?kind=message` (forms and chats).
 
 ## Metrics and boards
 
-Optional per site: backends can push aggregate numbers (signups, API latency, spend) and dated signals (deploys, incidents) with the same server key, and the dashboard shows them on boards next to the analytics. Sites that do not define metrics see no change.
+Optional per site: backends can push aggregate numbers (signups, API latency, spend), dated signals (deploys) and conditions that open and resolve (incidents, cost guards) with the same server key, and the dashboard shows them on boards next to the analytics. Sites that do not define metrics see no change.
 
 ```bash
 npx dossier metrics define --site my-site --file metrics.json
 npx dossier boards set --site my-site --file boards.json
 curl -X POST "https://dossier.example.com/api/collect?kind=metrics" \
   -H "Authorization: Bearer $DOSSIER_SERVER_KEY" -H 'Content-Type: application/json' \
-  --data '{"mode":"set","points":[{"metric":"signups","at":"2026-12-13","value":42,"dims":{"plan":"team"}}]}'
+  --data '{"mode":"set","points":[{"metric":"errors","at":"2026-12-13T15:00:00Z","value":42,"dims":{"route":"sync"}}]}'
 ```
 
-Counts of people can be protected with a minimum group size, and alert rules can fire on thresholds. See [docs/metrics.md](docs/metrics.md) and [examples/metrics](examples/metrics).
+Configuration files are versioned and validated strictly. Values are exact decimals; each producer `source` owns its share of a cell; `add` batches carry an `Idempotency-Key`; buckets without data stay gaps instead of zeros. Figures can be protected by a minimum number of contributors, and alert rules can fire on thresholds, on producers that went silent and on signals. See [docs/metrics.md](docs/metrics.md) and [examples/metrics](examples/metrics).
 
 ## Configuration
 

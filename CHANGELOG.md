@@ -25,10 +25,17 @@
 
 ### Metrics, signals and boards
 
-- Metrics, signals and boards (opt-in per site). Backends push aggregate numbers (`?kind=metrics`, `set` or `add` per hour or day bucket) and dated signals (`?kind=signals`) with the site's server key, against a registry defined with `dossier metrics define`. Boards (`dossier boards set`) appear as tabs after the analytics sections with stat, line, bar, stacked, table, breakdown, signals and built-in analytics panels, previous-period comparison, thresholds and signal markers. Count metrics can set a minimum group size `k`; smaller groups are folded on read, with complementary suppression so totals cannot be subtracted to reveal them. Alert rules gain a `metric` trigger. Read routes: `metrics.registry`, `metrics.series`, `metrics.breakdown`, `signals.list`, `boards`. See docs/metrics.md.
+- Metrics, signals and boards (opt-in per site). Backends push aggregate numbers (`?kind=metrics`, per hour or day bucket) and signals (`?kind=signals`) with the site's server key, against a registry defined with `dossier metrics define`. Boards (`dossier boards set`) appear as tabs after the analytics sections with stat, line, bar, stacked, table, breakdown, signals and built-in analytics panels, previous-period comparison, thresholds, signal markers and condition bands. Read routes: `metrics.registry`, `metrics.series`, `metrics.breakdown`, `signals.list`, `boards`. See docs/metrics.md.
+  - The registry, signal kinds and boards are versioned documents (`"version": 1`): strict on write (unknown fields are refused with their path), preserved on read so a newer Dossier's fields survive.
+  - Values are stored as exact decimals. Each producer `source` owns its part of a cell under `set`; `add` requires an `Idempotency-Key` per batch (a retry is a no-op, a reused key with another body is refused).
+  - Buckets without data read as gaps, not zeros; every metric reports `last_received_at`.
+  - Each metric pins the time zone its days are cut in, so changing the site's time zone does not shift stored days.
+  - Metrics can set `k`, a minimum number of contributors behind a published figure; points then carry `contributors`, and small groups are folded with complementary suppression.
+  - Signals with a `key` and `state` (`open`, `resolved`) are conditions with one record per key, re-open counts, and bands on charts.
+  - Alert rules gain `metric` (threshold; never fires on missing data), `metric_stale` and `signal` triggers.
 - `dossier demo` includes a site with three boards (`?site=quillmark`).
 
-Migration 21 adds `metric_points` and `signals`. Run `dossier migrate` before deploying.
+Migration 21 adds `metric_points`, `metric_sources`, `metric_batches` and `signals`. Run `dossier migrate` before deploying.
 
 ## 0.5.1
 
