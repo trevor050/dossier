@@ -1,5 +1,5 @@
 // Bundles everything the server serves to browsers into two generated TS modules:
-//   src/generated/client-assets.ts  tracker script + lazy recorder/fingerprint chunks (served by /api/collect)
+//   src/generated/client-assets.ts  tracker script + lazy module/recorder/fingerprint chunks (served by /api/collect)
 //   src/generated/admin-assets.ts   dashboard app, styles and replay player (served by /api/admin)
 // Usage: node scripts/build-assets.mjs [--if-missing]
 import { execFileSync } from 'node:child_process';
@@ -56,10 +56,15 @@ const browser = { platform: 'browser', target: ['es2020', 'safari15'], format: '
 const [tracker] = await bundle('src/chunks/tracker.ts', browser);
 const [recorder] = await bundle('src/chunks/recorder.ts', browser);
 const [fingerprint] = await bundle('src/chunks/fingerprint.ts', browser);
+// Optional tracker modules (TRACKER_CHUNKS in src/presets.ts), loaded by the tracker as `?asset=<name>`.
+const trackerModules = ['errors', 'forms', 'vitals', 'chat'];
+const modules = {};
+for (const name of trackerModules) modules[`${name}.js`] = asset(js, (await bundle(`src/chunks/${name}.ts`, browser))[0].text);
 emit(clientOut, 'CLIENT_ASSETS', {
   'tracker.js': asset(js, tracker.text),
   'recorder.js': asset(js, recorder.text),
   'fingerprint.js': asset(js, fingerprint.text),
+  ...modules,
 });
 
 const app = await bundle('dashboard/main.tsx', {
@@ -88,7 +93,8 @@ emit(adminOut, 'ADMIN_ASSETS', {
 
 const kb = (s) => `${(Buffer.byteLength(s) / 1024).toFixed(1)} KB`;
 console.log(
-  `assets: tracker ${kb(tracker.text)}, recorder ${kb(recorder.text)}, fingerprint ${kb(fingerprint.text)}, ` +
+  `assets: tracker ${kb(tracker.text)} + ${trackerModules.map((n) => `${n} ${kb(modules[`${n}.js`].body)}`).join(', ')}, ` +
+    `recorder ${kb(recorder.text)}, fingerprint ${kb(fingerprint.text)}, ` +
     `dashboard ${kb(pick(app, '.js'))} + ${kb(pick(app, '.css'))} css, player ${kb(pick(player, '.js'))}`,
 );
 
