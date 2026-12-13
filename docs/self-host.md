@@ -126,7 +126,15 @@ Keep the admin API private for embedding hosts and issue each site a read token.
 - **Health.** `GET /api/health` (any prefix) answers 200 with `{"ok":true,"status":"ok","schema":5}` when the database answers and the schema is current, and 503 with `database_unreachable`, `migrations_pending` or `shutting_down` otherwise.
 - **Shutdown.** On SIGTERM or SIGINT the server stops accepting connections, reports 503 on health, finishes in-flight requests and pending notifications and closes the database pool, all within 10 seconds, then exits 0. A second signal exits immediately.
 - **Logs.** JSON lines (`time`, `level`, `msg`, fields) when stdout is not a terminal or `DOSSIER_LOG_FORMAT=json`. Errors are rate limited per kind. `DOSSIER_LOG_REQUESTS=1` adds one line per request with method, path, status and duration; IPs, query strings and bodies are never logged.
-- **Retention.** The server prunes expired data a minute after start and then every `DOSSIER_RETENTION_INTERVAL_MIN` minutes (default 60), in bounded batches, using the retention settings from the dashboard. `npx dossier prune` does the same once.
+- **Retention.** The server prunes expired data a minute after start and then every `DOSSIER_RETENTION_INTERVAL_MIN` minutes (default 60), in bounded batches, using the retention settings. `npx dossier prune` does the same once. The settings cover the whole instance (every site), and are set in the dashboard or with `dossier retention --human-days N --bot-days N --replay-days N [--json]` (no options prints them):
+
+  | Key | Range (days) | Default | Deletes |
+  |---|---|---|---|
+  | `retention_human_days` | 1-3650 | 365 | Human visits, their events and unattached server events |
+  | `retention_bot_days` | 1-365 | 30 | Visits classified as bots |
+  | `retention_replay_days` | 1-365 | 30 | Session replay chunks |
+
+  Inbox messages, metric points and signals are never pruned by retention (delete them with `dossier inbox rm`, `dossier metrics delete` and `dossier signals delete`).
 - **Upgrades.** Pull the new image (or install the new version) and restart; `serve --migrate` applies new migrations first. Without `--migrate`, run `dossier migrate` before starting the new version; the old version keeps working on the migrated schema meanwhile. On large databases use `dossier migrate --concurrently` (or `serve --migrate --concurrently`) so index builds do not block writes.
 - **Backups.** Everything is in Postgres. `pg_dump` the database; restoring it restores Dossier.
 - **Resources.** The server is one Node process; 512 MB is plenty for small sites. Postgres connections are limited by `DOSSIER_DB_POOL_MAX` (default 3).

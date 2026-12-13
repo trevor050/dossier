@@ -20,6 +20,7 @@ const VIEWS: Record<Public.DossierView, { heads: string[]; home: string; preset:
   site: { heads: ['site', 'explore'], home: '#/site', preset: 'full', Component: SiteView },
   analytics: { heads: ['site', 'explore'], home: '#/site', preset: 'analytics', Component: SiteView },
 };
+export const supportedViews: typeof Public.supportedViews = Object.freeze(Object.keys(VIEWS) as Public.DossierView[]);
 const DASHBOARD_KEYS = new Set(['preset', 'outreach', 'inbox', 'name', 'defaultRange']);
 const RANGES = ['today', '7d', '30d', '90d', 'all'];
 

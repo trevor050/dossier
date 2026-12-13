@@ -47,7 +47,10 @@ export interface DossierNavigateOptions {
 export interface DossierMountOptions {
   /** Site id. Sent as `params.site` on every fetcher call. */
   site: string;
-  /** Views to include, in order; the first is the default. */
+  /**
+   * Views to include, in order; the first is the default. Today every view is the Site surface, so list
+   * exactly one (`site` or `analytics`); listing both throws. Both open at the home route `#/site`.
+   */
   views: DossierView[];
   fetcher: DossierFetcher;
   theme: DossierTheme;
@@ -67,6 +70,9 @@ export interface DossierHandle {
   /** Unmount, clear cached data and empty the shadow root. The element can be mounted again. */
   unmount(): void;
 }
+
+/** The views this build can mount, for feature detection before `mountDossier` (which throws on others). */
+export declare const supportedViews: readonly DossierView[];
 
 /** Mount Dossier inside `element` (in a shadow root it owns). One embed per page at a time. */
 export declare function mountDossier(element: HTMLElement, options: DossierMountOptions): DossierHandle;

@@ -5,7 +5,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DossierFetcher, DossierHandle, DossierMountOptions } from '../dist/embed/index.js';
 
-const { mountDossier } = await import('../dist/embed/index.js');
+const { mountDossier, supportedViews } = await import('../dist/embed/index.js');
 
 const kpis = { visits: 3, people: 2, pageviews: 5, median_engaged: 14, bounce_rate: 0.3, conversions: 1, conversion_rate: 0.33 };
 const DATA: Record<string, unknown> = {
@@ -191,6 +191,8 @@ describe('mountDossier', () => {
   it('rejects mixed presets and malformed dashboard options', () => {
     const base = { site: 'acme', fetcher, theme: { mode: 'light' as const } };
     expect(() => mountDossier(host, { ...base, views: ['site', 'analytics'] })).toThrow(/mount one of them/);
+    expect(supportedViews).toEqual(['site', 'analytics']);
+    expect(Object.isFrozen(supportedViews)).toBe(true);
     expect(() => mountDossier(host, { ...base, views: ['site'], dashboard: { preset: 'analytics' } })).toThrow(/does not match/);
     expect(() => mountDossier(host, { ...base, views: ['site'], dashboard: { outreach: 'yes' as unknown as boolean } })).toThrow(/boolean/);
     expect(() => mountDossier(host, { ...base, views: ['site'], dashboard: { defaultRange: '1y' as '7d' } })).toThrow(/defaultRange/);

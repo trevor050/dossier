@@ -1,4 +1,5 @@
-import { createPgDb, databaseUrl, type Db } from '../server/db.js';
+import { openDb } from './common.js';
+import { databaseUrl, type Db } from '../server/db.js';
 import { assertSchemaReady } from '../server/migrations.js';
 import { installPreset, presetFor, PRESETS } from '../server/alerts/defaults.js';
 import { detectMoments } from '../server/alerts/detect.js';
@@ -67,7 +68,7 @@ export async function alertsCommand(argv: string[]): Promise<void> {
   }
   const url = databaseUrl();
   if (!url) fail('Set DATABASE_URL.');
-  const db: Db = createPgDb(url);
+  const db: Db = await openDb(url);
   try {
     await assertSchemaReady(db);
     if (cmd === 'run') {

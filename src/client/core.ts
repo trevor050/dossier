@@ -929,7 +929,9 @@ function start(options: DossierOptions, load: ModuleLoader): Dossier {
 
   // ---- go -----------------------------------------------------------------
   track('visit', { title: trimLong(document.title, 200), path: trimLong(location.pathname + location.search, 300) });
+  // A client-rendered 404 page (a lazy route) may set its meta after init: look again shortly.
   checkStatusMeta();
+  checkStatusSoon();
   if (document.readyState === 'loading') on(document, 'DOMContentLoaded', checkStatusMeta);
   void send();
   on(

@@ -3,7 +3,7 @@ import type { Db } from '../db.js';
 import { HttpError, json, logError, readJson, type RequestContext } from '../http.js';
 import { assertSchemaReady, SchemaNotReadyError } from '../migrations.js';
 import { RateLimiter } from '../security.js';
-import { moduleOn, siteForServerKey, type Site } from '../sites.js';
+import { moduleOn, requestServerKey, siteForServerKey, type Site } from '../sites.js';
 import type { Result } from '../validate.js';
 import { format, parseValue, type Micro } from './decimal.js';
 import { truncate } from './math.js';
@@ -481,8 +481,8 @@ const limiter = new RateLimiter(METRIC_LIMITS.requestsPerMinute, 60_000);
 /** `?kind=metrics` and `?kind=signals`. The server key decides the site; a site without the module answers 404. */
 export async function ingestMetrics(req: Request, db: Db | null, kind: 'metrics' | 'signals', _ctx?: RequestContext): Promise<Response> {
   if (req.method !== 'POST') return json({ error: 'method not allowed' }, { status: 405, headers: { allow: 'POST' } });
-  const auth = req.headers.get('authorization') ?? '';
-  const key = auth.toLowerCase().startsWith('bearer ') ? auth.slice(7).trim() : null;
+  // X-Dossier-Key, else Authorization: Bearer (the shared rule: behind Cloud Run IAM the platform owns Authorization).
+  const key = requestServerKey(req);
   if (!key) return json({ error: 'missing server key' }, { status: 401 });
   if (!db) return json({ error: 'no_database' }, { status: 503 });
   try {

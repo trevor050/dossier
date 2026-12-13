@@ -58,21 +58,29 @@
       "types": "./dist/embed/index.d.ts",
       "default": "./dist/embed/index.js"
     },
-    "./package.json": "./package.json"
+    "./package.json": "./package.json",
+    "./schemas/*": "./schemas/*"
   },
   "files": [
     "dist",
-    "!dist/**/*.map"
+    "!dist/**/*.map",
+    "schemas",
+    "skills",
+    "llms.txt",
+    "docs/*.md",
+    "docs/recipes",
+    "examples"
   ],
   "scripts": {
-    "build": "node scripts/build-assets.mjs && tsc -p tsconfig.build.json && node scripts/postbuild.mjs",
+    "build": "node scripts/build-assets.mjs && tsc -p tsconfig.build.json && node scripts/postbuild.mjs && node scripts/build-schemas.mjs",
     "build:assets": "node scripts/build-assets.mjs",
     "size": "node scripts/build-assets.mjs --if-missing && node scripts/tracker-size.mjs",
     "typecheck": "node scripts/build-assets.mjs --if-missing && tsc -p tsconfig.json --noEmit",
     "test": "node scripts/build-assets.mjs --if-missing && vitest run",
     "demo": "npm run build && node dist/cli/index.js demo",
     "prepare": "npm run build",
-    "prepack": "npm run build"
+    "prepack": "npm run build",
+    "build:schemas": "tsc -p tsconfig.build.json && node scripts/build-schemas.mjs"
   },
   "dependencies": {
     "isbot": "^5.2.5",

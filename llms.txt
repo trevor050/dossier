@@ -1,0 +1,39 @@
+# Dossier
+
+> Self-hosted, person-level website analytics on your own Postgres: who opened your named links, what each visitor read and for how long, form submissions joined to the visit, outreach and CRM matching, aggregate product metrics and boards, and an embeddable dashboard. Every module is opt-in per site. Package: `@trevor050/dossier`.
+
+Install with an agent: follow `skills/dossier/SKILL.md`. It walks stack → preset → ingest → hosting → mapping → config → deploy → doctor → verify, and every step names the command and the check that proves it. The CLI is the interface: `npx dossier <command> --json` prints one JSON object, and the exit code is 0 ok, 1 failed, 2 invalid input, 3 environment not ready. Errors carry `fix`, saying what to change. `npx dossier <command> --help` is always current.
+
+## Start here
+
+- [Agent skill](skills/dossier/SKILL.md): the install decision procedure
+- [Recipe: personal site](docs/recipes/personal-site.md): static site on Vercel and Neon, named links
+- [Recipe: business site](docs/recipes/business-site.md): cookieless visits, forms in the inbox, goals, Docker and Postgres
+- [Recipe: product](docs/recipes/product.md): relay ingest through your backend, metrics, boards, embedded dashboard, Cloud Run
+
+## Reference
+
+- [Setup](docs/setup.md): the tracker, frameworks, privacy modes, goals, server events, notifications
+- [Self-hosting](docs/self-host.md): Docker, client IPs behind a proxy, Cloudflare Access, retention, operations
+- [Privacy](docs/privacy.md): what is stored in each mode
+- [Relay sites](docs/relay.md): `createRelay`, the daily salt, path policy, read tokens
+- [Metrics, signals and boards](docs/metrics.md): registry, ingest, k-suppression, boards, alerts
+- [Embedding](docs/embed.md): `mountDossier`, the read-token proxy, theming
+- [Inbox](docs/inbox.md): form submissions and chats from your backend
+- [Alerts](docs/alerts.md): rules and delivery
+- [Outreach](docs/outreach.md): prospect sends matched to visits, CRM sync
+- [Identity](docs/identity.md): how visits are linked to people
+
+## Schemas
+
+JSON Schemas (draft 2020-12) in `schemas/`, also printed by `npx dossier schema <name>`. The CLI (`dossier validate`, `site apply`) and the server validate with the same rules.
+
+- [site-config](schemas/site-config.schema.json): `dossier/site.json`
+- [site-settings](schemas/site-settings.schema.json): every site setting
+- [metrics](schemas/metrics.schema.json), [signal-kinds](schemas/signal-kinds.schema.json), [boards](schemas/boards.schema.json): metric registry, signal kinds, boards
+- [metric-points](schemas/metric-points.schema.json), [signals](schemas/signals.schema.json): ingest request bodies
+
+## Optional
+
+- [Network sources](docs/network-sources.md): hosting and VPN lists and their licenses
+- [Migrating from 0.1](docs/migrating-from-0.1.md)

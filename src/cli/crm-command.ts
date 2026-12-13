@@ -1,9 +1,10 @@
+import { openDb } from './common.js';
 import { randomUUID } from 'node:crypto';
 import { writeProspect } from '../server/outreach/prospect-state.js';
 import { importAttioSnapshot } from '../server/outreach/attio-snapshot.js';
 import { attioEnabled, diffAttio } from '../server/outreach/crm-reconcile.js';
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { createPgDb, databaseUrl, type Db } from '../server/db.js';
+import { databaseUrl, type Db } from '../server/db.js';
 import { assertSchemaReady } from '../server/migrations.js';
 import { AttioClient, AttioListSync, type PushPlan } from '../server/outreach/attio.js';
 import { crmAnalytics, syncFromCrm } from '../server/outreach/crm.js';
@@ -78,7 +79,7 @@ export async function crmCommand(argv: string[]): Promise<void> {
   if (!native && !token) fail(`${tokenEnv} is not set`);
   const url = databaseUrl() ?? fail('DATABASE_URL is not set');
 
-  const db = createPgDb(url);
+  const db = await openDb(url);
   try {
     await assertSchemaReady(db);
     const site = (await getSite(db, siteId)) ?? fail(`Unknown site: ${siteId}`);

@@ -105,7 +105,7 @@ Changing the registry never rewrites stored points. Redefining a metric may chan
 
 ## Sending metrics
 
-`POST /api/collect?kind=metrics` with `Authorization: Bearer <server key>`. The key decides the site; `?site=` is optional and must match it (403 otherwise).
+`POST /api/collect?kind=metrics` with `Authorization: Bearer <server key>`, or `X-Dossier-Key: <server key>` when a platform in front of Dossier (Cloud Run IAM) owns `Authorization`. The key decides the site; `?site=` is optional and must match it (403 otherwise).
 
 ```json
 {

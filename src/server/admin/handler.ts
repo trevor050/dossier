@@ -200,7 +200,8 @@ type Auth =
 const accessConfigured = (config: DossierConfig) => Boolean(config.access.teamDomain && config.access.audiences.length);
 
 // Explicit allowlist. New analytics routes need to opt in after their read behavior is checked.
-const READ_TOKEN_ROUTES = new Set([
+/** Admin API routes a site read token (`dsr_`) may call: analytics reads, `sites` and `deploys`. Hosts proxying the embed allow exactly these. */
+export const READ_TOKEN_ROUTES: ReadonlySet<string> = new Set([
   'analytics.site', 'analytics.compare', 'analytics.brief', 'analytics.visits', 'analytics.segments',
   'analytics.flows', 'analytics.attention', 'analytics.actions', 'analytics.overview', 'analytics.acquisition',
   'analytics.content', 'analytics.page', 'analytics.behavior', 'analytics.funnels', 'analytics.audience',

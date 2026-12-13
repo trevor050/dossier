@@ -1,5 +1,6 @@
+import { openDb } from './common.js';
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { createPgDb, databaseUrl } from '../server/db.js';
+import { databaseUrl } from '../server/db.js';
 import { assertSchemaReady } from '../server/migrations.js';
 import { invalidateOutreach } from '../server/outreach/model.js';
 import { getSite, moduleOffMessage } from '../server/sites.js';
@@ -48,7 +49,7 @@ export async function importCommand(argv: string[]): Promise<void> {
   const url = databaseUrl();
   if (!url) throw new Error('DATABASE_URL is not set');
 
-  const db = createPgDb(url);
+  const db = await openDb(url);
   try {
     await assertSchemaReady(db);
     const site = await getSite(db, siteId);

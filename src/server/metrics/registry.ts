@@ -112,7 +112,7 @@ export const ANALYTICS_BLOCKS: Record<string, readonly string[]> = {
 
 export const NAME_RE = /^[a-z][a-z0-9_]{0,63}$/;
 export const VALUE_RE = /^[a-z0-9_.:-]{1,64}$/;
-const BOARD_ID_RE = /^[a-z0-9][a-z0-9_-]{0,39}$/;
+export const BOARD_ID_RE = /^[a-z0-9][a-z0-9_-]{0,39}$/;
 
 /**
  * Names of the dashboard's built-in tabs and sections (lowercase id or label -> the tab shown).
@@ -129,12 +129,13 @@ export const BUILTIN_TABS: ReadonlyMap<string, string> = new Map([
 export const REGISTRY_LIMITS = { metrics: 200, dims: 4, values: 200, signalKinds: 100, signalFields: 8, boards: 12, panels: 30, k: 1000 } as const;
 export const GRAIN_MS: Record<MetricGrain, number> = { hour: 3_600_000, day: 86_400_000 };
 
+// `$schema` is accepted at the top of every document (editor support) and never stored.
 const FIELDS = {
-  metricsFile: ['version', 'metrics', 'signal_kinds'],
-  metricsDoc: ['version', 'metrics'],
-  kindsDoc: ['version', 'kinds'],
-  kindsFile: ['version', 'signal_kinds'],
-  boardsDoc: ['version', 'boards'],
+  metricsFile: ['$schema', 'version', 'metrics', 'signal_kinds'],
+  metricsDoc: ['$schema', 'version', 'metrics'],
+  kindsDoc: ['$schema', 'version', 'kinds'],
+  kindsFile: ['$schema', 'version', 'signal_kinds'],
+  boardsDoc: ['$schema', 'version', 'boards'],
   metric: ['label', 'unit', 'kind', 'grain', 'timezone', 'dims', 'k', 'description'],
   dim: ['label', 'values', 'labels'],
   kind: ['label', 'description', 'title', 'fields'],
