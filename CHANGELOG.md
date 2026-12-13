@@ -25,7 +25,7 @@
 
 ### Metrics, signals and boards
 
-- Metrics, signals and boards (opt-in per site). Backends push aggregate numbers (`?kind=metrics`, per hour or day bucket) and signals (`?kind=signals`) with the site's server key, against a registry defined with `dossier metrics define`. Boards (`dossier boards set`) appear as tabs after the analytics sections with stat, line, bar, stacked, table, breakdown, signals and built-in analytics panels, previous-period comparison, thresholds, signal markers and condition bands. Read routes: `metrics.registry`, `metrics.series`, `metrics.breakdown`, `signals.list`, `boards`. See docs/metrics.md.
+- Metrics, signals and boards, the `metrics` module (on with the `product` preset or `modules`; a site configured before 0.6 gets it once it defines metrics, signal kinds or boards). Backends push aggregate numbers (`?kind=metrics`, per hour or day bucket) and signals (`?kind=signals`) with the site's server key, against a registry defined with `dossier metrics define`. Boards (`dossier boards set`) appear as tabs after the analytics sections with stat, line, bar, stacked, table, breakdown, signals and built-in analytics panels, previous-period comparison, thresholds, signal markers and condition bands. Read routes: `metrics.registry`, `metrics.series`, `metrics.breakdown`, `signals.list`, `boards`. See docs/metrics.md.
   - The registry, signal kinds and boards are versioned documents (`"version": 1`): strict on write (unknown fields are refused with their path), preserved on read so a newer Dossier's fields survive.
   - Values are fixed-point decimals (six places) from parsing to alert thresholds and may be sent as decimal strings; an overflowing cell is a 422 and stores nothing. Writes need a database adapter with transactions. Each producer `source` owns its part of a cell under `set`; `add` requires an `Idempotency-Key` per batch (a retry is a no-op, a reused key with another body is refused).
   - Buckets without data read as gaps, not zeros; every metric reports `last_received_at`.
@@ -38,6 +38,7 @@
   - Metric breaches and silences are tracked per rule while they last: dated when the rule first observed them, sent once per rule however long they hold (evaluator downtime and `dedupe_days` included), and sent by a rule added while they hold. Thresholds are validated when a rule is saved, and one failing trigger or rule no longer stops a site's evaluation.
   - Signal keys are identifiers, never display text; signal alerts already handled under an earlier build's key form are not sent again. Keyed markers need `at` so retries are idempotent, and a delayed older occurrence never replaces a newer one.
   - Board ids and labels that equal a built-in dashboard tab are refused.
+  - With the module off, ingest and read routes answer 404, the CLI refuses to define metrics, signal kinds or boards, and no query touches the metric tables; background retention removes expired idempotency keys only while some site has the module on.
   - `dossier metrics|signals|boards` accept `--flag=value` and refuse unknown flags.
 - `dossier demo` includes a site with three boards (`?site=quillmark`).
 

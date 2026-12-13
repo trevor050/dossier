@@ -1291,6 +1291,26 @@ describe('review: CLI', () => {
   });
 });
 
+describe('module switch: CLI', () => {
+  test('defining metrics, signal kinds or boards on a site whose preset turns the module off is refused with the fix', async () => {
+    if (!(await getSite(db, 'cli-shop'))) await createSite(db, { id: 'cli-shop', hosts: ['cli-shop.example'], settings: { preset: 'business' } });
+    const error = console.error;
+    const printed: string[] = [];
+    console.error = (line: string) => printed.push(line);
+    try {
+      for (const group of ['metrics', 'signals', 'boards'] as const) {
+        await metricsCommand(group, [group === 'boards' ? 'set' : 'define', '--site', 'cli-shop', '--file', 'missing.json'], { db });
+      }
+      expect(process.exitCode).toBe(1);
+    } finally {
+      console.error = error;
+      process.exitCode = 0;
+    }
+    expect(printed).toHaveLength(3);
+    for (const line of printed) expect(line).toMatch(/metrics module is off for site "cli-shop".*modules=\{"metrics":true\}/);
+  });
+});
+
 describe('review: dashboard routes', () => {
   test('a board route mounts the boards module only for a site that has boards', () => {
     expect(boardRoute(undefined, { pending: true, boards: [] })).toBe('wait');

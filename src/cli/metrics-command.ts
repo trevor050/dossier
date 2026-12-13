@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { createPgDb, databaseUrl, type Db } from '../server/db.js';
 import { assertSchemaReady } from '../server/migrations.js';
-import { getSite } from '../server/sites.js';
+import { getSite, metricsAllowed, moduleOffMessage } from '../server/sites.js';
 import { defineMetrics, defineSignalKinds, deleteMetricPoints, deleteSignals, setBoards } from '../server/metrics/config.js';
 import { DOC_VERSION, MetricConfigError } from '../server/metrics/registry.js';
 
@@ -107,6 +107,11 @@ export async function metricsCommand(group: 'metrics' | 'signals' | 'boards', ra
       const { warnings: _w, ...rest } = r;
       console.log(`${dryRun ? 'Valid (not saved): ' : ''}${JSON.stringify(rest)}`);
     };
+    if ((action === 'define' || action === 'set') && ['metrics', 'signals', 'boards'].includes(group)) {
+      // Defining needs the module switched on (preset or modules); show, delete and clear still work.
+      const site = await getSite(db, siteId);
+      if (site && !metricsAllowed(site)) throw new MetricConfigError(moduleOffMessage(site, 'metrics')!);
+    }
     if (group === 'metrics' && action === 'define') return report(await defineMetrics(db, siteId, await readJsonFile(opt('file')), { dryRun }));
     if (group === 'signals' && action === 'define') return report(await defineSignalKinds(db, siteId, await readJsonFile(opt('file')), { dryRun }));
     if (group === 'boards' && action === 'set') return report(await setBoards(db, siteId, await readJsonFile(opt('file')), { dryRun }));

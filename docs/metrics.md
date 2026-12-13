@@ -2,7 +2,11 @@
 
 Dossier can chart numbers that do not come from page views: signups counted by your billing service, API latency, LLM spend, queue depth, newsletter subscribers. Your backend pushes them with the site's server key, and the dashboard shows them on **boards** next to the built-in analytics.
 
-The module is opt-in per site. A site without a metric registry, signal kinds or boards has no Boards tab, its metric routes answer 404, ingest refuses with 404, and the dashboard never downloads the board code.
+The module is opt-in per site and follows the module switch in [presets.md](presets.md): the `product` preset turns it on, the other presets leave it off, and `modules={"metrics":true|false}` overrides either. A site with neither a preset nor `modules` (configured before 0.6) gets the module once it defines a metric registry, signal kinds or boards.
+
+When the module is off, ingest (`?kind=metrics`, `?kind=signals`) and the read routes answer 404 with `{"error":"not_found","module":"metrics"}`, `dossier metrics define`, `signals define` and `boards set` refuse with the command that turns it on, the site has no Boards tab, the dashboard never downloads the board code, and nothing queries the metric tables for it. When it is on but nothing is defined yet, `metrics.registry`, `signals.list` and `boards` answer empty. `show`, `delete` and `boards clear` work either way, so data from before the module was turned off can still be removed.
+
+Retention keeps points, signals, their transition log and alert state until you delete them; the background pass only removes expired `add` idempotency keys, and only when some site has the module on.
 
 Three things make up the module:
 

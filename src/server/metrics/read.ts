@@ -1,7 +1,7 @@
 import { addDays, dayKey, hourKey, parseRange, resolveWindow, type RangeKey } from '../analytics/range.js';
 import type { Db } from '../db.js';
 import type { Site } from '../sites.js';
-import { boardsOn, metricsOn, moduleOn, signalsOn } from './ingest.js';
+import { metricsModuleOn, metricsOn } from './ingest.js';
 import { format, fromDb, sumMicro, toNumber, type Micro } from './decimal.js';
 import { displayKey, fold, suppress, suppressOne, type Cell, type Fold } from './math.js';
 import { AGGS, boardsOf, DOC_VERSION, kindsOf, metricZone, NAME_RE, registryOf, shownTitle, templatesRequired, valueLabel, type Agg, type MetricDef } from './registry.js';
@@ -129,7 +129,8 @@ async function loadCells(db: Db, siteId: string, metric: string, by: string | nu
 }
 
 function lookup(site: Site, metric: string | null, by: string | null, aggParam: string | null): { id: string; def: MetricDef; by: string | null; agg: Agg } {
-  if (!metricsOn(site)) throw new MetricsReadError(404, 'no metric registry for this site');
+  if (!metricsModuleOn(site)) throw new MetricsReadError(404, 'metrics module is off for this site');
+  if (!metricsOn(site)) throw new MetricsReadError(404, 'unknown_metric');
   const registry = registryOf(site);
   if (!metric || !NAME_RE.test(metric) || !Object.hasOwn(registry, metric)) throw new MetricsReadError(404, 'unknown_metric');
   const def = registry[metric]!;
@@ -408,7 +409,7 @@ export type SignalRow = {
  * before its end and still open or resolved after its start). `open` counts open conditions.
  */
 export async function signalsList(db: Db, site: Site, q: { range?: string | null; kinds?: string[] | null; limit?: number }, now = new Date()): Promise<{ range: RangeKey; open: number; signals: SignalRow[] }> {
-  if (!signalsOn(site)) throw new MetricsReadError(404, 'no signal kinds for this site');
+  if (!metricsModuleOn(site)) throw new MetricsReadError(404, 'metrics module is off for this site');
   const kinds = kindsOf(site);
   const range = parseRange(q.range ?? null);
   const w = resolveWindow(range, tzOf(site), now, null);
@@ -455,7 +456,7 @@ export async function signalsList(db: Db, site: Site, q: { range?: string | null
 }
 
 export async function registryReport(db: Db, site: Site) {
-  if (!moduleOn(site)) throw new MetricsReadError(404, 'metrics module is off for this site');
+  if (!metricsModuleOn(site)) throw new MetricsReadError(404, 'metrics module is off for this site');
   const registry = registryOf(site);
   const received = await lastReceived(db, site.id, Object.keys(registry));
   return {
@@ -466,8 +467,8 @@ export async function registryReport(db: Db, site: Site) {
 }
 
 export function boardsReport(site: Site) {
-  if (!boardsOn(site)) throw new MetricsReadError(404, 'no boards for this site');
-  return { version: site.settings.boards!.version, boards: boardsOf(site) };
+  if (!metricsModuleOn(site)) throw new MetricsReadError(404, 'metrics module is off for this site');
+  return { version: site.settings.boards?.version ?? DOC_VERSION, boards: boardsOf(site) };
 }
 
 /** Admin GET dispatcher for METRICS_ROUTES. */

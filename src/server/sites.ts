@@ -3,9 +3,9 @@ import { parseGoals, type DossierConfig, type IpStorage, type NotifyFormat } fro
 import type { Db } from './db.js';
 import { hostFromUrl } from './http.js';
 import { safeEqual } from './security.js';
-import { parseBoardsDoc, parseMetricsDoc, parseSignalKindsDoc, pinRegistry, readDoc, registryOf, type BoardsDoc, type MetricsDoc, type SignalKindsDoc } from './metrics/registry.js';
+import { boardsOf, kindsOf, parseBoardsDoc, parseMetricsDoc, parseSignalKindsDoc, pinRegistry, readDoc, registryOf, type BoardsDoc, type MetricsDoc, type SignalKindsDoc } from './metrics/registry.js';
 import { parsePathPolicy, type PathPolicy } from './paths.js';
-import { isPresetName, parseModules, resolveModules, withPresetDefaults, type ModuleName, type Modules, type PresetName } from '../presets.js';
+import { isPresetName, parseModules, presetFor, resolveModules, withPresetDefaults, type ModuleName, type Modules, type PresetName } from '../presets.js';
 
 /**
  * Sites
@@ -457,9 +457,28 @@ export async function getSite(db: Db, id: string): Promise<Site | null> {
   return (await loadSites(db)).find((s) => s.id === id) ?? null;
 }
 
-/** Which modules are on for this site (preset, then `modules`; no preset = 0.5.1 behavior). */
+/**
+ * Which modules are on for this site (preset, then `modules`; no preset = 0.5.1 behavior). The
+ * metrics module of a site that sets it neither by preset nor by `modules` (a 0.5.1 site) is on
+ * only once the site defines metrics, signal kinds or boards: until then it has no routes, tab or
+ * queries, exactly as before the module existed.
+ */
 export function siteModules(site: Pick<Site, 'settings'>): Modules {
-  return resolveModules(site.settings);
+  const modules = resolveModules(site.settings);
+  if (modules.metrics && !metricsSwitched(site)) modules.metrics = definesMetrics(site);
+  return modules;
+}
+
+const metricsSwitched = (site: Pick<Site, 'settings'>) => presetFor(site.settings.preset) !== undefined || site.settings.modules?.metrics !== undefined;
+const definesMetrics = (site: Pick<Site, 'settings'>) =>
+  Object.keys(registryOf(site)).length > 0 || Object.keys(kindsOf(site)).length > 0 || boardsOf(site).length > 0;
+
+/**
+ * Whether the site may define metrics, signal kinds and boards: its metrics switch (preset or
+ * `modules`; on for a 0.5.1 site), whether or not it has defined any yet.
+ */
+export function metricsAllowed(site: Pick<Site, 'settings'>): boolean {
+  return resolveModules(site.settings).metrics;
 }
 
 export function moduleOn(site: Pick<Site, 'settings'>, name: ModuleName): boolean {

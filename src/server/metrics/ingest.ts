@@ -3,7 +3,7 @@ import type { Db } from '../db.js';
 import { HttpError, json, logError, readJson, type RequestContext } from '../http.js';
 import { assertSchemaReady, SchemaNotReadyError } from '../migrations.js';
 import { RateLimiter } from '../security.js';
-import { siteForServerKey, type Site } from '../sites.js';
+import { moduleOn, siteForServerKey, type Site } from '../sites.js';
 import type { Result } from '../validate.js';
 import { format, parseValue, type Micro } from './decimal.js';
 import { truncate } from './math.js';
@@ -466,11 +466,15 @@ export async function storeSignals(db: Db, siteId: string, signals: SignalInput[
   });
 }
 
-/** Module switches: a site without a registry (or kinds, or boards) has no metrics module. */
-export const metricsOn = (site: Site) => Object.keys(registryOf(site)).length > 0;
-export const signalsOn = (site: Site) => Object.keys(kindsOf(site)).length > 0;
-export const boardsOn = (site: Site) => boardsOf(site).length > 0;
-export const moduleOn = (site: Site) => metricsOn(site) || signalsOn(site) || boardsOn(site);
+/**
+ * Module gates. `metricsModuleOn` is the site's `metrics` module (sites.ts `siteModules`: preset or
+ * `modules`, and for a 0.5.1 site only once it defines something); off, every route and ingest
+ * answers 404 and nothing is queried. The others also need something defined to read.
+ */
+export const metricsModuleOn = (site: Site) => moduleOn(site, 'metrics');
+export const metricsOn = (site: Site) => metricsModuleOn(site) && Object.keys(registryOf(site)).length > 0;
+export const signalsOn = (site: Site) => metricsModuleOn(site) && Object.keys(kindsOf(site)).length > 0;
+export const boardsOn = (site: Site) => metricsModuleOn(site) && boardsOf(site).length > 0;
 
 const limiter = new RateLimiter(METRIC_LIMITS.requestsPerMinute, 60_000);
 
@@ -487,8 +491,8 @@ export async function ingestMetrics(req: Request, db: Db | null, kind: 'metrics'
     if (!site) return json({ error: 'invalid server key' }, { status: 401 });
     const named = new URL(req.url, 'http://localhost').searchParams.get('site');
     if (named && named !== site.id) return json({ error: 'key does not belong to this site' }, { status: 403 });
-    if (kind === 'metrics' ? !metricsOn(site) : !signalsOn(site)) {
-      return json({ error: kind === 'metrics' ? 'no metric registry for this site' : 'no signal kinds for this site' }, { status: 404 });
+    if (!metricsModuleOn(site)) {
+      return json({ error: 'not_found', module: 'metrics', hint: `The metrics module is off for site "${site.id}" (site settings preset/modules).` }, { status: 404 });
     }
     if (!limiter.take(`${kind}|${site.id}`)) return json({ error: 'too many requests' }, { status: 429 });
     const body = await readJson(req, METRIC_LIMITS.bodyBytes);

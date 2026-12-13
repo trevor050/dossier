@@ -122,6 +122,7 @@ const MODULE_ROUTES: Array<[ModuleName, readonly string[]]> = [
   ['inbox', ['inbox', 'inbox_item', 'inbox_badge', 'inbox_delete']],
   ['alerts', [...ALERT_GET_ROUTES, ...ALERT_POST_ROUTES]],
   ['replay', ['replay']],
+  ['metrics', METRICS_ROUTES],
 ];
 
 /** The module that serves `route` and is off for this site, if any. Today's tasks need outreach or the inbox. */
@@ -292,7 +293,7 @@ function publicSite(s: Site, outreach: ReadonlySet<string> = new Set()) {
     // Modules on for this site; the dashboards hide tabs of modules that are off.
     modules: siteModules(s),
     // Metrics module: the dashboard shows a tab per board (none = module off, no tab).
-    boards: boardsOf(s).map((x) => ({ id: x.id, label: x.label })),
+    boards: siteModules(s).metrics ? boardsOf(s).map((x) => ({ id: x.id, label: x.label })) : [],
   };
 }
 
