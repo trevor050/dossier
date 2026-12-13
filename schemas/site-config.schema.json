@@ -1,0 +1,1223 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/trevor050/dossier/main/schemas/site-config.schema.json",
+  "title": "Dossier site config file",
+  "description": "One site, as written by `dossier init` and applied with `dossier site apply --file <path>` (idempotent).",
+  "type": "object",
+  "required": [
+    "version",
+    "site"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "$comment": {
+      "type": "string"
+    },
+    "version": {
+      "const": 1,
+      "description": "File format version."
+    },
+    "site": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]{0,39}$",
+      "description": "Site id: lowercase letters, digits and dashes, 1-40 characters."
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 80,
+      "description": "Display name (default: the id)."
+    },
+    "preset": {
+      "enum": [
+        "personal",
+        "business",
+        "product"
+      ],
+      "description": "The preset this file started from (informational)."
+    },
+    "hosts": {
+      "type": "array",
+      "maxItems": 50,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^(\\*\\.)?[A-Za-z0-9.-]+(:\\d{1,5})?$"
+      },
+      "description": "Hosts whose pages may send browser events to this site (exact host, or `*.example.com` for subdomains). Replaces the stored list when present."
+    },
+    "settings": {
+      "$ref": "#/$defs/settings"
+    }
+  },
+  "$defs": {
+    "settings": {
+      "title": "Dossier site settings",
+      "description": "Per-site settings (`dossier site set <id> key=value`, `dossier site apply --file`). Unset keys fall back to the environment. Strings are trimmed before validation. `format: iana-timezone` and `format: asn-list` are enforced by Dossier.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "preset": {
+          "enum": [
+            "personal",
+            "business",
+            "product",
+            "analytics"
+          ],
+          "description": "Named bundle of modules, setting defaults, dashboard flags and tracker options (src/presets.ts). Explicit settings win over its defaults. Unset = 0.5.1 behavior (every module as before)."
+        },
+        "modules": {
+          "type": "object",
+          "additionalProperties": false,
+          "minProperties": 1,
+          "properties": {
+            "outreach": {
+              "type": "boolean"
+            },
+            "inbox": {
+              "type": "boolean"
+            },
+            "alerts": {
+              "type": "boolean"
+            },
+            "replay": {
+              "type": "boolean"
+            },
+            "relay": {
+              "type": "boolean"
+            },
+            "embed": {
+              "type": "boolean"
+            },
+            "metrics": {
+              "type": "boolean"
+            }
+          },
+          "description": "Module switches over the preset (or over the 0.5.1 set without a preset). `relay` follows `ingest`.",
+          "examples": [
+            {
+              "replay": true,
+              "alerts": false
+            }
+          ]
+        },
+        "team": {
+          "type": "boolean",
+          "description": "Mark every network that loads this site as a team network for the UTC day (a staff or demo copy of a site)."
+        },
+        "ingest": {
+          "enum": [
+            "browser",
+            "relay"
+          ],
+          "description": "`relay`: events arrive only through the site backend with the relay SDK (`?kind=relay`, server key); browser collect, replay and chat are refused and no IP is stored. Default `browser`."
+        },
+        "paths": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "allow": {
+              "type": "array",
+              "maxItems": 100,
+              "items": {
+                "type": "string",
+                "maxLength": 500,
+                "pattern": "^/[^?#%\\\\]*$",
+                "allOf": [
+                  {
+                    "not": {
+                      "pattern": "(^|/)\\.{1,2}(/|;|$)"
+                    }
+                  },
+                  {
+                    "not": {
+                      "pattern": "[^/]\\*\\*|\\*\\*[^/;]"
+                    }
+                  }
+                ]
+              }
+            },
+            "deny": {
+              "type": "array",
+              "maxItems": 100,
+              "items": {
+                "type": "string",
+                "maxLength": 500,
+                "pattern": "^/[^?#%\\\\]*$",
+                "allOf": [
+                  {
+                    "not": {
+                      "pattern": "(^|/)\\.{1,2}(/|;|$)"
+                    }
+                  },
+                  {
+                    "not": {
+                      "pattern": "[^/]\\*\\*|\\*\\*[^/;]"
+                    }
+                  }
+                ]
+              }
+            }
+          },
+          "description": "Path policy for every ingest kind: `deny` wins; with `allow`, anything not allowed is dropped. `*` matches within a segment, `**` any number of segments. A robots.txt-style prefix `/p` is written `/p*` plus `/p*/**`.",
+          "examples": [
+            {
+              "allow": [
+                "/",
+                "/pricing",
+                "/blog/**"
+              ],
+              "deny": [
+                "/app/**"
+              ]
+            }
+          ]
+        },
+        "relay_messages": {
+          "type": "boolean",
+          "description": "Relay sites: accept inbox messages (`?kind=message`) with personal fields. Default false."
+        },
+        "respect_privacy_signals": {
+          "type": "boolean",
+          "description": "Honor Global Privacy Control and Do Not Track: such browsers send nothing. Default true."
+        },
+        "metrics": {
+          "type": "object",
+          "required": [
+            "version"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "$schema": {
+              "type": "string"
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1,
+              "description": "Document format version (1)."
+            },
+            "metrics": {
+              "type": "object",
+              "maxProperties": 200,
+              "propertyNames": {
+                "pattern": "^[a-z][a-z0-9_]{0,63}$"
+              },
+              "additionalProperties": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "label": {
+                    "type": "string",
+                    "maxLength": 80,
+                    "description": "Display name (default: the metric name)."
+                  },
+                  "unit": {
+                    "enum": [
+                      "count",
+                      "usd",
+                      "ms",
+                      "percent",
+                      "ratio",
+                      "bytes"
+                    ],
+                    "default": "count"
+                  },
+                  "kind": {
+                    "enum": [
+                      "sum",
+                      "gauge"
+                    ],
+                    "default": "sum",
+                    "description": "`sum`: amounts that add up over time. `gauge`: a level (never summed across time)."
+                  },
+                  "grain": {
+                    "enum": [
+                      "hour",
+                      "day"
+                    ],
+                    "default": "day",
+                    "description": "Bucket size. Fixed once defined."
+                  },
+                  "timezone": {
+                    "type": "string",
+                    "format": "iana-timezone",
+                    "description": "Where daily buckets are cut (default: the site time zone). Fixed once defined."
+                  },
+                  "dims": {
+                    "type": "object",
+                    "maxProperties": 4,
+                    "propertyNames": {
+                      "pattern": "^[a-z][a-z0-9_]{0,63}$"
+                    },
+                    "additionalProperties": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "label": {
+                          "type": "string",
+                          "maxLength": 60
+                        },
+                        "values": {
+                          "type": "array",
+                          "minItems": 1,
+                          "maxItems": 200,
+                          "items": {
+                            "type": "string",
+                            "pattern": "^[a-z0-9_.:-]{1,64}$"
+                          },
+                          "description": "Closed list of values; points with any other value are refused. Leave out for an open dimension."
+                        },
+                        "labels": {
+                          "type": "object",
+                          "propertyNames": {
+                            "pattern": "^[a-z0-9_.:-]{1,64}$"
+                          },
+                          "additionalProperties": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 60
+                          },
+                          "description": "Display label per value (each key must be one of `values` when that is set)."
+                        }
+                      }
+                    },
+                    "description": "Dimensions; every point names a value for each."
+                  },
+                  "k": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 1000,
+                    "default": 0,
+                    "description": "Minimum contributors per shown value (k-anonymity). k > 0: points need `contributors` and mode `set`."
+                  },
+                  "description": {
+                    "type": "string",
+                    "maxLength": 300
+                  }
+                },
+                "if": {
+                  "required": [
+                    "k"
+                  ],
+                  "properties": {
+                    "k": {
+                      "minimum": 1
+                    }
+                  }
+                },
+                "then": {
+                  "properties": {
+                    "dims": {
+                      "additionalProperties": {
+                        "required": [
+                          "values"
+                        ]
+                      }
+                    }
+                  }
+                }
+              },
+              "description": "Metrics by name (lowercase letters, digits and _, starting with a letter)."
+            }
+          },
+          "description": "Metrics module: the metric registry (written by `dossier metrics define`; docs/metrics.md). Unset = module off."
+        },
+        "signal_kinds": {
+          "type": "object",
+          "required": [
+            "version"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "$schema": {
+              "type": "string"
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1,
+              "description": "Document format version (1)."
+            },
+            "kinds": {
+              "type": "object",
+              "maxProperties": 100,
+              "propertyNames": {
+                "pattern": "^[a-z][a-z0-9_]{0,63}$"
+              },
+              "additionalProperties": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "label": {
+                    "type": "string",
+                    "maxLength": 60
+                  },
+                  "description": {
+                    "type": "string",
+                    "maxLength": 300
+                  },
+                  "title": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 120,
+                    "description": "Title template; `{field}` placeholders are filled from the signal's `fields` (every placeholder a declared field, every field used)."
+                  },
+                  "fields": {
+                    "type": "object",
+                    "maxProperties": 8,
+                    "propertyNames": {
+                      "pattern": "^[a-z][a-z0-9_]{0,63}$"
+                    },
+                    "additionalProperties": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "label": {
+                          "type": "string",
+                          "maxLength": 60
+                        },
+                        "type": {
+                          "enum": [
+                            "value",
+                            "number"
+                          ],
+                          "default": "value"
+                        },
+                        "values": {
+                          "type": "array",
+                          "minItems": 1,
+                          "maxItems": 200,
+                          "items": {
+                            "type": "string",
+                            "pattern": "^[a-z0-9_.:-]{1,64}$"
+                          }
+                        },
+                        "labels": {
+                          "type": "object",
+                          "propertyNames": {
+                            "pattern": "^[a-z0-9_.:-]{1,64}$"
+                          },
+                          "additionalProperties": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 80
+                          }
+                        }
+                      },
+                      "if": {
+                        "required": [
+                          "type"
+                        ],
+                        "properties": {
+                          "type": {
+                            "const": "number"
+                          }
+                        }
+                      },
+                      "then": {
+                        "not": {
+                          "anyOf": [
+                            {
+                              "required": [
+                                "values"
+                              ]
+                            },
+                            {
+                              "required": [
+                                "labels"
+                              ]
+                            }
+                          ]
+                        }
+                      },
+                      "else": {
+                        "required": [
+                          "values"
+                        ]
+                      }
+                    },
+                    "description": "Typed template fields: a closed list of values, or `{\"type\": \"number\"}`. Sites with a k > 0 metric need a template on every kind."
+                  }
+                },
+                "dependentRequired": {
+                  "fields": [
+                    "title"
+                  ]
+                }
+              },
+              "description": "Signal kinds by name."
+            }
+          },
+          "description": "Metrics module: signal kinds (written by `dossier signals define`)."
+        },
+        "boards": {
+          "type": "object",
+          "required": [
+            "version"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "$schema": {
+              "type": "string"
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1,
+              "description": "Document format version (1)."
+            },
+            "boards": {
+              "type": "array",
+              "maxItems": 12,
+              "items": {
+                "type": "object",
+                "required": [
+                  "id",
+                  "label",
+                  "panels"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9][a-z0-9_-]{0,39}$"
+                  },
+                  "label": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 40
+                  },
+                  "description": {
+                    "type": "string",
+                    "maxLength": 300
+                  },
+                  "panels": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 30,
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "type"
+                      ],
+                      "additionalProperties": false,
+                      "properties": {
+                        "type": {
+                          "enum": [
+                            "stat",
+                            "line",
+                            "bar",
+                            "stacked",
+                            "table",
+                            "breakdown",
+                            "signals",
+                            "analytics"
+                          ]
+                        },
+                        "title": {
+                          "type": "string",
+                          "maxLength": 80
+                        },
+                        "note": {
+                          "type": "string",
+                          "maxLength": 200
+                        },
+                        "span": {
+                          "enum": [
+                            1,
+                            2,
+                            3
+                          ],
+                          "description": "Columns the panel takes (flow layout)."
+                        },
+                        "metric": {
+                          "type": "string",
+                          "pattern": "^[a-z][a-z0-9_]{0,63}$",
+                          "description": "Metric panels: a registered metric."
+                        },
+                        "by": {
+                          "type": "string",
+                          "pattern": "^[a-z][a-z0-9_]{0,63}$",
+                          "description": "A dimension of the metric (required for stacked and breakdown; not allowed on bar)."
+                        },
+                        "agg": {
+                          "enum": [
+                            "sum",
+                            "avg",
+                            "max",
+                            "last"
+                          ],
+                          "description": "How the range is folded into one value. Gauges never take `sum`."
+                        },
+                        "compare": {
+                          "type": "boolean",
+                          "description": "Show the previous period."
+                        },
+                        "thresholds": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "properties": {
+                            "warn": {
+                              "type": "number"
+                            },
+                            "critical": {
+                              "type": "number"
+                            },
+                            "direction": {
+                              "enum": [
+                                "above",
+                                "below"
+                              ],
+                              "default": "above"
+                            }
+                          },
+                          "anyOf": [
+                            {
+                              "required": [
+                                "warn"
+                              ]
+                            },
+                            {
+                              "required": [
+                                "critical"
+                              ]
+                            }
+                          ]
+                        },
+                        "kinds": {
+                          "type": "array",
+                          "maxItems": 20,
+                          "items": {
+                            "type": "string",
+                            "pattern": "^[a-z][a-z0-9_]{0,63}$"
+                          },
+                          "description": "Signal kinds to show (signals panels, or markers on metric panels)."
+                        },
+                        "query": {
+                          "enum": [
+                            "analytics.pulse",
+                            "analytics.funnels"
+                          ],
+                          "description": "Analytics panels: which report."
+                        },
+                        "block": {
+                          "enum": [
+                            "activity",
+                            "pages",
+                            "sources",
+                            "campaigns",
+                            "places",
+                            "devices",
+                            "networks",
+                            "engagement",
+                            "hours",
+                            "quality",
+                            "funnel",
+                            "forms"
+                          ],
+                          "description": "Analytics panels: which block of the report."
+                        }
+                      },
+                      "allOf": [
+                        {
+                          "if": {
+                            "properties": {
+                              "type": {
+                                "enum": [
+                                  "stat",
+                                  "line",
+                                  "bar",
+                                  "stacked",
+                                  "table",
+                                  "breakdown"
+                                ]
+                              }
+                            }
+                          },
+                          "then": {
+                            "required": [
+                              "metric"
+                            ],
+                            "not": {
+                              "anyOf": [
+                                {
+                                  "required": [
+                                    "query"
+                                  ]
+                                },
+                                {
+                                  "required": [
+                                    "block"
+                                  ]
+                                }
+                              ]
+                            }
+                          },
+                          "else": {
+                            "not": {
+                              "anyOf": [
+                                {
+                                  "required": [
+                                    "metric"
+                                  ]
+                                },
+                                {
+                                  "required": [
+                                    "by"
+                                  ]
+                                },
+                                {
+                                  "required": [
+                                    "agg"
+                                  ]
+                                },
+                                {
+                                  "required": [
+                                    "thresholds"
+                                  ]
+                                },
+                                {
+                                  "required": [
+                                    "compare"
+                                  ]
+                                }
+                              ]
+                            }
+                          }
+                        },
+                        {
+                          "if": {
+                            "properties": {
+                              "type": {
+                                "enum": [
+                                  "stacked",
+                                  "breakdown"
+                                ]
+                              }
+                            }
+                          },
+                          "then": {
+                            "required": [
+                              "by"
+                            ]
+                          }
+                        },
+                        {
+                          "if": {
+                            "properties": {
+                              "type": {
+                                "const": "bar"
+                              }
+                            }
+                          },
+                          "then": {
+                            "not": {
+                              "required": [
+                                "by"
+                              ]
+                            }
+                          }
+                        },
+                        {
+                          "if": {
+                            "properties": {
+                              "type": {
+                                "const": "analytics"
+                              }
+                            }
+                          },
+                          "then": {
+                            "required": [
+                              "query"
+                            ],
+                            "not": {
+                              "required": [
+                                "kinds"
+                              ]
+                            }
+                          }
+                        },
+                        {
+                          "if": {
+                            "properties": {
+                              "type": {
+                                "const": "signals"
+                              }
+                            }
+                          },
+                          "then": {
+                            "not": {
+                              "anyOf": [
+                                {
+                                  "required": [
+                                    "query"
+                                  ]
+                                },
+                                {
+                                  "required": [
+                                    "block"
+                                  ]
+                                }
+                              ]
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "description": "Metrics module: dashboard boards (written by `dossier boards set`)."
+        },
+        "ip_storage": {
+          "enum": [
+            "full",
+            "truncated",
+            "none"
+          ],
+          "description": "How much of each IP address is stored. Cookieless visits never store more than `truncated`. Env fallback: DOSSIER_IP_STORAGE."
+        },
+        "goals": {
+          "type": "string",
+          "maxLength": 2000,
+          "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,63}\\s*(:[^,]*)?(\\s*,\\s*[A-Za-z][A-Za-z0-9_.-]{0,63}\\s*(:[^,]*)?)*$",
+          "description": "Conversion goals: event names counted as conversions, `name:Label,other`. Env fallback: DOSSIER_GOALS.",
+          "examples": [
+            "contact_sent:Contact form sent,signup:Signed up"
+          ]
+        },
+        "notify_url": {
+          "type": "string",
+          "maxLength": 2000,
+          "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://[^\\s,]+([\\s,]+[Hh][Tt][Tt][Pp][Ss]?://[^\\s,]+)*$",
+          "description": "Webhook URL(s) for \"link opened\" notifications (ntfy, Discord, Slack or JSON). Treated as a secret."
+        },
+        "notify_format": {
+          "enum": [
+            "json",
+            "ntfy",
+            "discord",
+            "slack"
+          ],
+          "description": "Payload format for notify_url. Default: detected from the URL."
+        },
+        "notify_return_hours": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 8760,
+          "description": "Hours before a returning visitor triggers a \"came back\" notification."
+        },
+        "bot_threshold": {
+          "type": "number",
+          "minimum": 1,
+          "maximum": 100,
+          "description": "Bot score at or above which a session is a bot."
+        },
+        "link_threshold": {
+          "type": "number",
+          "minimum": 0.05,
+          "maximum": 1,
+          "description": "Confidence needed to attribute a visitor to a named link."
+        },
+        "persist": {
+          "enum": [
+            "localStorage",
+            "cookie",
+            "none",
+            "link"
+          ],
+          "description": "What the tracker may store in the browser: `none` = cookieless, `link` = only visitors who arrived through a named link."
+        },
+        "link_params": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_,-]{1,100}$",
+          "description": "Query parameters that carry a link tag (default `to`)."
+        },
+        "opt_out_param": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,40}$",
+          "description": "Query parameter that opts a browser out (default `dossier`, as in `?dossier=off`)."
+        },
+        "sections": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Section tracking: a CSS selector, `headings`, or `false`."
+        },
+        "brand_logo": {
+          "type": "string",
+          "anyOf": [
+            {
+              "pattern": "^data:image/(png|jpeg|gif|webp|svg\\+xml);base64,[A-Za-z0-9+/=]+$",
+              "maxLength": 140000
+            },
+            {
+              "pattern": "^[Hh][Tt][Tt][Pp][Ss]://[^\\s\"'<>]{4,2000}$"
+            }
+          ],
+          "description": "Dashboard logo: an https URL or a data:image URL (max 100 KB)."
+        },
+        "brand_accent": {
+          "type": "string",
+          "pattern": "^#[0-9A-Fa-f]{6}$",
+          "description": "Dashboard accent color, `#rrggbb`."
+        },
+        "brand_accent_2": {
+          "type": "string",
+          "pattern": "^#[0-9A-Fa-f]{6}$",
+          "description": "Secondary chart color, `#rrggbb`."
+        },
+        "timezone": {
+          "type": "string",
+          "pattern": "^[A-Za-z_]+(/[A-Za-z0-9_+-]+){0,2}$",
+          "format": "iana-timezone",
+          "description": "IANA time zone for day boundaries and times in the dashboard (default UTC).",
+          "examples": [
+            "America/New_York"
+          ]
+        },
+        "task_owners": {
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": {
+            "enum": [
+              "outreach",
+              "inbox",
+              "site",
+              "reply",
+              "scan",
+              "came_back",
+              "org_cluster",
+              "send_due",
+              "sender_check",
+              "site_fix",
+              "opportunity"
+            ]
+          },
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80,
+            "description": "Teammate name."
+          },
+          "description": "Suggested task assignee by task kind or group."
+        },
+        "team_members": {
+          "type": "string",
+          "maxLength": 1000,
+          "pattern": "^[^,\\s][^,]{0,79}(,\\s*[^,\\s][^,]{0,79})*$",
+          "description": "Teammate names, comma separated."
+        },
+        "team_emails": {
+          "type": "object",
+          "minProperties": 1,
+          "maxProperties": 50,
+          "propertyNames": {
+            "type": "string",
+            "pattern": "@",
+            "maxLength": 254
+          },
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80,
+            "description": "Teammate name."
+          },
+          "description": "Sign-in email (Cloudflare Access) to teammate name."
+        },
+        "attio_next_step_attribute": {
+          "type": "string",
+          "pattern": "^[a-zA-Z][a-zA-Z0-9_]{0,99}$",
+          "description": "Outreach CRM: Attio attribute slug for the next step."
+        },
+        "attio_waiting_on_attribute": {
+          "type": "string",
+          "pattern": "^[a-zA-Z][a-zA-Z0-9_]{0,99}$",
+          "description": "Outreach CRM: Attio attribute slug for who the deal waits on."
+        },
+        "outreach_wait_business_days": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 60,
+          "description": "Outreach: business days before a reply is overdue."
+        },
+        "deploy_mapping": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "ignore_titles": {
+              "type": "array",
+              "maxItems": 100,
+              "items": {
+                "type": "string",
+                "maxLength": 100
+              }
+            },
+            "ignore_files": {
+              "type": "array",
+              "maxItems": 100,
+              "items": {
+                "type": "string",
+                "maxLength": 200
+              }
+            },
+            "file_pages": {
+              "type": "array",
+              "maxItems": 100,
+              "items": {
+                "type": "object",
+                "required": [
+                  "prefix",
+                  "page"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "prefix": {
+                    "type": "string",
+                    "maxLength": 200
+                  },
+                  "page": {
+                    "type": "string",
+                    "pattern": "^/|^site-wide$"
+                  }
+                }
+              }
+            }
+          },
+          "description": "How deploys map to pages: titles and files to ignore, file prefixes to pages."
+        },
+        "funnels": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 10,
+          "items": {
+            "type": "object",
+            "required": [
+              "name",
+              "steps"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 60,
+                "description": "Funnel name."
+              },
+              "steps": {
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 10,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "label": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 60,
+                      "description": "Shown in the funnel. Default: the page or event."
+                    },
+                    "page": {
+                      "type": "string",
+                      "pattern": "^/\\S{0,200}$",
+                      "description": "An exact path, or a prefix ending in `*`."
+                    },
+                    "event": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z][A-Za-z0-9_:.-]{0,63}$",
+                      "description": "An event type (browser or server event)."
+                    }
+                  },
+                  "oneOf": [
+                    {
+                      "required": [
+                        "page"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "event"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "description": "Funnels for the Funnels view: ordered steps, each a page (exact or prefix*) or an event.",
+          "examples": [
+            [
+              {
+                "name": "Pricing to contact",
+                "steps": [
+                  {
+                    "label": "Pricing",
+                    "page": "/pricing"
+                  },
+                  {
+                    "label": "Sent",
+                    "event": "contact_sent"
+                  }
+                ]
+              }
+            ]
+          ]
+        },
+        "sender_check_page": {
+          "type": "string",
+          "pattern": "^/[A-Za-z0-9_./-]{0,199}$",
+          "description": "Outreach: the page recipients open to check an email really came from you."
+        },
+        "intent_pages": {
+          "type": "string",
+          "maxLength": 1000,
+          "pattern": "^/[^,=\\s]*(=\\d{1,3})?(\\s*,\\s*/[^,=\\s]*(=\\d{1,3})?)*$",
+          "description": "Outreach: lead score page weights."
+        },
+        "campaign_pages": {
+          "type": "string",
+          "maxLength": 1000,
+          "pattern": "^/[^,\\s]*(\\s*,\\s*/[^,\\s]*)*$",
+          "description": "Outreach: pages only campaign recipients are expected to open, comma separated."
+        },
+        "own_domains": {
+          "type": "string",
+          "maxLength": 1000,
+          "pattern": "^[A-Za-z0-9.,\\s-]+$",
+          "description": "Outreach: the sender's own domains, comma separated."
+        },
+        "non_cold_arms": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000,
+          "pattern": "^[^\\n\\r]+$",
+          "description": "Outreach: arms that are not cold outreach, comma separated; `-` = none."
+        },
+        "home_region": {
+          "type": "string",
+          "pattern": "^[A-Za-z]{2}(:[^:,]{1,60}(\\|[^:|,]{1,60})*)?$",
+          "description": "Outreach: home region, `US:VT|Vermont`."
+        },
+        "arm_segments": {
+          "type": "string",
+          "maxLength": 1000,
+          "pattern": "^[^:,\\s]+\\s*:\\s*([Ss][Cc][Hh][Oo][Oo][Ll]|[Tt][Oo][Ww][Nn]|[Bb][Uu][Ss][Ii][Nn][Ee][Ss][Ss])(\\s*,\\s*[^:,\\s]+\\s*:\\s*([Ss][Cc][Hh][Oo][Oo][Ll]|[Tt][Oo][Ww][Nn]|[Bb][Uu][Ss][Ii][Nn][Ee][Ss][Ss])){0,999}$",
+          "description": "Outreach: arm-name prefixes that set a prospect's segment."
+        },
+        "k12_networks": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000,
+          "pattern": "^[^\\n\\r]+$",
+          "description": "Outreach: names of shared K-12 networks, comma separated."
+        },
+        "target_words": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000,
+          "description": "Outreach: extra words that mark a network organization as a target account, comma separated."
+        },
+        "conversion_events": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_:.,\\s-]{1,500}$",
+          "description": "Outreach: event names that count as a contact conversion, comma separated."
+        },
+        "labels": {
+          "type": "object",
+          "minProperties": 1,
+          "maxProperties": 500,
+          "propertyNames": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "description": "Human labels for codes in the dashboard: keys `page:/path`, `event:type`, `section:key`, `value:raw`, `source:<code>`.",
+          "examples": [
+            {
+              "page:/pricing": "Pricing",
+              "event:contact_sent": "Contact form sent"
+            }
+          ]
+        },
+        "page_groups": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 50,
+          "items": {
+            "type": "object",
+            "required": [
+              "label",
+              "match"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "label": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 60,
+                "description": "Group name."
+              },
+              "match": {
+                "type": "string",
+                "pattern": "^/\\S{0,200}$",
+                "description": "An exact path, or a prefix ending in `*`."
+              }
+            }
+          },
+          "description": "Content groups: pages matching `match` count as `label`.",
+          "examples": [
+            [
+              {
+                "label": "Blog",
+                "match": "/blog/*"
+              }
+            ]
+          ]
+        },
+        "target_segments": {
+          "type": "string",
+          "pattern": "^(k12|gov|higher-ed|business|isp|mobile|hosting|unknown)(\\s*,\\s*(k12|gov|higher-ed|business|isp|mobile|hosting|unknown)){0,7}$",
+          "description": "Network segments that count as target organizations: k12, gov, higher-ed, business, isp, mobile, hosting, unknown."
+        },
+        "home_countries": {
+          "type": "string",
+          "pattern": "^[A-Za-z]{2}(\\s*,\\s*[A-Za-z]{2}){0,49}$",
+          "description": "ISO country codes the site serves, `US,CA`."
+        },
+        "network_allow": {
+          "type": "string",
+          "pattern": "^([Aa][Ss])?[1-9]\\d{0,9}(\\s*,\\s*([Aa][Ss])?[1-9]\\d{0,9}){0,199}$",
+          "format": "asn-list",
+          "description": "ASNs of the site's own audience networks, `64500,AS64501`."
+        },
+        "chat_capture": {
+          "type": "boolean",
+          "description": "Store chat text sent by the tracker (`?kind=chat`) in the inbox. Default off."
+        },
+        "staff_hosts": {
+          "type": "string",
+          "maxLength": 1000,
+          "pattern": "^[A-Za-z0-9.:,\\s-]+$",
+          "description": "Hosts only the team opens (a staff or demo copy), comma separated."
+        },
+        "acronyms": {
+          "type": "string",
+          "maxLength": 1000,
+          "pattern": "^[A-Za-z0-9,\\s-]+$",
+          "description": "Extra words the dashboard writes in capitals, comma separated."
+        }
+      }
+    }
+  }
+}
