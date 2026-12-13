@@ -4,6 +4,8 @@ Self-hosted, first-party website analytics with a lightweight outreach CRM.
 
 Dossier answers questions that aggregate analytics tools don't: which organization visited, whether it was a real person, what they read, and what to do next about it. It runs on your own server and Postgres database, and nothing leaves your infrastructure unless you turn on an integration.
 
+Dossier grows by being carved against real sites one at a time and generalized back as opt-in modules, so each site gets what it needs and none of what it doesn't, and so a site owner's coding agent can install and tailor it unaided. The direction and the rules every version keeps are in [docs/design/thesis.md](docs/design/thesis.md).
+
 ## What it does
 
 - **Site analytics.** Visits, pages, sources, conversions, sections read, Web Vitals, errors and 404s, with a comparison against the previous period. Visits are grouped into stories per person or organization, not only counted.
