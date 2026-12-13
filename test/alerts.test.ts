@@ -1,4 +1,7 @@
 import {truncateFixture} from './reset-prospect-events.js';
+// Metric alert episodes and stored signal identities: PGlite always, and real Postgres in CI's
+// `alerts.test.ts -t "Postgres"` step (the suite's describe names end with the engine).
+import './metric-alert-episodes.suite.js';
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'vitest';
 import { createAdminHandler } from '../src/server/admin/handler.js';
 import { buildPayload, redact, secretParts, sendPayload, type FetchFn } from '../src/server/alerts/channels.js';

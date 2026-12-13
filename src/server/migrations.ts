@@ -991,6 +991,27 @@ export const MIGRATIONS: Migration[] = [
     CREATE INDEX IF NOT EXISTS idx_metric_alert_seen_last ON metric_alert_seen(site_id, last_seen_at);
   `},
 
+  // Per-rule state of metric conditions (threshold breaches, staleness): one row per (rule, moment
+  // key) while the condition holds. first_seen_at dates the rule's moment; handled_at is set once
+  // the rule delivered (or recorded) it and stays until the episode ends (the key is no longer
+  // produced), however long that is, so a long silence alerts once per rule, and a rule added later
+  // observes the condition itself. Replaces metric_alert_seen (migration 22), which was shared
+  // across rules and pruned on a fixed lifetime.
+  {id:23,name:'metric-alert-episodes',sql:`
+    CREATE TABLE IF NOT EXISTS metric_alert_state (
+      site_id TEXT NOT NULL,
+      rule_id TEXT NOT NULL,
+      moment_key TEXT NOT NULL,
+      config TEXT NOT NULL,
+      first_seen_at TIMESTAMPTZ NOT NULL,
+      last_seen_at TIMESTAMPTZ NOT NULL,
+      handled_at TIMESTAMPTZ,
+      PRIMARY KEY (site_id, rule_id, moment_key),
+      FOREIGN KEY (site_id, rule_id) REFERENCES alert_rules(site_id, id) ON DELETE CASCADE
+    );
+    DROP TABLE IF EXISTS metric_alert_seen;
+  `},
+
 ];
 
 export const LATEST_MIGRATION = MIGRATIONS[MIGRATIONS.length - 1]!.id;

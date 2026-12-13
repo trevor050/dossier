@@ -389,6 +389,51 @@ export function renderTitle(def: SignalKindDef, values: Record<string, string | 
   });
 }
 
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+// What renderTitle writes for a number (en-US grouping, at most 6 decimals).
+const NUMBER_RE = '-?\\d{1,3}(?:,\\d{3})*(?:\\.\\d{1,6})?';
+const templateRes = new WeakMap<SignalKindDef, RegExp | null>();
+
+/** Whether `title` is one renderTitle can produce from the kind's template (null when the kind has none). */
+function fromTemplate(def: SignalKindDef, title: string): boolean {
+  if (!def.title) return false;
+  let re = templateRes.get(def);
+  if (re === undefined) {
+    let src = '';
+    let last = 0;
+    let ok = true;
+    for (const m of def.title.matchAll(PLACEHOLDER_RE)) {
+      const fd = def.fields?.[m[1]!];
+      if (!fd || (fd.type !== 'number' && !fd.values?.length)) {
+        ok = false;
+        break;
+      }
+      src += escapeRe(def.title.slice(last, m.index));
+      src += fd.type === 'number' ? NUMBER_RE : `(?:${fd.values!.map((v) => escapeRe(fd.labels?.[v] ?? valueLabel(undefined, v))).join('|')})`;
+      last = m.index + m[0].length;
+    }
+    re = ok ? new RegExp(`^${src}${escapeRe(def.title.slice(last))}$`) : null;
+    templateRes.set(def, re);
+  }
+  return re !== null && re.test(title);
+}
+
+/**
+ * The title shown for a stored signal. On sites with k-protected metrics (`templatesRequired`) a
+ * title must be one the registry writes: its kind's template (filled with declared values or
+ * numbers), the kind's label or the kind's name. Anything else (a free title or a producer key
+ * stored by an earlier build) is replaced by the kind's label, so readers without admin access only
+ * ever see registry text. Other sites show titles as stored.
+ */
+export function shownTitle(site: { settings: Settings }, kind: string, title: string): string {
+  if (!templatesRequired(site)) return title;
+  const kinds = kindsOf(site);
+  const def = Object.hasOwn(kinds, kind) ? kinds[kind]! : undefined;
+  const label = def?.label ?? valueLabel(undefined, kind);
+  if (!def) return label;
+  return title === label || title === kind || fromTemplate(def, title) ? title : label;
+}
+
 /**
  * A metrics file for `dossier metrics define`: `{ "version": 1, "metrics": {...}, "signal_kinds": {...} }`
  * (either part may be left out; a left-out part is not changed).

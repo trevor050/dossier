@@ -82,11 +82,11 @@ Actions name environment variables (they must start with `DOSSIER_ALERT_`). The 
 
 ## Dedupe, throttle, aggregation, retries
 
-- **Dedupe.** A rule handles each moment key once. Keys are claimed atomically before anything is sent, so two processes never both send. Keys are remembered `dedupe_days` (default 8).
+- **Dedupe.** A rule handles each moment key once. Keys are claimed atomically before anything is sent, so two processes never both send. Keys are remembered `dedupe_days` (default 8). Metric breaches and silences (`metric`, `metric_stale`) are conditions: a rule remembers handling one for as long as it holds, however long that is (see docs/metrics.md).
 - **Settle.** Visit moments wait `hold_seconds` (default 90) after the visit started, so a digest sees the whole visit.
 - **Throttle.** One message per subject per `throttle_minutes` (default 30). Moments that arrive in between are kept and go out with the subject's next message. Urgent and forced moments skip it.
 - **Quiet aggregation.** With `quiet_seconds`, a subject waits until it has been quiet that long (at most `quiet_max_seconds`) and then goes out as one message.
-- **Backfill.** A new rule records moments older than `backfill_minutes` (default 15) as handled without sending: no history flood.
+- **Backfill.** A new rule records moments older than `backfill_minutes` (default 15) as handled without sending: no history flood. Metric breaches and silences hold now and are never backfilled: a new rule sends the ones it observes.
 - **Retries.** Each channel is its own delivery. A failed one is retried alone after 1, 2, 4 ... 30 minutes (8 attempts; a 4xx other than 408/429 stops at once); one that succeeded is never sent again. Long Discord messages are split into pieces and a retry continues after the delivered ones. A retry checks the rule as it is at that moment: switched to shadow (or `DOSSIER_ALERTS=shadow`) turns it into a shadow entry, disabled or deleted cancels it. Stored errors are a fixed class (`HTTP 502`, `timeout`, `network error`) plus a short snippet with every part of the URL, topic and token removed.
 - **Concurrency.** The throttle check, the claim, the delivery rows and the subject's last-message time are written in one transaction, serialized per rule and subject (a Postgres advisory lock), so several processes never send two digests for one subject and a crash in between loses nothing.
 

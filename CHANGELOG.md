@@ -31,17 +31,17 @@
   - Buckets without data read as gaps, not zeros; every metric reports `last_received_at`.
   - Each metric pins the time zone its days are cut in, so changing the site's time zone does not shift stored days. Buckets start at the first instant of their local day or hour across skipped midnights, 30-minute offset changes and repeated hours. Every settings write path applies the pinning and leaves untouched documents as stored.
   - Metrics can set `k`, a minimum number of contributors behind a published figure; points then carry `contributors`, every dimension lists its values, and small groups are folded with complementary suppression applied to the whole response. The threat model is documented: it protects one response against casual exposure, not against an operator differencing many queries.
-  - On sites with k metrics, signal titles come from registered templates with typed fields, never free text.
+  - On sites with k metrics, signal titles come from registered templates with typed fields, never free text; stored titles the registry could not have written are shown as the kind's label in lists and alerts.
   - Signals with a `key` and `state` (`open`, `resolved`) are conditions with one record per key, re-open counts, and bands on charts. Every transition is kept in an append-only log.
   - Alert rules gain `metric` (threshold; never fires on missing data; `avg`/`max` reduce over real buckets), `metric_stale` and `signal` (every transition within the rule window) triggers.
   - Site read tokens can read the metrics routes (`metrics.registry`, `metrics.series`, `metrics.breakdown`, `signals.list`, `boards`). Series and breakdown figures also come as exact decimal strings (`*_exact`).
-  - Metric alerts are dated when first observed and stay eligible while the condition holds; thresholds are validated when a rule is saved, and one failing trigger or rule no longer stops a site's evaluation.
-  - Signal keys are identifiers, never display text; keyed markers need `at` so retries are idempotent.
+  - Metric breaches and silences are tracked per rule while they last: dated when the rule first observed them, sent once per rule however long they hold (evaluator downtime and `dedupe_days` included), and sent by a rule added while they hold. Thresholds are validated when a rule is saved, and one failing trigger or rule no longer stops a site's evaluation.
+  - Signal keys are identifiers, never display text; signal alerts already handled under an earlier build's key form are not sent again. Keyed markers need `at` so retries are idempotent, and a delayed older occurrence never replaces a newer one.
   - Board ids and labels that equal a built-in dashboard tab are refused.
   - `dossier metrics|signals|boards` accept `--flag=value` and refuse unknown flags.
 - `dossier demo` includes a site with three boards (`?site=quillmark`).
 
-Migration 21 adds `metric_points`, `metric_sources`, `metric_batches` and `signals`; migration 22 adds `signal_transitions` (backfilled from existing signals) and `metric_alert_seen`. Run `dossier migrate` before deploying.
+Migration 21 adds `metric_points`, `metric_sources`, `metric_batches` and `signals`; migration 22 adds `signal_transitions` (backfilled from existing signals) and `metric_alert_seen`; migration 23 replaces `metric_alert_seen` with `metric_alert_state` (per rule). Run `dossier migrate` before deploying.
 
 ## 0.5.1
 

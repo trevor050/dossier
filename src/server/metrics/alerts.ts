@@ -9,7 +9,7 @@ import { configKey, type TriggerSpec, type TriggerType } from '../alerts/spec.js
 import { metricsOn, signalsOn } from './ingest.js';
 import { fromDb, fromNumber, toNumber } from './decimal.js';
 import { fold, suppressOne, type Cell } from './math.js';
-import { GRAIN_MS, kindsOf, registryOf, SEVERITIES, valueLabel, type MetricDef, type MetricUnit } from './registry.js';
+import { GRAIN_MS, kindsOf, registryOf, SEVERITIES, shownTitle, valueLabel, type MetricDef, type MetricUnit } from './registry.js';
 
 /**
  * Moments of the metrics module for the alert engine. Three trigger types, each read only when a
@@ -30,18 +30,22 @@ import { GRAIN_MS, kindsOf, registryOf, SEVERITIES, valueLabel, type MetricDef, 
  * Keyed by the last receipt, so one silence fires once. A metric that never received a point has
  * no silence to report.
  *
- * Both are conditions that hold now, dated when Dossier first observed them (`metric_alert_seen`):
- * the time stays the same between evaluations (a rule's quiet interval and its maximum can elapse),
- * a breach of a daily bucket that began at midnight is dated when it crossed the threshold, and a
- * condition still holding after evaluator downtime stays eligible (the engine keeps metric moments
- * for the rule's dedupe period, not only its window). A trigger that fails is logged and skipped;
- * the others still evaluate.
+ * Both are conditions that hold now. The engine keeps their state per rule (`metric_alert_state`,
+ * engine.ts): the rule's first observation dates the moment (so a rule's quiet interval and its
+ * maximum can elapse, and a breach of a daily bucket that began at midnight is dated when it
+ * crossed the threshold), and a handled condition stays handled until its episode ends (the key is
+ * no longer produced: new data arrived, the window period passed), however long that takes. A
+ * trigger that fails is logged and skipped; the others still evaluate, and the failed one's state
+ * is kept.
  *
  * `signal`: a signal of the listed kinds at or above `severity` was stored (a marker), or a
  * condition opened (and, with `resolve`, resolved). Read from the immutable transition log over the
  * rule window, so an open -> resolved -> open between two evaluations fires for each step. Keyed by
  * the condition and its re-open count, so each opening fires once however often it is repeated.
  * Producer keys are identifiers, never display text: subjects and moment keys carry a hash of them.
+ * Earlier builds put the raw key where the hash now is; `currentSignalKeys` maps a moment key
+ * claimed under that form to today's, so an upgraded database does not deliver them again. On sites
+ * with k-protected metrics the label uses `shownTitle` (registry text only).
  *
  * Urgency: a `metric` or `metric_stale` moment is urgent when the matched rule's trigger says
  * `severity: critical` (decided per rule in the engine); a signal moment when the signal is critical.
@@ -89,49 +93,34 @@ function moment(m: Pick<Moment, 'key' | 'trigger' | 'kind' | 'at' | 'subject' | 
 export type MetricMomentOptions = {
   /** Hours of signal transitions to read (the largest rule window). Default 48. */
   windowHours?: number;
-  /** Record first observations (the alert pass). A dry run (`testRule`) only reads them. Default true. */
-  record?: boolean;
 };
 
-/** Moments for every metrics-module trigger among `triggers`. No query unless such a trigger exists and the site has the module. */
-export async function metricMoments(db: Db, site: Site, triggers: readonly TriggerSpec[], now: number, opts: MetricMomentOptions = {}): Promise<Moment[]> {
-  const conditions = [...(await thresholdMoments(db, site, triggers, now)), ...(await staleMoments(db, site, triggers, now))];
-  const watched = metricsOn(site) && triggers.some((t) => t.type === 'metric' || t.type === 'metric_stale');
-  const seen = watched ? await firstSeen(db, site.id, conditions.map((m) => m.key), now, opts.record ?? true) : new Map<string, number>();
-  return [...conditions.map((m) => ({ ...m, at: seen.get(m.key) ?? now })), ...(await signalMoments(db, site, triggers, now, opts.windowHours ?? 48))];
+/**
+ * Moments of the metrics module, plus the configs (`configKey`) of the `metric` / `metric_stale`
+ * triggers that evaluated: for those, a condition without a moment no longer holds (its episode
+ * ended). A trigger whose evaluation failed is not listed. Condition moments are dated `now`; the
+ * engine dates them by the rule's first observation. No query unless such a trigger exists and the
+ * site has the module.
+ */
+export async function metricConditions(db: Db, site: Site, triggers: readonly TriggerSpec[], now: number, opts: MetricMomentOptions = {}): Promise<{ moments: Moment[]; evaluated: Set<string> }> {
+  const evaluated = new Set<string>();
+  const moments = [
+    ...(await thresholdMoments(db, site, triggers, now, evaluated)),
+    ...(await staleMoments(db, site, triggers, now, evaluated)),
+    ...(await signalMoments(db, site, triggers, now, opts.windowHours ?? 48)),
+  ];
+  return { moments, evaluated };
 }
 
-const SEEN_KEEP_MS = 2 * 86_400_000;
-
-/**
- * When each condition moment was first observed. Recording inserts new keys at `now` and marks
- * known ones seen; keys not seen for two days (the condition ended) are pruned.
- */
-async function firstSeen(db: Db, siteId: string, keys: string[], now: number, record: boolean): Promise<Map<string, number>> {
-  const out = new Map<string, number>();
-  if (record) await db.query(`DELETE FROM metric_alert_seen WHERE site_id = $1 AND last_seen_at < $2::timestamptz`, [siteId, new Date(now - SEEN_KEEP_MS).toISOString()]);
-  if (!keys.length) return out;
-  const at = new Date(now).toISOString();
-  const { rows } = record
-    ? await db.query<{ moment_key: string; first_seen_at: Date | string }>(
-        `INSERT INTO metric_alert_seen (site_id, moment_key, first_seen_at, last_seen_at)
-         SELECT $1, k, $3::timestamptz, $3::timestamptz FROM unnest($2::text[]) AS k
-         ON CONFLICT (site_id, moment_key) DO UPDATE SET last_seen_at = GREATEST(metric_alert_seen.last_seen_at, EXCLUDED.last_seen_at)
-         RETURNING moment_key, first_seen_at`,
-        [siteId, keys, at],
-      )
-    : await db.query<{ moment_key: string; first_seen_at: Date | string }>(
-        `SELECT moment_key, first_seen_at FROM metric_alert_seen WHERE site_id = $1 AND moment_key = ANY($2::text[])`,
-        [siteId, keys],
-      );
-  for (const r of rows) out.set(r.moment_key, new Date(r.first_seen_at).getTime());
-  return out;
+/** The moments of `metricConditions`. */
+export async function metricMoments(db: Db, site: Site, triggers: readonly TriggerSpec[], now: number, opts: MetricMomentOptions = {}): Promise<Moment[]> {
+  return (await metricConditions(db, site, triggers, now, opts)).moments;
 }
 
 const failed = (site: Site, t: TriggerSpec, err: unknown) =>
   log('warn', 'metric alert trigger skipped: evaluation failed', { site: site.id, type: t.type, metric: t.metric ?? null, error: err instanceof Error ? err.message : String(err) });
 
-async function thresholdMoments(db: Db, site: Site, triggers: readonly TriggerSpec[], now: number): Promise<Moment[]> {
+async function thresholdMoments(db: Db, site: Site, triggers: readonly TriggerSpec[], now: number, evaluated: Set<string>): Promise<Moment[]> {
   const list = triggers.filter((t) => t.type === 'metric');
   if (!list.length || !metricsOn(site)) return [];
   const registry = registryOf(site);
@@ -145,9 +134,13 @@ async function thresholdMoments(db: Db, site: Site, triggers: readonly TriggerSp
       const def: MetricDef | undefined = Object.hasOwn(registry, t.metric!) ? registry[t.metric!] : undefined;
       if (!def || (t.by && !def.dims[t.by])) {
         log('warn', 'metric alert trigger skipped: metric or dimension not registered', { site: site.id, metric: t.metric, by: t.by ?? null });
+        evaluated.add(config); // nothing to watch: no condition holds
         continue;
       }
-      if (def.kind === 'gauge' && t.agg === 'sum') continue;
+      if (def.kind === 'gauge' && t.agg === 'sum') {
+        evaluated.add(config);
+        continue;
+      }
       const windowMs = Math.max((t.window_minutes ?? 60) * 60_000, GRAIN_MS[def.grain]);
       const { rows } = await db.query<{ bucket: Date | string; v: string; value: string; c: number | string }>(
         `SELECT bucket, ${t.by ? `COALESCE(dims->>$5::text, '')` : `''`} AS v, sum(value)::text AS value, COALESCE(sum(contributors), 0)::bigint AS c
@@ -163,7 +156,8 @@ async function thresholdMoments(db: Db, site: Site, triggers: readonly TriggerSp
       const f = fold(def, cells, buckets.map(String), String, t.agg, values);
       const period = Math.floor(now / windowMs);
       const threshold = fromNumber(t.value!);
-            for (const v of values) {
+      const found: Moment[] = [];
+      for (const v of values) {
         const raw = f.range.get(v) ?? null;
         // No stored point in the window: no figure, nothing fires (missing is not zero).
         const x = suppressOne(raw, f.rangeC.get(v) ?? 0, def.k);
@@ -173,10 +167,12 @@ async function thresholdMoments(db: Db, site: Site, triggers: readonly TriggerSp
         const shown = formatValue(toNumber(x), def.unit);
         const reading = def.kind === 'gauge' && (t.agg ?? 'last') === 'last' ? `is ${shown}` : `${(t.agg ?? (def.kind === 'gauge' ? 'last' : 'sum')) === 'sum' ? 'totals' : `${t.agg}`} ${shown} over the last ${windowText(windowMs)}`;
         const label = `${name} ${reading}, ${t.op} ${formatValue(t.value!, def.unit)}`;
-        out.push(
+        found.push(
           moment({ key: `metric:${short(config)}:${v}:${period}`, trigger: 'metric', kind: 'metric', at: now, subject: `metric:${t.metric}${t.by ? `:${v}` : ''}`, label, urgent: t.severity === 'critical', config }),
         );
       }
+      out.push(...found);
+      evaluated.add(config);
     } catch (err) {
       failed(site, t, err);
     }
@@ -184,7 +180,7 @@ async function thresholdMoments(db: Db, site: Site, triggers: readonly TriggerSp
   return out;
 }
 
-async function staleMoments(db: Db, site: Site, triggers: readonly TriggerSpec[], now: number): Promise<Moment[]> {
+async function staleMoments(db: Db, site: Site, triggers: readonly TriggerSpec[], now: number, evaluated: Set<string>): Promise<Moment[]> {
   const list = triggers.filter((t) => t.type === 'metric_stale');
   if (!list.length || !metricsOn(site)) return [];
   const registry = registryOf(site);
@@ -198,12 +194,14 @@ async function staleMoments(db: Db, site: Site, triggers: readonly TriggerSpec[]
       const def = Object.hasOwn(registry, t.metric!) ? registry[t.metric!] : undefined;
       if (!def) {
         log('warn', 'metric_stale alert trigger skipped: metric not registered', { site: site.id, metric: t.metric });
+        evaluated.add(config);
         continue;
       }
       const { rows } = await db.query<{ last: Date | string | null }>(
         `SELECT max(last_received_at) AS last FROM metric_sources WHERE site_id = $1 AND metric = $2 AND ($3::text IS NULL OR source = $3::text)`,
         [site.id, t.metric, t.source ?? null],
       );
+      evaluated.add(config);
       if (!rows[0]?.last) continue;
       const last = new Date(rows[0].last).getTime();
       const silent = now - last;
@@ -213,6 +211,23 @@ async function staleMoments(db: Db, site: Site, triggers: readonly TriggerSpec[]
     } catch (err) {
       failed(site, t, err);
     }
+  }
+  return out;
+}
+
+const LEGACY_STATE = /^(signal:[0-9a-f]{12}:(?:open|resolved):[a-z][a-z0-9_]*:)(.+)(:\d+)$/s;
+const LEGACY_MARKER = /^(signal:[0-9a-f]{12}:[a-z][a-z0-9_]*:)(.+)(:-?\d+)$/s;
+
+/**
+ * Today's form of a stored signal moment key: the producer key's part replaced by its hash. Earlier
+ * builds stored the raw key there. A key that parses both ways (a kind named `open`) yields both
+ * candidates; one already in today's form yields a candidate that matches nothing.
+ */
+export function currentSignalKeys(stored: string): string[] {
+  const out: string[] = [];
+  for (const re of [LEGACY_STATE, LEGACY_MARKER]) {
+    const m = re.exec(stored);
+    if (m) out.push(`${m[1]}${short(`key|${m[2]}`)}${m[3]}`);
   }
   return out;
 }
@@ -249,7 +264,7 @@ async function signalMoments(db: Db, site: Site, triggers: readonly TriggerSpec[
     for (const r of rows) {
       if (!Object.hasOwn(kinds, r.kind) || (t.kinds && !t.kinds.includes(r.kind))) continue;
       if (t.severity && rank(r.severity) < rank(t.severity)) continue;
-      const name = `${kinds[r.kind]!.label}: ${r.title}${r.count ? ` (${r.count.toLocaleString('en-US')})` : ''}`;
+      const name = `${kinds[r.kind]!.label}: ${shownTitle(site, r.kind, r.title)}${r.count ? ` (${r.count.toLocaleString('en-US')})` : ''}`;
       const at = new Date(r.at).getTime();
       // The producer's key is an identifier, never shown: subjects and moment keys carry its hash.
       const k = r.key === null ? null : short(`key|${r.key}`);

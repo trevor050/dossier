@@ -66,7 +66,7 @@ beforeAll(async () => {
 afterAll(() => db.close());
 
 beforeEach(async () => {
-  await db.exec(`DELETE FROM metric_points; DELETE FROM metric_sources; DELETE FROM metric_batches; DELETE FROM signal_transitions; DELETE FROM signals; DELETE FROM metric_alert_seen; DELETE FROM alert_rules; DELETE FROM alert_moments; DELETE FROM alert_subjects; DELETE FROM alert_deliveries`);
+  await db.exec(`DELETE FROM metric_points; DELETE FROM metric_sources; DELETE FROM metric_batches; DELETE FROM signal_transitions; DELETE FROM signals; DELETE FROM metric_alert_state; DELETE FROM alert_rules; DELETE FROM alert_moments; DELETE FROM alert_subjects; DELETE FROM alert_deliveries`);
 });
 
 async function app(): Promise<Site> {
@@ -1223,19 +1223,21 @@ describe('review: metric alerts', () => {
   });
 
   test('moments keep their time between evaluations, so a quiet interval and its maximum elapse', async () => {
+    const run = (now: number) => runAlerts(db, { now, env: {}, fetch: (async () => new Response(null)) as unknown as FetchFn, siteId: 'app' });
+    const quiet = { actions: [], throttle_minutes: 0, hold_seconds: 0, quiet_seconds: 3600, quiet_max_seconds: 1800 };
+    await saveRule(db, 'app', { id: 'breach', shadow: true, spec: { triggers: spec({ op: 'above', value: 10 }), ...quiet } });
+    await saveRule(db, 'app', { id: 'silence', shadow: true, spec: { triggers: [{ type: 'metric_stale', metric: 'errors', minutes: 60 }], ...quiet } });
+    await db.query(`UPDATE alert_rules SET started_at = $1`, [iso(NOW - D)]);
     await seed([{ metric: 'errors', at: Date.UTC(2026, 11, 13, 15), value: 30 }]);
-    const a = await metricMoments(db, await app(), spec({ op: 'above', value: 10 }), NOW);
-    const b = await metricMoments(db, await app(), spec({ op: 'above', value: 10 }), NOW + 40 * 60_000);
-    // Dated when first observed, not by the bucket start, and the same on the next evaluation.
-    expect(a[0]!.at).toBe(NOW);
-    expect(b[0]!.at).toBe(NOW);
-    // Staleness too: dated when first observed, then stable.
     await db.query(`INSERT INTO metric_sources (site_id, metric, source, last_received_at) VALUES ('app', 'errors', 'default', $1)`, [iso(NOW - 3 * H)]);
-    const stale = parseSpec({ triggers: [{ type: 'metric_stale', metric: 'errors', minutes: 60 }] }).triggers;
-    const s1 = await metricMoments(db, await app(), stale, NOW);
-    const s2 = await metricMoments(db, await app(), stale, NOW + H);
-    expect(s1[0]!.at).toBe(NOW);
-    expect(s2[0]!.at).toBe(NOW);
+    // Dated when the rule first observed them (not the bucket start), and the same on later passes:
+    // still quiet after 20 minutes, sent once the 30-minute maximum has elapsed.
+    await run(NOW);
+    await run(NOW + 20 * 60_000);
+    expect((await db.query(`SELECT 1 FROM alert_deliveries`)).rows).toHaveLength(0);
+    await run(NOW + 40 * 60_000);
+    const { rows } = await db.query<{ rule_id: string; at: Date | string }>(`SELECT rule_id, at FROM alert_moments ORDER BY rule_id`);
+    expect(rows.map((r) => [r.rule_id, iso(new Date(r.at).getTime())])).toEqual([['breach', iso(NOW)], ['silence', iso(NOW)]]);
   });
 
   test('urgency comes from the rule that matched, not from another rule sharing the trigger', async () => {
@@ -1307,7 +1309,7 @@ describe('re-check: migration 22 repairs a database that ran an earlier migratio
     try {
       await migrate(old);
       // The database as an earlier build of migration 21 left it: no transition log, no migration 22.
-      await old.exec(`DROP TABLE signal_transitions; DROP TABLE metric_alert_seen; DROP FUNCTION dossier_immutable_signal_transition(); DELETE FROM dossier_migrations WHERE id = 22`);
+      await old.exec(`DROP TABLE signal_transitions; DROP TABLE IF EXISTS metric_alert_seen; DROP FUNCTION dossier_immutable_signal_transition(); DELETE FROM dossier_migrations WHERE id = 22`);
       await createSite(old, { id: 'legacy', hosts: ['legacy.example'] });
       const t = Date.UTC(2026, 11, 10, 12);
       await old.query(
@@ -1388,19 +1390,24 @@ describe('re-check: metric alert timing', () => {
     await saveRule(db, 'app', { id: 'stale', shadow: true, spec: ruleSpec({ type: 'metric_stale', metric: 'errors', minutes: 60 }, { window_hours: 1, quiet_seconds: 0 }) });
     await db.query(`UPDATE alert_rules SET started_at = $1`, [iso(NOW - 10 * D)]);
     await db.query(`INSERT INTO metric_sources (site_id, metric, source, last_received_at) VALUES ('app', 'errors', 'default', $1)`, [iso(NOW - 3 * D)]);
-    // Observed two days ago by a pass that then could not deliver (the evaluator went down).
-    await metricMoments(db, await app(), parseSpec({ triggers: [{ type: 'metric_stale', metric: 'errors', minutes: 60 }] }).triggers, NOW - 2 * D);
+    // Observed two days ago by a pass that could not deliver (throttled), then the evaluator went down.
+    await db.query(`INSERT INTO alert_subjects (site_id, rule_id, subject, last_at) VALUES ('app', 'stale', 'metric:errors:stale', $1)`, [iso(NOW - 2 * D)]);
+    await db.query(`UPDATE alert_rules SET spec = jsonb_set(spec, '{throttle_minutes}', '60')`);
+    await runAt(NOW - 2 * D + 60_000);
+    expect(await delivered()).toEqual([]);
     await runAt(NOW);
     expect(await delivered()).toEqual(['stale']);
     await runAt(NOW + H);
     expect(await delivered()).toEqual(['stale']);
   });
 
-  test('a dry run reads first observations without recording them', async () => {
+  test('a dry run records no condition state', async () => {
+    await saveRule(db, 'app', { id: 'dry', shadow: true, spec: ruleSpec({ type: 'metric', metric: 'errors', op: 'above', value: 10 }) });
     await seed([{ metric: 'errors', at: Date.UTC(2026, 11, 13, 15), value: 30 }]);
-    const triggers = parseSpec({ triggers: [{ type: 'metric', metric: 'errors', op: 'above', value: 10 }] }).triggers;
-    expect((await metricMoments(db, await app(), triggers, NOW, { record: false }))[0]!.at).toBe(NOW);
-    expect((await db.query(`SELECT 1 FROM metric_alert_seen`)).rows).toHaveLength(0);
+    const { testRule } = await import('../src/server/alerts/engine.js');
+    const { deliveries } = await testRule(db, await app(), 'dry', { now: NOW, env: {} });
+    expect(deliveries[0]!.title).toContain('Errors');
+    expect((await db.query(`SELECT 1 FROM metric_alert_state`)).rows).toHaveLength(0);
   });
 });
 

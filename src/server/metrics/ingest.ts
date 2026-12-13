@@ -364,6 +364,8 @@ const signalLock = (siteId: string, kind: string, key: string) => `dossier-signa
 /**
  * Store signals in one transaction. Without `state`: a plain marker; with a `key` it replaces the
  * earlier signal of the same kind and key (idempotent producers: an identical retry changes nothing).
+ * A keyed marker older than the one shown never replaces it: a retry of an occurrence already
+ * logged changes nothing, an occurrence not seen before is only logged as a transition.
  * With `state`, one record per (site, kind, key):
  *   open      new record (opened at `at`); a resolved record re-opens (reopens + 1, opened at `at`);
  *             an open one only takes the new title, severity, count and link (opened time kept).
@@ -395,6 +397,19 @@ export async function storeSignals(db: Db, siteId: string, signals: SignalInput[
       if (!s.state) {
         if (cur && cur.state === null && +new Date(cur.at) === s.at && cur.severity === s.severity && cur.title === s.title && cur.count === s.count && cur.link === s.link) {
           ids.push(Number(cur.id)); // an identical retry of a keyed marker
+          continue;
+        }
+        if (cur && cur.state === null && s.at < +new Date(cur.at)) {
+          // An older occurrence arriving after a newer one: the marker keeps showing the newer one.
+          // A retry of an occurrence already logged changes nothing; one not seen yet is logged.
+          const known = await tx.query(`SELECT 1 FROM signal_transitions WHERE signal_id = $1 AND state IS NULL AND at = $2::timestamptz LIMIT 1`, [cur.id, at]);
+          if (!known.rows.length) {
+            await tx.query(
+              `INSERT INTO signal_transitions (site_id, signal_id, kind, key, state, at, reopens, severity, title, count) VALUES ($1, $2, $3, $4, NULL, $5, $6::int, $7, $8, $9::int)`,
+              [siteId, cur.id, s.kind, s.key, at, cur.reopens, s.severity, s.title, s.count],
+            );
+          }
+          ids.push(Number(cur.id));
           continue;
         }
         const sql = s.key

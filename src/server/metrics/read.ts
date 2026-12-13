@@ -4,7 +4,7 @@ import type { Site } from '../sites.js';
 import { boardsOn, metricsOn, moduleOn, signalsOn } from './ingest.js';
 import { format, fromDb, sumMicro, toNumber, type Micro } from './decimal.js';
 import { displayKey, fold, suppress, suppressOne, type Cell, type Fold } from './math.js';
-import { AGGS, boardsOf, DOC_VERSION, kindsOf, metricZone, NAME_RE, registryOf, templatesRequired, valueLabel, type Agg, type MetricDef } from './registry.js';
+import { AGGS, boardsOf, DOC_VERSION, kindsOf, metricZone, NAME_RE, registryOf, shownTitle, templatesRequired, valueLabel, type Agg, type MetricDef } from './registry.js';
 
 /**
  * Read routes of the metrics module (admin API, read-only; also allowed for read tokens):
@@ -443,7 +443,7 @@ export async function signalsList(db: Db, site: Site, q: { range?: string | null
       kind: r.kind,
       label: kinds[r.kind]!.label,
       severity: r.severity,
-      title: r.title,
+      title: shownTitle(site, r.kind, r.title),
       count: r.count,
       link: r.link,
       key: hideKeys ? null : r.key,
