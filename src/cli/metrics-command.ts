@@ -1,0 +1,87 @@
+import { readFile } from 'node:fs/promises';
+import { createPgDb, databaseUrl } from '../server/db.js';
+import { assertSchemaReady } from '../server/migrations.js';
+import { getSite } from '../server/sites.js';
+import { defineMetrics, defineSignalKinds, deleteMetricPoints, deleteSignals, setBoards } from '../server/metrics/config.js';
+import { MetricConfigError } from '../server/metrics/registry.js';
+
+const HELP = `Metrics module: aggregate numbers and signals your backend pushes, laid out as boards (docs/metrics.md).
+
+  dossier metrics define <site> --file metrics.json [--dry-run]   Set the metric registry (and signal_kinds if the file has them)
+  dossier metrics show <site>                                     Print the registry, signal kinds and boards
+  dossier metrics delete <site> <metric> [--before <ISO date>]    Delete stored points of one metric
+  dossier signals define <site> --file kinds.json [--dry-run]     Set the signal kinds
+  dossier signals delete <site> [--kind <kind>] [--before <ISO>]  Delete stored signals
+  dossier boards set <site> --file boards.json [--dry-run]        Set the boards (checked against the registry)
+  dossier boards clear <site>                                     Remove every board
+
+Files are JSON. A site without a registry, signal kinds or boards has the module off.`;
+
+async function readJsonFile(path: string | undefined): Promise<unknown> {
+  if (!path) throw new MetricConfigError('--file <path.json> is required');
+  const text = await readFile(path, 'utf8');
+  if (text.length > 1024 * 1024) throw new MetricConfigError('file is larger than 1 MiB');
+  try {
+    return JSON.parse(text);
+  } catch (err) {
+    throw new MetricConfigError(`${path} is not valid JSON: ${err instanceof Error ? err.message : err}`);
+  }
+}
+
+/** `dossier metrics|signals|boards ...` */
+export async function metricsCommand(group: 'metrics' | 'signals' | 'boards', args: string[]): Promise<void> {
+  const opt = (name: string) => {
+    const i = args.indexOf(`--${name}`);
+    return i < 0 ? undefined : args[i + 1];
+  };
+  const [action, siteId, extra] = args;
+  if (!action || !siteId || args.includes('--help') || action === 'help') {
+    console.log(HELP);
+    return;
+  }
+  const url = databaseUrl();
+  if (!url) throw new Error('DATABASE_URL is required');
+  const db = createPgDb(url);
+  const dryRun = args.includes('--dry-run');
+  const before = opt('before');
+  const beforeDate = before ? new Date(before) : undefined;
+  if (beforeDate && !Number.isFinite(beforeDate.getTime())) throw new Error('--before must be an ISO date');
+  try {
+    await assertSchemaReady(db);
+    const report = (r: { warnings?: string[] } & Record<string, unknown>) => {
+      for (const w of r.warnings ?? []) console.warn(`warning: ${w}`);
+      const { warnings: _w, ...rest } = r;
+      console.log(`${dryRun ? 'Valid (not saved): ' : ''}${JSON.stringify(rest)}`);
+    };
+    if (group === 'metrics' && action === 'define') return report(await defineMetrics(db, siteId, await readJsonFile(opt('file')), { dryRun }));
+    if (group === 'signals' && action === 'define') return report(await defineSignalKinds(db, siteId, await readJsonFile(opt('file')), { dryRun }));
+    if (group === 'boards' && action === 'set') return report(await setBoards(db, siteId, await readJsonFile(opt('file')), { dryRun }));
+    if (group === 'boards' && action === 'clear') return report(await setBoards(db, siteId, []));
+    if (group === 'metrics' && action === 'show') {
+      const site = await getSite(db, siteId);
+      if (!site) throw new MetricConfigError(`no site "${siteId}"`);
+      const s = site.settings;
+      console.log(JSON.stringify({ metrics: s.metrics ?? {}, signal_kinds: s.signal_kinds ?? {}, boards: s.boards ?? [] }, null, 2));
+      return;
+    }
+    if (group === 'metrics' && action === 'delete') {
+      if (!extra) throw new MetricConfigError('name the metric to delete');
+      console.log(JSON.stringify({ deleted: await deleteMetricPoints(db, siteId, extra, beforeDate) }));
+      return;
+    }
+    if (group === 'signals' && action === 'delete') {
+      console.log(JSON.stringify({ deleted: await deleteSignals(db, siteId, { kind: opt('kind'), before: beforeDate }) }));
+      return;
+    }
+    console.log(HELP);
+  } catch (err) {
+    if (err instanceof MetricConfigError) {
+      console.error(`error: ${err.message}`);
+      process.exitCode = 1;
+      return;
+    }
+    throw err;
+  } finally {
+    await db.close();
+  }
+}

@@ -3,6 +3,7 @@ import { parseGoals, type DossierConfig, type IpStorage, type NotifyFormat } fro
 import type { Db } from './db.js';
 import { hostFromUrl } from './http.js';
 import { safeEqual } from './security.js';
+import { lenient, parseBoards, parseRegistry, parseSignalKinds, type Board, type MetricRegistry, type SignalKinds } from './metrics/registry.js';
 import { parsePathPolicy, type PathPolicy } from './paths.js';
 import { isPresetName, parseModules, resolveModules, withPresetDefaults, type ModuleName, type Modules, type PresetName } from '../presets.js';
 
@@ -101,6 +102,10 @@ export type SiteSettings = {
   staff_hosts?: string;
   /** Extra words the dashboard writes in capitals when it turns paths and codes into labels (`faq,crm`), comma separated. */
   acronyms?: string;
+  /** Metrics module: the host's metric registry, signal kinds and boards (docs/metrics.md). Unset = module off. */
+  metrics?: MetricRegistry;
+  signal_kinds?: SignalKinds;
+  boards?: Board[];
 };
 
 export const WHO_SEGMENT_KEYS = ['k12', 'gov', 'higher-ed', 'business', 'isp', 'mobile', 'hosting', 'unknown'] as const;
@@ -293,6 +298,9 @@ const SETTING_PARSERS: { [K in keyof SiteSettings]-?: (v: unknown) => SiteSettin
   conversion_events: (v) => (typeof v === 'string' && /^[A-Za-z0-9_:.,\s-]{1,500}$/.test(v) && v.trim() ? v.trim() : undefined),
   staff_hosts: (v) => (typeof v === 'string' && v.length <= 1000 && /^[a-z0-9.:,\s-]+$/i.test(v) && v.trim() ? v.trim().toLowerCase() : undefined),
   acronyms: (v) => (typeof v === 'string' && v.length <= 1000 && /^[a-z0-9,\s-]+$/i.test(v) && v.trim() ? v.trim().toLowerCase() : undefined),
+  metrics: lenient(parseRegistry),
+  signal_kinds: lenient(parseSignalKinds),
+  boards: lenient((v) => parseBoards(v)),
 };
 
 function numberIn(v: unknown, min: number, max: number): number | undefined {

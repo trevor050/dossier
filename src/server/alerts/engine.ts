@@ -7,6 +7,7 @@ import { loadSites, moduleOn, type Site } from '../sites.js';
 import { backoffMs, buildPayload, MAX_ATTEMPTS, sendPayload, type Env, type FetchFn, type Payload } from './channels.js';
 import { applyTemplate, composeChat, composeDigest, composeForm, tagsOf, type Message } from './compose.js';
 import { detectMoments, LIKELY_DEFAULT, type DetectContext, type Moment } from './detect.js';
+import { composeMetric, metricMoments } from '../metrics/alerts.js';
 import { configKey, INBOX_TRIGGERS, pageMatches, parseSpec, SpecError, type Conditions, type RuleSpec, type TriggerSpec } from './spec.js';
 
 /**
@@ -161,7 +162,8 @@ function composeGroup(subject: string, ms: Moment[], ctx: DetectContext, rule: R
   const c = rule.spec.conditions;
   const tags = tagsOf(ms, c.exclude_hosts_mode === 'tag' ? (c.exclude_hosts ?? []) : []);
   let msg: Message | null;
-  if (ms[0]!.trigger === 'inbox_form') msg = composeForm(ms[0]!.message!, ctx, { dashboard, tags });
+  if (ms[0]!.trigger === 'metric') msg = composeMetric(subject, ms, ctx, { dashboard, tags });
+  else if (ms[0]!.trigger === 'inbox_form') msg = composeForm(ms[0]!.message!, ctx, { dashboard, tags });
   else if (ms[0]!.trigger === 'inbox_chat') {
     const lines = ms.map((m) => m.message!);
     // Greetings and our own replies alone don't ping.
@@ -453,6 +455,7 @@ export async function runAlerts(db: Db, opts: EngineOptions = {}): Promise<RunSu
       const triggers = rules.flatMap((r) => r.spec.triggers);
       const windowHours = Math.max(...rules.map((r) => r.spec.window_hours));
       const { moments, ctx } = await detectMoments(db, site, { now, windowHours, triggers });
+      moments.push(...(await metricMoments(db, site, triggers, now)));
       const results: RuleRunResult[] = [];
       for (const rule of rules) {
         results.push(await runRule(db, site, rule, moments, ctx, { now, env, mode, fetch: fetchFn, dashboard: dashboardFor(env, opts.dashboard) }));
@@ -478,6 +481,7 @@ export async function testRule(db: Db, site: Site, ruleId: string, opts: EngineO
   const env = opts.env ?? process.env;
   const now = opts.now ?? Date.now();
   const { moments, ctx } = await detectMoments(db, site, { now, windowHours: rule.spec.window_hours, triggers: rule.spec.triggers });
+  moments.push(...(await metricMoments(db, site, rule.spec.triggers, now)));
   const ms = ruleMoments(rule, moments, now).sort((a, b) => b.at - a.at);
   const dashboard = dashboardFor(env, opts.dashboard);
   let msg: Message | null = null;

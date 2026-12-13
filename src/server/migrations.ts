@@ -889,6 +889,34 @@ export const MIGRATIONS: Migration[] = [
     );
   `},
 
+  // Metrics module (docs/metrics.md). Id 21: 20 is taken by the relay lane's read tokens.
+  {id:21,name:'metrics-signals',sql:`
+    CREATE TABLE IF NOT EXISTS metric_points (
+      site_id TEXT NOT NULL REFERENCES sites(id),
+      metric TEXT NOT NULL,
+      bucket TIMESTAMPTZ NOT NULL,
+      dims_key TEXT NOT NULL DEFAULT '',
+      dims JSONB NOT NULL DEFAULT '{}'::jsonb,
+      value DOUBLE PRECISION NOT NULL,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      PRIMARY KEY (site_id, metric, bucket, dims_key)
+    );
+    CREATE TABLE IF NOT EXISTS signals (
+      id BIGSERIAL PRIMARY KEY,
+      site_id TEXT NOT NULL REFERENCES sites(id),
+      at TIMESTAMPTZ NOT NULL,
+      kind TEXT NOT NULL,
+      severity TEXT NOT NULL CHECK (severity IN ('info','warn','critical')),
+      title TEXT NOT NULL,
+      count INTEGER,
+      link TEXT,
+      key TEXT,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_signals_site_at ON signals(site_id, at DESC);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_signals_key ON signals(site_id, kind, key) WHERE key IS NOT NULL;
+  `},
+
 ];
 
 export const LATEST_MIGRATION = MIGRATIONS[MIGRATIONS.length - 1]!.id;

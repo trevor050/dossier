@@ -27,6 +27,7 @@ export const TRIGGER_TYPES = [
   'server_event',
   'target_first_visit',
   'account_return',
+  'metric',
 ] as const;
 export type TriggerType = (typeof TRIGGER_TYPES)[number];
 
@@ -46,6 +47,7 @@ export const TRIGGER_LABELS: Record<TriggerType, string> = {
   server_event: 'Server or custom event',
   target_first_visit: 'First visit from a target organization',
   account_return: 'Target organization back on a new day',
+  metric: 'Metric crosses a threshold',
 };
 
 /** Visit-derived triggers (need the visit window); the rest read the inbox. */
@@ -67,6 +69,18 @@ export type TriggerSpec = {
   pages?: string[];
   /** intent: regex (case-insensitive) for call-to-action click labels. */
   cta?: string;
+  /** metric: a registered metric (metrics module), optionally per value of one of its dims. */
+  metric?: string;
+  by?: string;
+  /** metric: fire when the window's figure is above / below `value`. */
+  op?: 'above' | 'below';
+  value?: number;
+  /** metric: the window, rounded up to the metric's grain (default 60). */
+  window_minutes?: number;
+  /** metric: how the window reduces (sum metrics default sum, gauges last; gauges never sum). */
+  agg?: 'sum' | 'avg' | 'max' | 'last';
+  /** metric: critical is urgent (skips the throttle); info and warn are throttled. */
+  severity?: 'info' | 'warn' | 'critical';
 };
 
 export type ActionType = 'discord' | 'ntfy' | 'webhook';
@@ -189,7 +203,31 @@ function parseTrigger(v: unknown, i: number): TriggerSpec {
     t.cta = v.cta;
   }
   if (t.type === 'server_event' && !t.events?.length) throw new SpecError(`triggers[${i}]: server_event needs events`);
+  if (t.type === 'metric') parseMetricTrigger(v, t, i);
   return t;
+}
+
+function parseMetricTrigger(v: Record<string, unknown>, t: TriggerSpec, i: number): void {
+  const at = `triggers[${i}]`;
+  if (typeof v.metric !== 'string' || !/^[a-z][a-z0-9_]{0,63}$/.test(v.metric)) throw new SpecError(`${at}.metric must name a registered metric`);
+  t.metric = v.metric;
+  if (v.by !== undefined && v.by !== null) {
+    if (typeof v.by !== 'string' || !/^[a-z][a-z0-9_]{0,63}$/.test(v.by)) throw new SpecError(`${at}.by must name a dimension of the metric`);
+    t.by = v.by;
+  }
+  if (v.op !== 'above' && v.op !== 'below') throw new SpecError(`${at}.op must be above or below`);
+  t.op = v.op;
+  if (typeof v.value !== 'number' || !Number.isFinite(v.value)) throw new SpecError(`${at}.value must be a number`);
+  t.value = v.value;
+  t.window_minutes = num(v.window_minutes, `${at}.window_minutes`, 1, 31 * 24 * 60, 60);
+  if (v.agg !== undefined && v.agg !== null) {
+    if (v.agg !== 'sum' && v.agg !== 'avg' && v.agg !== 'max' && v.agg !== 'last') throw new SpecError(`${at}.agg must be sum, avg, max or last`);
+    t.agg = v.agg;
+  }
+  if (v.severity !== undefined && v.severity !== null) {
+    if (v.severity !== 'info' && v.severity !== 'warn' && v.severity !== 'critical') throw new SpecError(`${at}.severity must be info, warn or critical`);
+    t.severity = v.severity;
+  }
 }
 
 function parseAction(v: unknown, i: number): ActionSpec {
@@ -304,5 +342,6 @@ export function pageMatches(patterns: readonly string[], page: string | null | u
 export function configKey(t: TriggerSpec): string {
   if (t.type === 'intent') return JSON.stringify(['intent', t.pages ?? null, t.cta ?? null]);
   if (t.type === 'server_event') return JSON.stringify(['server_event', t.events ?? null, t.props ?? null]);
+  if (t.type === 'metric') return JSON.stringify(['metric', t.metric, t.by ?? null, t.op, t.value, t.window_minutes ?? 60, t.agg ?? null]);
   return '';
 }

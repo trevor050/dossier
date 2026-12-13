@@ -28,6 +28,7 @@ import { parseRange } from '../analytics/range.js';
 import { deleteMessages, inboxBadge, inboxItem, inboxList } from './inbox.js';
 import { IMPORT_BODY_BYTES, OUTREACH_GET_ROUTES, OUTREACH_POST_ROUTES, OutreachInputError, outreachGet, outreachPost } from '../outreach/api.js';
 import { ALERT_GET_ROUTES, ALERT_POST_ROUTES, ALERT_WRITE_ROUTES, AlertInputError, alertsGet, alertsPost } from '../alerts/api.js';
+import { METRICS_ROUTES, MetricsReadError, metricsGet } from '../metrics/read.js';
 
 export type AdminOptions = {
   db?: Db;
@@ -287,6 +288,8 @@ function publicSite(s: Site, outreach: ReadonlySet<string> = new Set()) {
     preset: s.settings.preset ?? null,
     // Modules on for this site; the dashboards hide tabs of modules that are off.
     modules: siteModules(s),
+    // Metrics module: the dashboard shows a tab per board (none = module off, no tab).
+    boards: (s.settings.boards ?? []).map((x) => ({ id: x.id, label: x.label })),
   };
 }
 
@@ -464,6 +467,16 @@ export function createAdminHandler(options: AdminOptions = {}): Handler {
       if (req.method === 'GET' && ALERT_GET_ROUTES.includes(route)) {
         const data = await alertsGet(db, site, route, url);
         return data ? json(data) : json({ error: 'not_found' }, { status: 404 });
+      }
+
+      // Metrics module (metrics/read.ts): 404 for a site that has not turned it on.
+      if (req.method === 'GET' && METRICS_ROUTES.includes(route)) {
+        try {
+          return json(await metricsGet(db, site, route, url));
+        } catch (err) {
+          if (err instanceof MetricsReadError) return json({ error: err.message }, { status: err.status });
+          throw err;
+        }
       }
 
       if (req.method === 'GET' || (readAuth && req.method === 'POST')) {
