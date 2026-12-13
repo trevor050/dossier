@@ -21,10 +21,10 @@ const json = process.argv.includes('--json');
 
 /** Gzipped bytes allowed per preset (core + its chunks). Measured value plus ~5%; raise deliberately. */
 const BUDGET = {
-  personal: 10_300, // measured 9,814, first load 8,803 (0.5.1: 10,313 with every module inline)
-  business: 11_750, // measured 11,225, first load 10,214
-  product: 11_250, // measured 10,737, first load 9,726
-  analytics: 10_300, // measured 9,814, first load 8,803
+  personal: 10_300, // measured 9,849, first load 8,838 (0.5.1: 10,313 with every module inline)
+  business: 11_750, // measured 11,260, first load 10,249
+  product: 11_250, // measured 10,772, first load 9,761
+  analytics: 10_300, // measured 9,849, first load 8,838
 };
 
 /** Strings only a module's code contains. Each must be in its own chunk and absent from the core and the bundler entry. */

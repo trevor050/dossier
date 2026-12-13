@@ -618,7 +618,9 @@ function start(options: DossierOptions, load: ModuleLoader): Dossier {
   // A module's chunk is requested only when its option is on (`moduleChunks`): at start, or for
   // `errors` on the first error (most page loads have none, so most never fetch it). Until it loads,
   // the core buffers a few raw inputs with the time they happened and a reserved seq (the collector
-  // orders events by ts, then seq), so replayed events sort where they happened; `stop()` wins.
+  // orders events by ts, then seq), so replayed events sort where they happened, and the page view
+  // they happened in; `stop()` wins. Buffered DOM targets are read when the chunk runs: a form
+  // renamed in that window (forms loads at start, so milliseconds) reports its new name.
   const chunks = moduleChunks(options);
   const loading = new Set<Promise<void>>();
   function lazy<K extends TrackerChunk, A extends unknown[]>(
@@ -629,7 +631,8 @@ function start(options: DossierOptions, load: ModuleLoader): Dossier {
   ): (...args: A) => void {
     let sink: ((...args: A) => void) | null = null;
     let started = false;
-    const buffered: Array<[A, number]> = [];
+    // Each input with its reserved seq and the page view it happened in.
+    const buffered: Array<[A, number, string, string]> = [];
     const start = () => {
       started = true;
       const done: Promise<void> = Promise.resolve()
@@ -637,10 +640,15 @@ function start(options: DossierOptions, load: ModuleLoader): Dossier {
         .then((m) => {
           if (stopped) return;
           sink = ready(m);
-          for (const [args, n] of buffered.splice(0)) {
+          for (const [args, n, view, page] of buffered.splice(0)) {
+            // From a page view the visitor has since left (in-app navigation): sent on its own,
+            // naming that page, as the outgoing report would have carried it.
+            const left = view !== pageviewId;
+            if (left && queue.length) void send();
             reserved = n;
             safe(() => sink!(...args), undefined);
             reserved = null;
+            if (left && queue.length) void send({ page });
           }
           // Loaded after the page was hidden: send what it reported now, the page may be going away.
           if (document.visibilityState === 'hidden') void send({ beacon: true });
@@ -655,7 +663,7 @@ function start(options: DossierOptions, load: ModuleLoader): Dossier {
     return (...args) => {
       if (stopped) return;
       if (sink) return sink(...args);
-      if (buffered.length < max) buffered.push([args, seq++]);
+      if (buffered.length < max) buffered.push([args, seq++, pageviewId, location.pathname + location.search]);
       if (!started) start();
     };
   }

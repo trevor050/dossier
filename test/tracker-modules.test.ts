@@ -288,6 +288,34 @@ describe('events from before a module loaded', () => {
     ]);
   });
 
+  it('reports events from a page view the visitor has left with that page, as loaded modules do', async () => {
+    const run = async (preload: boolean) => {
+      sent = [];
+      history.replaceState(null, '', '/contact');
+      document.body.innerHTML = '<form id="contact"><input name="email"></form>';
+      const { load, open } = gatedLoader();
+      handle = init({ sections: false, forms: true }, load);
+      if (preload) {
+        open();
+        await handle.flush();
+      }
+      document.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true }));
+      window.dispatchEvent(new ErrorEvent('error', { message: 'boom' }));
+      history.pushState(null, '', '/thanks');
+      handle.track('after');
+      open();
+      await handle.flush();
+      const pageOf = (type: string) => sent.find((s) => (s.body.events as Ev[] | undefined)?.some((e) => e.type === type))?.body.page;
+      const out = { submit: pageOf('form_submit'), error: pageOf('js_error'), after: pageOf('after') };
+      handle.stop();
+      handle = null;
+      return out;
+    };
+    const loaded = await run(true);
+    expect(loaded).toEqual({ submit: '/contact', error: '/contact', after: '/thanks' });
+    expect(await run(false)).toEqual(loaded);
+  });
+
   it('flushes vitals once when the module loads after the page was hidden', async () => {
     const { load, open } = gatedLoader();
     handle = init({ sections: false, errors: false, vitals: true }, load);

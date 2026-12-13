@@ -22,9 +22,9 @@ Tracker features are lazy too: form tracking, Web Vitals, error capture and chat
 
 | Preset | Core + every chunk it may load | First load (without on-demand chunks) | Budget |
 | --- | --- | --- | --- |
-| `personal`, `analytics` | 9,814 B | 8,803 B | 10,300 B |
-| `business` | 11,225 B | 10,214 B | 11,750 B |
-| `product` | 10,737 B | 9,726 B | 11,250 B |
+| `personal`, `analytics` | 9,849 B | 8,838 B | 10,300 B |
+| `business` | 11,260 B | 10,249 B | 11,750 B |
+| `product` | 10,772 B | 9,761 B | 11,250 B |
 
 For comparison, the 0.5.1 tracker was a single 10,313 B script with every feature inline.
 
