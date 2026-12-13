@@ -120,6 +120,20 @@ curl -X POST "https://dossier.example.com/api/collect?kind=server" \
 
 See [docs/inbox.md](docs/inbox.md) for `?kind=message` (forms and chats).
 
+## Metrics and boards
+
+Optional per site: backends can push aggregate numbers (signups, API latency, spend) and dated signals (deploys, incidents) with the same server key, and the dashboard shows them on boards next to the analytics. Sites that do not define metrics see no change.
+
+```bash
+npx dossier metrics define --site my-site --file metrics.json
+npx dossier boards set --site my-site --file boards.json
+curl -X POST "https://dossier.example.com/api/collect?kind=metrics" \
+  -H "Authorization: Bearer $DOSSIER_SERVER_KEY" -H 'Content-Type: application/json' \
+  --data '{"mode":"set","points":[{"metric":"signups","at":"2026-12-13","value":42,"dims":{"plan":"team"}}]}'
+```
+
+Counts of people can be protected with a minimum group size, and alert rules can fire on thresholds. See [docs/metrics.md](docs/metrics.md) and [examples/metrics](examples/metrics).
+
 ## Configuration
 
 Environment variables configure the instance; per-site settings (`dossier site set <site> key=value`) override them for one site.
@@ -171,7 +185,7 @@ echo '{"email":"pat@example.com","wave":"Wave 1","text":"Proposal sent."}' \
 
 The same bodies can be posted to the admin API (`POST /api/admin?site=my-site&api=prospect.upsert|prospect.set|prospect.note`) with the admin token or a Cloudflare Access session. Outreach manifests are imported with `dossier outreach import`. Attio lists can be imported, synced and diffed with `dossier crm import-attio-snapshot`, `crm sync attio` and `crm diff-attio`. See [docs/outreach.md](docs/outreach.md).
 
-Other commands: `site`, `links`, `inbox`, `outreach`, `deploys`, `networks`, `alerts`, `import`, `migrate`, `prune`. Run `npx dossier --help`.
+Other commands: `site`, `links`, `inbox`, `outreach`, `deploys`, `networks`, `alerts`, `metrics`, `signals`, `boards`, `import`, `migrate`, `prune`. Run `npx dossier --help`.
 
 ## Privacy
 
