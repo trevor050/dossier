@@ -1,6 +1,14 @@
 # Changelog
 
-## 0.5.0 (unreleased)
+## 0.5.1
+
+- Added an optional analytics dashboard with hourly and daily charts, audience filters, section attention, named actions and linked visit histories. Inbox and Outreach can be switched independently.
+- Flag fast, inactive visits to multiple encoded fragment paths on the same page. The reason is visible in filtered visits. Stored visits are unchanged.
+- Sign-in opens the selected dashboard immediately. Explicit `?ui=classic` links still open the previous dashboard.
+
+No database migration is required from 0.5.0.
+
+## 0.5.0
 
 Run `npx dossier migrate` after upgrading (adds migrations 10 to 19; `dossier serve --migrate` does it on start). 0.4.0 was never released separately; its changes, listed below, are part of this release.
 

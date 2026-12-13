@@ -1,4 +1,5 @@
 import { useApi } from '../lib.js';
+import { dashboard } from '../config.js';
 import { registerView, type ViewContext } from '../registry.js';
 import { go, link } from '../state.js';
 import { BarList, dur, Empty, Loading, N, pct, RangeLine, relative, Section, Table, Term, type Col } from '../ui.js';
@@ -52,7 +53,8 @@ function Metric({ label, a, b, fmt, help }: { label: string; a: number | null; b
 }
 
 function SegmentsView({ ctx }: { ctx: ViewContext }) {
-  const focusKey = ctx.hash.focus ?? (ctx.segment || 'target');
+  const requestedFocus = ctx.hash.focus ?? ctx.segment;
+  const focusKey = (!dashboard.outreach && requestedFocus === 'target' ? '' : requestedFocus) || (dashboard.outreach ? 'target' : 'new');
   const { data, error } = useApi<SegmentsData>('analytics.segments', { ...ctx.query, focus: focusKey });
   const aud = useApi<AudienceData>('analytics.audience', ctx.query);
   if (error) return <p class="error">{error.message}</p>;
@@ -135,7 +137,7 @@ function SegmentsView({ ctx }: { ctx: ViewContext }) {
       )}
 
       {FAMILIES.map(([family, title]) => {
-        const rows = data.rows.filter((r) => r.family === family);
+        const rows = data.rows.filter((r) => r.family === family && (dashboard.outreach || r.key !== 'target'));
         return rows.length ? (
           <Section title={title}>
             <Table rows={rows} cols={cols} limit={12} onRow={(r) => go({ focus: r.key }, { keep: true })} selected={(r) => r.key === f?.key} />

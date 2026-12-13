@@ -20,6 +20,7 @@ import { RateLimiter, readCookie, safeEqual, SESSION_COOKIE, SESSION_TTL_SECONDS
 import * as api from './api.js';
 import * as analytics from '../analytics/report.js';
 import * as explore from '../analytics/explore.js';
+import { pulse } from '../analytics/pulse.js';
 import { parseRange } from '../analytics/range.js';
 import { deleteMessages, inboxBadge, inboxItem, inboxList } from './inbox.js';
 import { IMPORT_BODY_BYTES, OUTREACH_GET_ROUTES, OUTREACH_POST_ROUTES, OutreachInputError, outreachGet, outreachPost } from '../outreach/api.js';
@@ -31,6 +32,22 @@ export type AdminOptions = {
   demo?: boolean;
   /** Cloudflare Access key cache (tests inject one with a local fetcher). */
   jwks?: JwksCache;
+  /** Presentation defaults; API access is unchanged. */
+  dashboard?: {
+    preset?: 'full' | 'analytics';
+    outreach?: boolean;
+    inbox?: boolean;
+    /** Public display name. Use per-site settings on multi-site installations. */
+    name?: string;
+    defaultRange?: 'today' | '7d' | '30d' | '90d' | 'all';
+    /** Defaults for sites without their own time zone and labels. */
+    timezone?: string;
+    labels?: Record<string, string>;
+    /** Ordered selection for the actions report. Omit to discover custom events. */
+    actions?: string[];
+    /** event type -> public subject code -> title. Never expose free-form event payloads. */
+    subjects?: Record<string, Record<string, string>>;
+  };
 };
 
 const loginLimiter = new RateLimiter(10, 15 * 60_000);
@@ -59,12 +76,29 @@ const PAGE_HEADERS = {
   'x-robots-tag': 'noindex, nofollow',
 };
 
-function page(demo: boolean): Response {
+type DashboardConfig = { name?: string; defaultRange?: string; preset: 'full' | 'analytics'; outreach: boolean; inbox: boolean };
+
+function dashboardConfig(options: AdminOptions['dashboard']): DashboardConfig {
+  const requested = options?.preset ?? process.env.DOSSIER_DASHBOARD_PRESET;
+  const preset = requested === 'analytics' ? 'analytics' : 'full';
+  const flag = (value: string | undefined): boolean | undefined => value === 'true' || value === '1' ? true : value === 'false' || value === '0' ? false : undefined;
+  return { preset, name: options?.name, defaultRange: options?.defaultRange, outreach: options?.outreach ?? flag(process.env.DOSSIER_DASHBOARD_OUTREACH) ?? (preset === 'full'), inbox: options?.inbox ?? flag(process.env.DOSSIER_DASHBOARD_INBOX) ?? (preset === 'full') };
+}
+
+function dashboardMeta(config: DashboardConfig): string {
+  const escape = (value: string) => value.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+  const title = config.name ? `<meta name="dossier-dashboard-name" content="${escape(config.name)}">` : '';
+  const range = config.defaultRange ? `<meta name="dossier-dashboard-range" content="${escape(config.defaultRange)}">` : '';
+  return `${title}${range}<meta name="dossier-dashboard-preset" content="${config.preset}"><meta name="dossier-dashboard-outreach" content="${config.outreach}"><meta name="dossier-dashboard-inbox" content="${config.inbox}">`;
+}
+
+function page(demo: boolean, dashboard: DashboardConfig): Response {
   const v = (name: string) => ADMIN_ASSETS[name]?.hash ?? '0';
   const html = `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
+${dashboardMeta(dashboard)}
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow">
 <meta name="color-scheme" content="light dark">
@@ -199,6 +233,7 @@ function publicSite(s: Site, outreach: ReadonlySet<string> = new Set()) {
 
 export function createAdminHandler(options: AdminOptions = {}): Handler {
   const demo = options.demo === true;
+  const dashboard = dashboardConfig(options.dashboard);
   const jwks = options.jwks ?? defaultJwks;
   return async (req: Request, ctx?: RequestContext) => {
     const url = new URL(req.url, 'http://localhost');
@@ -224,9 +259,9 @@ export function createAdminHandler(options: AdminOptions = {}): Handler {
       if (req.method !== 'GET') return text('Method not allowed',405);
       // The React dashboard is the default; `?ui=classic` keeps the previous one reachable.
       // Signed-out requests get the classic page, which carries the sign-in form.
-      if (url.searchParams.get('ui') === 'classic') return page(demo);
+      if (url.searchParams.get('ui') === 'classic') return page(demo, dashboard);
       const auth = await authenticate(req,getConfig(),demo,jwks);
-      return auth.ok ? new Response(NEXT_HTML.replace('<head>','<head><meta name="dossier-default-site" content="'+(process.env.DOSSIER_DEFAULT_SITE??'default').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';')+'">'),{headers:{...PAGE_HEADERS,'content-type':'text/html; charset=utf-8'}}) : page(demo);
+      return auth.ok ? new Response(NEXT_HTML.replace('<head>',() => '<head>'+dashboardMeta(dashboard)+'<meta name="dossier-default-site" content="'+(process.env.DOSSIER_DEFAULT_SITE??'default').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';')+'">'),{headers:{...PAGE_HEADERS,'content-type':'text/html; charset=utf-8'}}) : page(demo, dashboard);
     }
 
     const base = getConfig();
@@ -294,8 +329,17 @@ export function createAdminHandler(options: AdminOptions = {}): Handler {
       // Every data route is scoped to one site (`?site=`, default `default`).
       const siteId = q(url, 'site') ?? DEFAULT_SITE;
       await dataVersion(db,siteId);
-      const site = (await loadSites(db)).find((s) => s.id === siteId);
-      if (!site) return json({ error: 'unknown_site' }, { status: 404 });
+      const stored = (await loadSites(db)).find((s) => s.id === siteId);
+      if (!stored) return json({ error: 'unknown_site' }, { status: 404 });
+      const settings = options.dashboard;
+      const site = {
+        ...stored,
+        settings: {
+          ...stored.settings,
+          timezone: stored.settings.timezone || settings?.timezone,
+          labels: { ...settings?.labels, ...stored.settings.labels },
+        },
+      };
       const config = siteConfig(base, site);
       const scope = { siteId, includeStaff: url.searchParams.get('staff') === '1' };
 
@@ -319,6 +363,11 @@ export function createAdminHandler(options: AdminOptions = {}): Handler {
         const includeBots = url.searchParams.get('bots') === '1';
         if (route.startsWith('analytics.')) {
           const host = q(url, 'host');
+          const filter = (name: string) => {
+            const value = url.searchParams.get(name);
+            if (value && value.length > 4096) throw new HttpError(400, `${name} filter is too long`);
+            return value || null;
+          };
           const opts: analytics.ReportOpts = {
             siteId,
             site,
@@ -331,6 +380,14 @@ export function createAdminHandler(options: AdminOptions = {}): Handler {
             quality: (['all', 'engaged'] as const).find((x) => x === url.searchParams.get('qt')) ?? 'humans',
           };
           switch (route) {
+            case 'analytics.pulse':
+              return json(await pulse(db, opts, { actions: settings?.actions, subjects: settings?.subjects }, {
+                sourceLabel: filter('sourceLabel'),
+                campaign: filter('campaign'),
+                place: filter('place'),
+                network: filter('network'),
+                device: filter('device'),
+              }));
             case 'analytics.site': return json(await siteReport(db,opts));
             case 'analytics.compare': {
               const at = Date.parse(url.searchParams.get('at') ?? '');
@@ -343,19 +400,25 @@ export function createAdminHandler(options: AdminOptions = {}): Handler {
             }
             case 'analytics.brief':
               return json(await explore.brief(db, opts));
-            case 'analytics.visits':
+            case 'analytics.visits': {
               return json(
                 await explore.visits(db, {
                   ...opts,
-                  q: q(url, 'q'),
-                  org: q(url, 'org'),
-                  page: q(url, 'pg'),
-                  channel: q(url, 'src'),
-                  group: q(url, 'group'),
+                  q: filter('q'),
+                  org: filter('org'),
+                  page: filter('pg'),
+                  channel: filter('src'),
+                  group: filter('group'),
                   offset: Number(url.searchParams.get('offset') ?? 0) || 0,
-                  sid: q(url, 'sid'), pageGroup:q(url,'page_group'),pathId:q(url,'path_id'),mode:q(url,'mode'),
+                  bucket: filter('bucket'), weekday: filter('weekday'), hour: filter('hour'),
+                  action: filter('action'), area: filter('area'), sourceLabel: filter('sourceLabel'),
+                  place: filter('place'), network: filter('network'), device: filter('device'),
+                  tier: filter('tier'), campaign: filter('campaign'),
+                  subject: filter('subject'),
+                  sid: filter('sid'), pageGroup:filter('page_group'),pathId:filter('path_id'),mode:filter('mode'),
                 }),
               );
+            }
             case 'analytics.segments':
               return json(await explore.segments(db, { ...opts, focus: q(url, 'focus') }));
             case 'analytics.flows':

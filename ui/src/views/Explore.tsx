@@ -17,12 +17,12 @@ const SECTIONS = [
 type Section = (typeof SECTIONS)[number]['id'];
 
 /** Raw tables. Embedded under Site > Raw (`#/site/raw?t=sources|pages|quality`). */
-export function Explore({ section, embedded }: { section: string | undefined; embedded?: boolean }) {
+export function Explore({ section, embedded, siteRange }: { section: string | undefined; embedded?: boolean; siteRange?: Range }) {
   const route = useRoute();
-  const range = (route.query.get('r') as Range) || (embedded ? '90d' : '30d');
+  const range = siteRange ?? ((route.query.get('r') as Range) || '30d');
   const sections = embedded ? SECTIONS.filter((s) => s.id !== 'visits') : SECTIONS;
   const sec: Section = (sections.find((s) => s.id === section)?.id ?? sections[0]!.id) as Section;
-  const hrefOf = (id: string) => (embedded ? `#/site/raw?t=${id}${range !== '90d' ? `&r=${range}` : ''}` : `#/explore/${id}${range !== '30d' ? `?r=${range}` : ''}`);
+  const hrefOf = (id: string) => (embedded ? `#/site/raw?t=${id}&r=${range}` : `#/explore/${id}${range !== '30d' ? `?r=${range}` : ''}`);
   return (
     <div>
       <div className="mb-6 flex flex-wrap items-center justify-between gap-3">

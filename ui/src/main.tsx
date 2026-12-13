@@ -3,6 +3,7 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Shell } from './components/Shell';
 import { useTasks } from './lib/data';
+import { dashboard } from './lib/dashboard';
 import { isHidden, useLocal } from './lib/local';
 import { useRoute } from './lib/route';
 import { fixtureMode, loadAccessIdentity } from './lib/api';
@@ -12,6 +13,7 @@ import { Site } from './views/Site';
 import { Inbox } from './views/Inbox';
 import { Outreach } from './views/Outreach';
 import { Today } from './views/Today';
+import { classicDestination } from '../../dashboard/deep-links';
 import './styles.css';
 
 try {
@@ -24,47 +26,59 @@ try {
 const client = new QueryClient({ defaultOptions: { queries: { retry: 1, refetchOnWindowFocus: true } } });
 
 function App() {
-  const route = useRoute();
+  return dashboard.preset === 'analytics' ? <DashboardApp counts={{}} /> : <FullApp />;
+}
+
+function FullApp() {
   const { tasks } = useTasks();
   const local = useLocal();
   const openTasks = tasks.filter((t) => !isHidden(local.tasks[t.id]));
   const urgent = openTasks.filter((t) => t.value >= ACT_NOW).length;
   const inboxOpen = openTasks.filter((t) => t.group === 'inbox').length;
+  return <DashboardApp counts={{ today: urgent, inbox: inboxOpen }} />;
+}
+
+function DashboardApp({ counts }: { counts: Partial<Record<string, number>> }) {
+  const route = useRoute();
   const [head, ...rest] = route.path;
   let view;
   switch (head) {
     case undefined:
     case 'today':
-      view = <Today />;
+      view = dashboard.preset === 'analytics' ? <Site section="overview" /> : <Today />;
       break;
     case 'outreach':
-      view = <Outreach />;
+      view = dashboard.outreach ? <Outreach /> : <Site section="overview" />;
       break;
     case 'org':
-      view = <Entity kind="org" id={rest[0] ?? ''} key={`o${rest[0]}`} />;
+      view = dashboard.outreach ? <Entity kind="org" id={rest[0] ?? ''} key={`o${rest[0]}`} /> : <Site section="overview" />;
       break;
     case 'person':
-      view = <Entity kind="person" id={rest[0] ?? ''} key={`p${rest[0]}`} />;
+      view = dashboard.outreach ? <Entity kind="person" id={rest[0] ?? ''} key={`p${rest[0]}`} /> : <Site section="overview" />;
       break;
     case 'inbox':
-      view = <Inbox />;
+      view = dashboard.inbox ? <Inbox /> : <Site section="overview" />;
       break;
     case 'site':
     case 'explore':
       view = <Site section={rest[0]} key={rest[0] === 'page' ? 'page' : 'site'} />;
       break;
     default:
-      view = <p className="text-muted">Nothing here. <a className="link" href="#/">Back to today</a></p>;
+      view = <p className="text-muted">Nothing here. <a className="link" href="#/">Back to {dashboard.preset === 'analytics' ? 'site' : 'today'}</a></p>;
   }
-  return <Shell counts={{ today: urgent, inbox: inboxOpen }}>{view}</Shell>;
+  return <Shell counts={counts}>{view}</Shell>;
 }
 
-if (fixtureMode === 'off') loadAccessIdentity();
-
-createRoot(document.getElementById('root')!).render(
-  <StrictMode>
-    <QueryClientProvider client={client}>
-      <App />
-    </QueryClientProvider>
-  </StrictMode>,
-);
+const legacy = classicDestination(new URL(location.href));
+if (legacy && fixtureMode === 'off') {
+  location.replace(legacy.href);
+} else {
+  if (fixtureMode === 'off' && dashboard.outreach) loadAccessIdentity();
+  createRoot(document.getElementById('root')!).render(
+    <StrictMode>
+      <QueryClientProvider client={client}>
+        <App />
+      </QueryClientProvider>
+    </StrictMode>,
+  );
+}

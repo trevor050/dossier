@@ -1,4 +1,4 @@
-import { ChartNoAxesColumn, ChevronRight, Eye, FileText, GitCommitHorizontal, LayoutDashboard, Route, ShieldCheck, TriangleAlert } from 'lucide-react';
+import { Users, MousePointer2, ChartNoAxesColumn, ShieldCheck, ChevronRight, Eye, FileText, GitCommitHorizontal, LayoutDashboard, Route, TriangleAlert } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { DailyBars } from '../components/DailyBars';
 import { VisitDetail, visitMeta } from '../components/VisitDetail';
@@ -27,6 +27,9 @@ import {
 } from '../lib/site';
 import type { Range, Story } from '../lib/types';
 import { Explore } from './Explore';
+import { audience } from '../lib/pulse';
+import { dashboard } from '../lib/dashboard';
+import { Analytics, VisitorLog } from './Analytics';
 import { SiteOverview } from './SiteOverview';
 
 const SECTIONS = [
@@ -48,11 +51,17 @@ const OUTCOME_FILL: Record<Outcome, string> = {
   converted: 'bg-viz-converted',
 };
 
+const ANALYTICS_SECTIONS = [
+  SECTIONS[0], { id: 'audience', label: 'Audience', icon: Users }, SECTIONS[1],
+  { id: 'signals', label: 'Engagement', icon: MousePointer2 }, SECTIONS[2],
+  SECTIONS[5], SECTIONS[3], SECTIONS[4],
+] as const;
+
 type Lens = 'all' | 'target';
 
-function useSiteData(range: Range, lens: Lens) {
+function useSiteData(range: Range, lens: Lens, enabled: boolean) {
   const seg = lens === 'target' ? 'target' : undefined;
-  const visits = useSiteReport(range, seg);
+  const visits = useSiteReport(range, seg, enabled);
   const stats = visits.data?.pages ?? [];
   const strips = useMemo(() => new Map((visits.data?.strips ?? []).map((s) => [pageKey(s.path), s])), [visits.data]);
   return { visits, range, views: {length:stats.reduce((n,p)=>n+p.views,0)}, stats, strips, seg };
@@ -61,13 +70,17 @@ function useSiteData(range: Range, lens: Lens) {
 
 export function Site({ section }: { section: string | undefined }) {
   const route = useRoute();
-  const lens = (route.query.get('lens') as Lens) || 'all';
-  const sec = section === 'page' ? 'page' : section === 'raw' ? 'raw' : (SECTIONS.find((s) => s.id === section)?.id ?? 'overview');
+  const analytics = dashboard.preset === 'analytics';
+  const sections = analytics ? ANALYTICS_SECTIONS : SECTIONS;
+  const lens: Lens = !analytics && dashboard.outreach && route.query.get('lens') === 'target' ? 'target' : 'all';
+  const sec = section === 'page' ? 'page' : section === 'raw' ? 'raw' : (sections.find((s) => s.id === section)?.id ?? 'overview');
   // Overview answers "how was this week"; page scorecards need more visits, so they default to 90 days.
-  const chosen = route.query.get('r') as Range | null;
-  const fallback: Range = sec === 'overview' ? '7d' : '90d';
+  const selectedRange = route.query.get('r') as Range | null;
+  const chosen = selectedRange && ['today','7d','30d','90d','all'].includes(selectedRange) ? selectedRange : null;
+  const fallback: Range = analytics ? dashboard.defaultRange : sec === 'overview' ? '7d' : '90d';
   const range = chosen || fallback;
-  const data = useSiteData(range, lens);
+  const summary = sec === 'audience' || sec === 'signals' || sec === 'overview';
+  const data = useSiteData(range, lens, !analytics || (!summary && sec !== 'visits' && sec !== 'raw'));
   const keep = (extra: Record<string, string> = {}) => {
     const q = new URLSearchParams(extra);
     if (chosen) q.set('r', chosen);
@@ -76,16 +89,23 @@ export function Site({ section }: { section: string | undefined }) {
     return s ? `?${s}` : '';
   };
 
+  const tabLink = (id:string) => {
+    if (!analytics || !summary) return keep();
+    if (id === 'visits') return keep(audience(route.query));
+    if (['overview','audience','signals'].includes(id) && Object.keys(audience(route.query)).length)
+      return keep({by:route.query.get('by')!, match:route.query.get('match')!});
+    return keep();
+  };
   return (
-    <div>
+    <div className={analytics ? "analytics-site" : undefined}>
       <div className="mb-6 flex flex-wrap items-center justify-between gap-3 border-b border-rule">
         <nav aria-label="Site" className="-mx-1 flex max-w-full gap-1 overflow-x-auto px-1 [scrollbar-width:none]">
-          {SECTIONS.map((s) => {
+          {sections.map((s) => {
             const cur = sec === s.id || (sec === 'page' && s.id === 'pages');
             return (
               <a
                 key={s.id}
-                href={`#/site/${s.id}${keep()}`}
+                href={`#/site/${s.id}${tabLink(s.id)}`}
                 aria-current={cur ? 'page' : undefined}
                 className={cx(
                   'relative flex h-9 items-center gap-1.5 px-2 text-sm whitespace-nowrap transition-colors duration-[var(--dur-micro)] sm:px-2.5',
@@ -100,7 +120,7 @@ export function Site({ section }: { section: string | undefined }) {
           })}
         </nav>
         <div className="flex flex-wrap items-center gap-2">
-          <Segmented<Lens>
+          {!analytics && dashboard.outreach && <Segmented<Lens>
             label="Who"
             value={lens}
             onChange={(v) => patchQuery({ lens: v === 'all' ? null : v })}
@@ -108,11 +128,11 @@ export function Site({ section }: { section: string | undefined }) {
               { value: 'all', label: 'Everyone' },
               { value: 'target', label: 'Target buyers' },
             ]}
-          />
+          />}
           <Segmented<Range>
             label="Date range"
             value={range}
-            onChange={(v) => patchQuery({ r: v === fallback ? null : v })}
+            onChange={(v) => patchQuery({ r: v === fallback ? null : v, bucket: null, offset: null })}
             options={[
               { value: 'today', label: 'Today' },
               { value: '7d', label: '7 days' },
@@ -127,7 +147,11 @@ export function Site({ section }: { section: string | undefined }) {
       {lens === 'target' && data.visits.data && <TargetNote n={data.visits.data.total} />}
 
       {sec === 'raw' ? (
-        <Explore section={route.query.get('t') ?? 'sources'} embedded />
+        <Explore section={route.query.get('t') ?? 'sources'} embedded siteRange={range} />
+      ) : analytics && (sec === 'overview' || sec === 'audience' || sec === 'signals') ? (
+        <Analytics section={sec} range={range} key={sec + range} />
+      ) : analytics && sec === 'visits' ? (
+        <VisitorLog range={range} key={route.query.toString()} />
       ) : sec === 'overview' ? (
         <SiteOverview range={range} seg={data.seg} keep={keep} />
       ) : data.visits.error ? (
@@ -147,7 +171,7 @@ export function Site({ section }: { section: string | undefined }) {
       ) : (
         <Visits data={data} />
       )}
-      {sec !== 'raw' && (
+      {sec !== 'raw' && (!analytics || sec === 'problems') && (
         <p className="mt-12 text-sm text-muted">
           <a className="link" href={`#/site/raw${keep()}`}>
             Raw tables
@@ -192,8 +216,11 @@ function OutcomeBar({ p, className }: { p: PageStat; className?: string }) {
 
 function Pages({ data, keep }: { data: Data; keep: (x?: Record<string, string>) => string }) {
   const byKey = new Map(data.stats.map((s) => [s.key, s]));
-  const key = KEY_PAGES.map((k) => byKey.get(k.key) ?? emptyStat(k.key)).filter(Boolean);
-  const others = data.stats.filter((s) => !KEY_PAGES.some((k) => k.key === s.key) && s.views >= 3).sort((a, b) => b.views - a.views);
+  // Even a single view can be the visit that matters on a small site.
+  const allPages = dashboard.preset === 'analytics';
+  const key = allPages ? [...data.stats].sort((a, b) => b.views - a.views)
+    : KEY_PAGES.map((k) => byKey.get(k.key) ?? emptyStat(k.key)).filter(Boolean);
+  const others = allPages ? [] : data.stats.filter((s) => !KEY_PAGES.some((k) => k.key === s.key) && s.views >= 3).sort((a, b) => b.views - a.views);
   const visits = data.visits.data!.total;
   const top = (data.visits.data?.problems ?? []).slice(0,3);
   if (visits === 0) return <Empty icon={ChartNoAxesColumn} title="No visits in this range.">Try a longer range{keep().includes('lens') ? ' or Everyone' : ''}.</Empty>;
@@ -821,7 +848,7 @@ function StoryLine({ s, highlight, codes, initial }: { s: Story; highlight?: str
     <li>
       <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open} className="grid w-full grid-cols-[4.5rem_minmax(0,1fr)] gap-x-3 py-2.5 text-left hover:bg-paper-2/60">
         <span className="num pt-0.5 text-xs text-muted" title={dayTime(s.start)}>
-          {ago(s.start)}
+          {dashboard.preset === 'analytics' ? dayTime(s.start) : ago(s.start)}
         </span>
         <span className="min-w-0">
           <span className="flex min-w-0 flex-wrap items-center gap-x-1 text-sm">
@@ -836,6 +863,8 @@ function StoryLine({ s, highlight, codes, initial }: { s: Story; highlight?: str
             {s.conversions.length > 0 && <span className="ml-1 font-medium text-accent-2">{s.conversions.join(', ')}</span>}
           </span>
           <span className={cx('mt-0.5 block text-xs text-muted', !open && 'truncate')}>{visitMeta(s, codes)}</span>
+          {dashboard.preset === 'analytics' && s.who.tier_reason && (open || !['light','engaged','converted'].includes(s.who.tier || '')) &&
+            <span className="mt-1 block text-xs text-ink-2">{s.who.tier_reason}</span>}
         </span>
       </button>
       {open && <VisitDetail story={s} meta={false} className="mb-3" />}
