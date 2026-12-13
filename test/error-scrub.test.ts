@@ -1,9 +1,10 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { scrubErrorData, scrubErrorText } from '../src/error-scrub.js';
+import { scrubAddresses, scrubErrorData, scrubErrorText } from '../src/error-scrub.js';
 import { createRelay } from '../src/relay.js';
 import { createCollectHandler } from '../src/server/collect.js';
 import { createPgliteDb, type Db } from '../src/server/db.js';
 import { migrate } from '../src/server/migrations.js';
+import { hasNetworkAddress, parseRelayCollect, scrubRelayMetadata } from '../src/server/relay-payload.js';
 import { createSite, issueServerKey } from '../src/server/sites.js';
 
 const message = 'Failed alice@example.test at 192.0.2.19 and 2001:db8::42 token sk_fake_A9b8C7d6E5f4G3h2J1k0 URL https://example.test/api?secret=oops#part';
@@ -11,6 +12,32 @@ const source = 'https://cdn.example.test/app.js?key=secret#fragment';
 const clean = { message: 'Failed [email] at [ip] and [ip] token [token] URL https://example.test/api?…', source: 'https://cdn.example.test/app.js', line: 12 };
 
 describe('error privacy', () => {
+  it('keeps ordinary error and URL tokens while recognizing bounded addresses', () => {
+    for (const text of ['TypeError: Foo::bad is not a function', 'https://cdn.jsdelivr.net/npm/react@18.2.0/umd/react.js', 'Step::add']) {
+      expect(scrubErrorText(text)).toBe(text);
+      expect(scrubAddresses(text)).toBe(text);
+    }
+    expect(hasNetworkAddress('TypeError: Foo::bad is not a function')).toBe(false);
+    expect(scrubAddresses('react@18.2.0')).toBe('react@18.2.0');
+    expect(scrubAddresses('alice%40example.test')).toBe('[email]');
+    expect(hasNetworkAddress('https://[2001:db8::42]/')).toBe(true);
+    expect(scrubRelayMetadata('Chrome/131.0.0.0 192.0.2.1', 'en alice@example.test', 'Org 2001:db8::1')).toEqual({
+      ua: 'Chrome/131.0.0.0 [ip]', lang: 'en [email]', org: 'Org [ip]',
+    });
+  });
+
+  it('projects addresses in individual relay fields without discarding the batch', () => {
+    const ids = { vid: `cl_${'a'.repeat(24)}`, sid: `cs_${'a'.repeat(24)}`, net: `nh_${'a'.repeat(22)}` };
+    const result = parseRelayCollect({ page: '/contact/alice%40example.test', events: [
+      { type: 'click_target', data: { label: 'alice@example.test', target: 'button' } },
+      { type: 'js_error', data: { message: 'Failed 192.0.2.3', line: 10 } },
+    ] }, ids);
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(JSON.stringify(result.value)).not.toMatch(/alice|192\.0\.2\.3/);
+      expect(result.value.events).toHaveLength(2);
+    }
+  });
   it('scrubs common secrets and addresses while preserving grouping details', () => {
     expect(scrubErrorData({ message, source, line: 12 })).toEqual(clean);
     expect(scrubErrorText('JWT eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ0ZXN0In0.fakeSignatureForTesting')).toBe('JWT [token]');

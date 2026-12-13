@@ -9,7 +9,7 @@ export function parsePathPolicy(value: unknown): PathPolicy | undefined {
     if (key !== 'allow' && key !== 'deny') return undefined;
     if (!Array.isArray(rules) || rules.length > 100 || !rules.every((rule): rule is string =>
       typeof rule === 'string' && rule.length <= 500 && rule.startsWith('/') && !/[?#%\\]/.test(rule) &&
-      rule.split('/').every((part) => part !== '.' && part !== '..' && (part === '**' || !part.includes('**'))),
+      parts(rule).every((part) => part !== '.' && part !== '..' && (part === '**' || !part.includes('**'))),
     )) return undefined;
     policy[key] = rules;
   }
@@ -17,7 +17,7 @@ export function parsePathPolicy(value: unknown): PathPolicy | undefined {
 }
 
 function parts(path: string): string[] {
-  return path.split('/').filter(Boolean);
+  return path.toLowerCase().split('/').map((segment) => segment.split(';', 1)[0]!).filter(Boolean);
 }
 
 /** Match sequences with a wildcard that can consume zero or more entries. */
@@ -61,6 +61,24 @@ function pathParts(path: string): string[] | null {
 
 function pathMatches(path: string[], rule: string): boolean {
   return matches(path, parts(rule), '**', (part, glob) => matches(part, glob, '*', (a, b) => a === b));
+}
+
+/** Remove same-host referrers outside the path policy; relays retain only origins. */
+export function referrerForPolicy(
+  referrer: string | null,
+  policy: PathPolicy | undefined,
+  sameHost: (host: string) => boolean,
+  relay: boolean,
+): string | null {
+  if (!referrer) return referrer;
+  try {
+    const url = new URL(referrer);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return relay ? null : referrer;
+    if (sameHost(url.hostname.replace(/\.$/, '')) && !pathAllowed(policy, url.pathname)) return null;
+    return relay ? url.origin : referrer;
+  } catch {
+    return relay ? null : referrer;
+  }
 }
 
 export function pathAllowed(policy: PathPolicy | undefined, page: string | null | undefined): boolean {

@@ -193,13 +193,13 @@ describe('persistence modes', () => {
     expect(sent[0]!.body.cookieless).toBe(true);
   });
 
-  it('sends transport payloads and beacon intent without network or storage writes in none mode', async () => {
+  it('sends transport payloads and beacon intent without network or storage writes by default', async () => {
     const transport = vi.fn(async (_body: string, _meta: { beacon: boolean }) => ({ ok: true }));
     const beacon = vi.fn(() => true);
     setNavigator({ sendBeacon: beacon });
     setUrl('/pilot');
     const writes = await writesDuring(async () => {
-      handle = initDossier({ transport, persist: 'none', replay: 1, fingerprint: true, chatCapture: true, sections: false });
+      handle = initDossier({ transport, replay: 1, fingerprint: true, chatCapture: true, sections: false });
       handle.chat({ event: 'message', text: 'private chat text' });
       await handle.flush();
       window.dispatchEvent(new Event('pagehide'));
@@ -216,21 +216,22 @@ describe('persistence modes', () => {
     expect(transport.mock.calls.some(([body]) => body.includes('private chat text'))).toBe(false);
   });
 
-  it('uses a transport link answer and keeps replay, fingerprint and chat capture off even with storage enabled', async () => {
+  it('keeps an explicit link or cookie transport cookieless even after a successful link answer', async () => {
     const transport = vi.fn(async (_body: string) => ({ ok: true, json: { link: true } }));
-    setUrl('/?to=recruiter');
-    handle = initDossier({ transport, persist: 'link', replay: 1, fingerprint: true, chatCapture: true, sections: false });
-    await handle.flush();
-    expect(JSON.parse(transport.mock.calls[0]![0])).toMatchObject({ link_pending: true });
-    expect(localStorage.getItem('dossier_to')).toBe('recruiter');
-    handle.stop();
-    setUrl('/');
-    handle = initDossier({ transport, replay: 1, fingerprint: true, chatCapture: true, sections: false });
-    handle.chat({ event: 'message', text: 'private chat text' });
-    await handle.flush();
+    for (const persist of ['link', 'cookie'] as const) {
+      setUrl('/?to=recruiter');
+      const writes = await writesDuring(async () => {
+        handle = initDossier({ transport, persist, sections: false });
+        await handle.flush();
+        handle.stop();
+        handle = null;
+      });
+      expect(writes).toEqual([]);
+      const body = JSON.parse(transport.mock.calls.at(-1)![0]);
+      expect(body).toMatchObject({ cookieless: true });
+      expect(body.link_pending).toBeUndefined();
+    }
     expect(sent).toEqual([]);
-    expect(document.querySelector('script[src*="asset="]')).toBeNull();
-    expect(transport.mock.calls.some(([body]) => body.includes('private chat text'))).toBe(false);
   });
 
   it("persist: 'link' keeps the visitor of a named link, on this and later visits", async () => {

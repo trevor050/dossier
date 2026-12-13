@@ -692,15 +692,17 @@ export async function ingestMessages(req: Request, db: Db | null, ctx?: RequestC
       m.ip || hasNetworkAddress(JSON.stringify(m)) || (site.settings.relay_messages !== true && (m.name || m.email || m.org || m.phone || m.fields || m.subject || m.body)),
     )) return json({ error: 'personal message data is disabled for this relay site' }, { status: 403 });
     const stored: Array<{ id: string; session_id: string | null; joined_by: InboxMessage['joined_by']; staff: boolean; duplicate: boolean }> = [];
+    let rejected = 0;
     for (const m of parsed.value) {
-      if (!pathAllowed(site.settings.paths, m.page)) {
+      if (m.page && !pathAllowed(site.settings.paths, m.page)) {
         countPathRejection('message');
+        rejected++;
         continue;
       }
       const r = await storeMessage(db, site, m, { source: 'server', ctx });
       stored.push({ id: r.message.id, session_id: r.message.session_id, joined_by: r.message.joined_by, staff: r.message.staff, duplicate: r.duplicate });
     }
-    return json({ ok: true, site: site.id, messages: stored });
+    return json({ ok: true, site: site.id, messages: stored, ...(rejected ? { rejected } : {}) });
   } catch (err) {
     if (err instanceof HttpError) return json({ error: err.message }, { status: err.status });
     if (err instanceof SchemaNotReadyError) return json({ error: 'schema', message: err.message }, { status: 503 });

@@ -1,6 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
 import type { Db } from './db.js';
-import { safeEqual } from './security.js';
 
 export const READ_TOKEN_PREFIX = 'dsr_';
 export function hashReadToken(token: string): string {
@@ -28,8 +27,8 @@ export async function revokeReadToken(db: Db, siteId: string): Promise<boolean> 
 export async function lookupReadToken(db: Db, token: string): Promise<{ siteId: string; label: string } | null> {
   if (!/^dsr_[A-Za-z0-9_-]{43}$/.test(token)) return null;
   const hash = hashReadToken(token);
-  const { rows } = await db.query<{ site_id: string; label: string; token_hash: string }>(
-    'SELECT site_id,label,token_hash FROM site_read_tokens WHERE token_hash=$1', [hash]);
+  const { rows } = await db.query<{ site_id: string; label: string }>(
+    'SELECT site_id,label FROM site_read_tokens WHERE token_hash=$1', [hash]);
   const row = rows[0];
-  return row && safeEqual(row.token_hash, hash) ? { siteId: row.site_id, label: row.label } : null;
+  return row ? { siteId: row.site_id, label: row.label } : null;
 }

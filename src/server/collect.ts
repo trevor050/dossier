@@ -16,12 +16,12 @@ import {
   type Handler,
   type RequestContext,
 } from './http.js';
-import { cookielessSid, dailySalt, existingSalt, previousCookielessIds } from './cookieless.js';
+import { cookielessSid, dailySalt, existingSalt, previousCookielessVid } from './cookieless.js';
 import { cookielessCandidates, cookielessSiteKey, isCookielessVid, previousUtcDay } from './cookieless-ids.js';
 import { storeChatCapture, ingestMessages } from './messages.js';
 import { isTeamNetwork, markTeamNetwork, networkHash, networkOf } from './network.js';
 import { ingestServerEvents } from './server-events.js';
-import { DEFAULT_SITE, hashServerKey, loadSites, resolveSite, siteConfig, siteForServerKey, type Site } from './sites.js';
+import { DEFAULT_SITE, hashServerKey, hostMatches, loadSites, resolveSite, siteConfig, siteForServerKey, type Site } from './sites.js';
 import { buildIdentityEdges, upsertIdentityEdges } from './identity.js';
 import { storedIp, stricter, truncateIp } from './ipstore.js';
 import { resolveLinkId } from './links.js';
@@ -32,8 +32,9 @@ import { getSettings, pruneExpired } from './retention.js';
 import { RateLimiter } from './security.js';
 import { LEGACY_PAGEVIEW, rollupPageViews, type PageViewRow, type PageViewSummary } from './rollup.js';
 import { parseUserAgent } from './ua.js';
-import { collectPathAllowed, countPathRejection, hasPathRules, pathAllowed } from './paths.js';
-import { hasRelayAddressInMetadata, parseRelayCollect, parseRelayEnrichment, record, relayIds, type RelayEnrichment } from './relay-payload.js';
+import { collectPathAllowed, countPathRejection, hasPathRules, pathAllowed, referrerForPolicy } from './paths.js';
+import { parseRelayCollect, parseRelayEnrichment, record, RELAY_BODY_TOO_LARGE, relayIds, scrubRelayMetadata, type RelayEnrichment } from './relay-payload.js';
+import { RELAY_LANG_CHARS, RELAY_UA_CHARS, RELAY_WIRE_BYTES, relaySourceUrl } from './relay-limits.js';
 import type { CollectResponse } from '../protocol.js';
 import { cleanString, LIMITS, parseChat, parseCollect, parseReplay, type ChatInput, type CollectInput } from './validate.js';
 
@@ -130,7 +131,7 @@ function vercelGeo(req: Request) {
 }
 
 const limiter = new RateLimiter(120, 60_000);
-const relayLimiter = new RateLimiter(1200, 60_000);
+const relayLimiter = new RateLimiter(getConfig().relayRateLimit, 60_000);
 /** Stored chat lines per site and network (IPv4 address or IPv6 /64), so the browser endpoint can't flood the inbox. */
 export const CHAT_LINES_PER_MINUTE = 30;
 const chatLimiter = new RateLimiter(CHAT_LINES_PER_MINUTE, 60_000);
@@ -188,7 +189,10 @@ export function createCollectHandler(options: CollectOptions = {}): Handler {
               return response;
             }
           } catch {
-            return text('Site configuration unavailable', 503);
+            // Assets remain available even when site configuration is temporarily unreadable.
+            const response = serveAsset(`${asset}.js`);
+            response.headers.set('cache-control', 'no-store');
+            return response;
           }
         }
       }
@@ -280,7 +284,8 @@ export async function cookielessIds(db: Db, site: Site, req: Request, ip: string
   const salt = await dailySalt(db, now, site.id);
   const previousSalt = await existingSalt(db, previousUtcDay(now), site.id);
   const { vid, previousVid } = cookielessCandidates(salt, previousSalt, cookielessSiteKey(site.id, host), ip ?? '', userAgent, now);
-  return await previousCookielessIds(db, site.id, previousVid, now) ?? { vid, sid: await cookielessSid(db, vid, now) };
+  const chosen = await previousCookielessVid(db, site.id, previousVid) ?? vid;
+  return { vid: chosen, sid: await cookielessSid(db, chosen, now) };
 }
 
 function rejectPath(kind: Parameters<typeof countPathRejection>[0]): number {
@@ -288,7 +293,7 @@ function rejectPath(kind: Parameters<typeof countPathRejection>[0]): number {
   return 403;
 }
 
-type Relayed = { netHash: string; ua: string; lang: string; enrich: RelayEnrichment };
+type Relayed = { netHash: string; ua: string; lang: string; enrich: RelayEnrichment; host: string | null };
 
 async function ingestRelay(req: Request, url: URL, db: Db | null): Promise<Response> {
   if (req.method !== 'POST') return text('Method not allowed', 405, { allow: 'POST' });
@@ -302,22 +307,39 @@ async function ingestRelay(req: Request, url: URL, db: Db | null): Promise<Respo
     if (site.settings.ingest !== 'relay' || url.searchParams.getAll('site').some((named) => named !== site.id)) {
       return text('Forbidden', 403);
     }
-    if (!relayLimiter.take(hashServerKey(key))) return text('Too many requests', 429);
-    const wire = record(await readJson(req, LIMITS.collectBodyBytes + 4096));
+    const config = siteConfig(getConfig(), site);
+    if (!relayLimiter.take(hashServerKey(key), Date.now(), config.relayRateLimit)) return text('Too many requests', 429);
+    const wire = record(await readJson(req, RELAY_WIRE_BYTES));
     if (!wire || typeof wire.site !== 'string') return text('Invalid relay envelope', 400);
     if (wire.site !== site.id) return text('Forbidden', 403);
     const ids = relayIds(wire.ids);
     const enrich = parseRelayEnrichment(wire.enrich);
+    const source = relaySourceUrl(wire.host);
+    if ((site.id === DEFAULT_SITE || wire.host !== undefined) && !source) return text('Invalid or missing relay host', 400);
     const previousVid = wire.previousVid;
     if (!ids || !enrich || (previousVid !== undefined && !isCookielessVid(previousVid))) return text('Invalid relay identity or enrichment', 400);
-    const config = siteConfig(getConfig(), site);
-    const relayed = { netHash: ids.net, ua: cleanString(wire.ua, 500) ?? '', lang: cleanString(wire.lang, 200) ?? '', enrich };
-    if (hasRelayAddressInMetadata(relayed.ua, relayed.lang, enrich.org)) return text('Personal address in relay metadata', 400);
+    const body = record(wire.body);
+    if (!body) return text('Invalid relay tracker body', 400);
+    const paths = site.settings.paths;
+    if (hasPathRules(paths)) {
+      const raw = parseCollect({ ...body, vid: ids.vid, sid: ids.sid });
+      if (!raw.ok) return text(raw.error, 400);
+      if (!collectPathAllowed(paths, raw.value)) return empty(rejectPath('relay'));
+    }
+    const refHostMatches = (host: string) => source?.hostname.replace(/\.$/, '') === host || site.hosts.some((pattern) => hostMatches(pattern.replace(/:\d+$/, ''), host));
+    body.referrer = referrerForPolicy(typeof body.referrer === 'string' ? body.referrer : null, paths, refHostMatches, true);
+    const { ua, lang, org } = scrubRelayMetadata(cleanString(wire.ua, RELAY_UA_CHARS) ?? '', cleanString(wire.lang, RELAY_LANG_CHARS) ?? '', enrich.org);
+    const relayed = { netHash: ids.net, ua, lang, enrich: { ...enrich, org }, host: source?.host ?? null };
     const status = await inTransaction(db, async (tx) => {
-      const previous = await previousCookielessIds(tx, site.id, previousVid ?? null, new Date());
-      const parsed = parseRelayCollect(wire.body, previous ? { ...ids, ...previous } : ids);
-      if (!parsed.ok) throw new HttpError(400, parsed.error);
-      if (!collectPathAllowed(site.settings.paths, parsed.value)) return rejectPath('relay');
+      const now = new Date();
+      const previous = await previousCookielessVid(tx, site.id, previousVid ?? null);
+      const vid = previous ?? ids.vid;
+      // Serialize new-session selection for a visitor, including requests racing at a bucket boundary.
+      if (db.transaction) await tx.query(`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, [`dossier-relay:${site.id}:${vid}`]);
+      const sid = await cookielessSid(tx, vid, now, { siteId: site.id, fallbackSid: vid === ids.vid ? ids.sid : undefined });
+      const parsed = parseRelayCollect(body, { ...ids, vid, sid });
+      if (!parsed.ok) throw new HttpError(parsed.error === RELAY_BODY_TOO_LARGE ? 413 : 400, parsed.error);
+      if (!collectPathAllowed(paths, parsed.value)) return rejectPath('relay');
       if (parsed.value.internal) return 204;
       return storeEvents(tx, site, req, parsed.value, null, config, undefined, relayed);
     });
@@ -376,6 +398,11 @@ async function ingestEvents(
   const input = { ...parsed.value };
   if (input.internal) return 204;
   if (!collectPathAllowed(site.settings.paths, input)) return rejectPath('browser');
+  if (hasPathRules(site.settings.paths)) {
+    const pageHost = req.headers.get('origin') ?? req.headers.get('referer') ?? req.url;
+    const pageHostname = relaySourceUrl(hostFromUrl(pageHost))?.hostname.replace(/\.$/, '');
+    input.referrer = referrerForPolicy(input.referrer, site.settings.paths, (host) => host === pageHostname, false);
+  }
 
   // `persist: 'link'` with a tag the browser has not kept yet: only a registered link makes
   // this a stored (non-cookieless) visit, and the answer tells the tracker whether to keep its ids.
@@ -488,7 +515,7 @@ async function storeEvents(
   const network = relay
     ? relay.enrich.prefix ? (existing?.net_asn == null ? lookupNetwork(relay.enrich.prefix.split('/')[0]!) : undefined) : relay.enrich
     : !existing && ip ? lookupNetwork(ip) : undefined;
-  const pageHost = relay ? (site.hosts.length === 1 && !site.hosts[0]!.startsWith('*.') ? site.hosts[0] : null)
+  const pageHost = relay ? (relay.host ?? (site.hosts.length === 1 && !site.hosts[0]!.startsWith('*.') ? site.hosts[0] : null))
     : hostFromUrl(req.headers.get('origin')) ?? hostFromUrl(req.headers.get('referer'));
   const startedAt = input.events[0]?.ts ?? new Date();
 

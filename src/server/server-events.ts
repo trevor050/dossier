@@ -186,12 +186,13 @@ export async function ingestServerEvents(req: Request, db: Db | null, _config: D
       return json({ error: 'relay server events must omit IPs' }, { status: 403 });
     }
     const events = parsed.value.filter((event) => {
-      if (pathAllowed(site.settings.paths, event.page)) return true;
+      if (!event.page || pathAllowed(site.settings.paths, event.page)) return true;
       countPathRejection('server');
       return false;
     });
     const stored = await storeServerEvents(db, site, events);
-    return json({ ok: true, site: site.id, events: stored });
+    const rejected = parsed.value.length - events.length;
+    return json({ ok: true, site: site.id, events: stored, ...(rejected ? { rejected } : {}) });
   } catch (err) {
     if (err instanceof HttpError) return json({ error: err.message }, { status: err.status });
     if (err instanceof SchemaNotReadyError) return json({ error: 'schema', message: err.message }, { status: 503 });

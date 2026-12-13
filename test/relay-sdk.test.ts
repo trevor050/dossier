@@ -87,7 +87,7 @@ describe('relay SDK', () => {
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 
-  it('drops unknown properties and blocks literal personal addresses in recognized tracker fields', async () => {
+  it('drops unknown properties and scrubs literal personal addresses without losing tracker events', async () => {
     const fetch = vi.fn(async (_url: URL, _opts: RequestInit) => new Response(null, { status: 204 }));
     vi.stubGlobal('fetch', fetch);
     const relay = createRelay(config());
@@ -95,10 +95,35 @@ describe('relay SDK', () => {
     const data = { userId: 'private-account', email: 'person@example.test', ip: visitor.ip };
     expect(await relay.forward(JSON.stringify({ ...input, client: data, events: [{ type: 'custom', data }] }), visitor)).toEqual({ sent: true });
     expect(String(fetch.mock.calls[0]![1].body)).not.toMatch(/private-account|person@example\.test|203\.0\.113\.42/);
-    for (const title of ['person%40example.test', visitor.ip, '2001:db8::a']) {
-      expect(await relay.forward(JSON.stringify({ ...input, events: [{ type: 'visit', data: { title } }] }), visitor)).toEqual({ sent: false, reason: 'invalid' });
+    const titles = ['person%40example.test', visitor.ip, '2001:db8::a', 'Step::add'];
+    const events = titles.map((title) => ({ type: 'visit', data: { title } }));
+    expect(await relay.forward(JSON.stringify({ ...input, events }), visitor)).toEqual({ sent: true });
+    const projected = JSON.parse(String(fetch.mock.calls[1]![1].body)).body.events;
+    expect(projected.map((event: { data: { title: string } }) => event.data.title)).toEqual(['[email]', '[ip]', '[ip]', 'Step::add']);
+  });
+
+  it('requires a trusted source for the default site and canonicalizes default ports', async () => {
+    const fetch = vi.fn(async (_url: URL, _opts: RequestInit) => new Response(null, { status: 204 }));
+    vi.stubGlobal('fetch', fetch);
+    const relay = createRelay(config({ site: 'default' }));
+    expect(await relay.forward(body, visitor)).toEqual({ sent: false, reason: 'invalid' });
+    expect(await relay.forward(body, { ...visitor, host: 'https://not-a-host.example/private' })).toEqual({ sent: false, reason: 'invalid' });
+    expect(fetch).not.toHaveBeenCalled();
+    for (const host of ['BROWSER.example:443', 'browser.example:80', 'https://browser.example', 'http://browser.example:80']) {
+      expect(await relay.forward(body, { ...visitor, host })).toEqual({ sent: true });
     }
-    expect(fetch).toHaveBeenCalledTimes(1);
+    const wire = fetch.mock.calls.map(([, init]) => JSON.parse(String(init.body)));
+    expect(new Set(wire.map((entry) => entry.ids.vid)).size).toBe(1);
+    expect(wire.map((entry) => entry.host)).toEqual(['https://browser.example', 'http://browser.example', 'https://browser.example', 'http://browser.example']);
+  });
+
+  it('checks the tracker body size after relay projection', async () => {
+    const fetch = vi.fn();
+    vi.stubGlobal('fetch', fetch);
+    const input = JSON.stringify({ ...JSON.parse(body), events: [{ type: 'visit', data: { title: '::1 '.repeat(14_500) } }] });
+    expect(Buffer.byteLength(input)).toBeLessThan(65_536);
+    expect(await createRelay(config()).forward(input, visitor)).toEqual({ sent: false, reason: 'invalid' });
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   it('accepts a 0.4 ASN table or explicit enrichment without forwarding a prefix', async () => {
@@ -147,6 +172,28 @@ describe('relay SDK', () => {
     fetch.mockClear().mockRejectedValue(new Error('offline'));
     expect(await relay.forward(body, visitor)).toEqual({ sent: false, reason: 'http' });
     expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('waits before retrying a 429 and shares the original timeout', async () => {
+    vi.useFakeTimers();
+    try {
+      const fetch = vi.fn(async () => new Response(null, { status: 429 })).mockResolvedValueOnce(new Response(null, { status: 429 }))
+        .mockResolvedValueOnce(new Response(null, { status: 204 }));
+      vi.stubGlobal('fetch', fetch);
+      const result = createRelay(config()).forward(body, visitor);
+      await vi.advanceTimersByTimeAsync(99);
+      expect(fetch).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await result).toEqual({ sent: true });
+      expect(fetch).toHaveBeenCalledTimes(2);
+      fetch.mockClear();
+      const expired = createRelay(config({ timeoutMs: 50 })).forward(body, visitor);
+      await vi.advanceTimersByTimeAsync(150);
+      expect(await expired).toEqual({ sent: false, reason: 'timeout' });
+      expect(fetch).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('bounds both attempts and slow salt providers with one timeout', async () => {

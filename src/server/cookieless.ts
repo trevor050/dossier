@@ -90,18 +90,11 @@ export function clearSaltCache(): void {
   cache.clear();
 }
 
-/** Reuse yesterday's visitor on this site, keeping its active session when there is one. */
-export async function previousCookielessIds(db: Db, siteId: string, vid: string | null, now: Date): Promise<{ vid: string; sid: string } | null> {
+/** Confirm that yesterday's visitor already exists and belongs to this site. */
+export async function previousCookielessVid(db: Db, siteId: string, vid: string | null): Promise<string | null> {
   if (!vid) return null;
-  const activeAfter = new Date(now.getTime() - COOKIELESS_SESSION_GAP_MINUTES * 60_000);
-  const { rows } = await db.query<{ sid: string | null }>(
-    `SELECT (SELECT s.sid FROM sessions s
-              WHERE s.vid = v.vid AND s.site_id = v.site_id AND s.cookieless AND s.updated_at > $3::timestamptz
-              ORDER BY s.updated_at DESC, s.sid LIMIT 1) AS sid
-     FROM visitors v WHERE v.vid = $1 AND v.site_id = $2 AND v.cookieless`,
-    [vid, siteId, activeAfter.toISOString()],
-  );
-  return rows[0] ? { vid, sid: rows[0].sid ?? cookielessBucketSid(vid, now) } : null;
+  const { rows } = await db.query(`SELECT 1 FROM visitors WHERE vid = $1 AND site_id = $2 AND cookieless`, [vid, siteId]);
+  return rows.length ? vid : null;
 }
 
 /**
@@ -109,14 +102,15 @@ export async function previousCookielessIds(db: Db, siteId: string, vid: string 
  * new id. A new id is a function of the visitor and the half-hour bucket, so two
  * requests racing to open the same session agree on it.
  */
-export async function cookielessSid(db: Db, vid: string, now = new Date()): Promise<string> {
-  // Cookieless vids are per site (salted per site), so this lookup cannot cross sites.
+export async function cookielessSid(db: Db, vid: string, now = new Date(), opts: { siteId?: string; fallbackSid?: string } = {}): Promise<string> {
+  const activeAfter = new Date(now.getTime() - COOKIELESS_SESSION_GAP_MINUTES * 60_000);
+  // Relay IDs come from an authenticated host, so also verify the session's owner and privacy mode.
   const { rows } = await db.query<{ sid: string }>(
     `SELECT sid FROM sessions
-      WHERE vid = $1 AND updated_at > NOW() - ($2::int * INTERVAL '1 minute')
-      ORDER BY updated_at DESC LIMIT 1`,
-    [vid, COOKIELESS_SESSION_GAP_MINUTES],
+      WHERE vid = $1 AND updated_at > $2::timestamptz
+        AND ($3::text IS NULL OR (site_id = $3 AND cookieless))
+      ORDER BY updated_at DESC, sid LIMIT 1`,
+    [vid, activeAfter.toISOString(), opts.siteId ?? null],
   );
-  if (rows[0]) return rows[0].sid;
-  return cookielessBucketSid(vid, now);
+  return rows[0]?.sid ?? opts.fallbackSid ?? cookielessBucketSid(vid, now);
 }

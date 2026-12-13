@@ -1,12 +1,13 @@
-import { isIP } from 'node:net';
-import { scrubErrorData } from '../error-scrub.js';
+import { scrubAddresses, scrubErrorData } from '../error-scrub.js';
 import { truncateIp } from './ipstore.js';
 import { isCookielessVid, relayPageviewId } from './cookieless-ids.js';
 import { cleanId, cleanString, LIMITS, parseCollect, type CollectInput, type Result } from './validate.js';
+import { relayBodyTooLarge, RELAY_ORG_CHARS } from './relay-limits.js';
 
 export type RelayIds = { vid: string; sid: string; net: string };
 export type RelayNetwork = { asn?: number; org?: string; country?: string };
 export type RelayEnrichment = RelayNetwork & { prefix?: string };
+export const RELAY_BODY_TOO_LARGE = 'Relay tracker body is too large';
 
 export function record(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
@@ -37,7 +38,7 @@ function trackerEventData(type: string, value: unknown, pageviewScope: string): 
       if (id) result[key] = relayPageviewId(pageviewScope, id);
     } else if (key === 'unhandled') {
       if (typeof value === 'boolean') result[key] = value;
-    } else if (typeof value === 'string') result[key] = value;
+    } else if (typeof value === 'string') result[key] = scrubAddresses(value);
   }
   // Retain click/conversion classification without copying the contact address or number.
   if ((type === 'click_link' || type === 'click_target') && (result.host === 'mailto' || result.host === 'tel')) delete result.path;
@@ -50,35 +51,21 @@ function scalarFields(value: unknown, keys: string): Record<string, string | num
   const out: Record<string, string | number | boolean> = {};
   for (const key of keys.split(' ')) {
     const value = input[key];
-    if (typeof value === 'string' || typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value))) out[key] = value;
+    if (typeof value === 'string') out[key] = scrubAddresses(value);
+    else if (typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value))) out[key] = value;
   }
   return out;
 }
 
-function decodeEscapes(text: string): string {
-  return text.replace(/(?:%[\da-f]{2})+/gi, (part) => {
-    try { return decodeURIComponent(part); } catch { return part; }
-  });
-}
-
-function containsNetworkAddress(text: string): boolean {
-  const candidates = text.match(/\b(?:\d{1,3}\.){3}\d{1,3}\b|[\da-f]*(?::[\da-f.]*){2,}/gi);
-  return candidates?.some((address) => isIP(address) !== 0) ?? false;
-}
-
 export function hasNetworkAddress(text: string): boolean {
-  return containsNetworkAddress(decodeEscapes(text));
+  return scrubAddresses(text, 'network') !== text;
 }
 
-/** Recognize literal addresses even in fields such as an error string or a page URL. */
-export function hasPersonalAddress(text: string): boolean {
-  const decoded = decodeEscapes(text);
-  return /[\w.+-]+@[\w-]+(?:\.[\w-]+)+/i.test(decoded) || containsNetworkAddress(decoded);
-}
-
-export function hasRelayAddressInMetadata(ua: string, lang: string, org = ''): boolean {
-  // Product/version tokens in UAs can look like IPv4 addresses (e.g. Chrome/131.0.0.0).
-  return [ua.replace(/\b[\w.-]+\/\d+(?:\.\d+){1,3}\b/g, ''), lang, org].some(hasPersonalAddress);
+export function scrubRelayMetadata(ua: string, lang: string, org?: string): { ua: string; lang: string; org?: string } {
+  // Preserve conventional UA product/version tokens, which resemble IPv4.
+  const pieces = ua.split(/(\b[\w.-]+\/\d+(?:\.\d+){1,3}\b)/g);
+  return { ua: pieces.map((part, i) => i % 2 ? part : scrubAddresses(part)).join(''),
+    lang: scrubAddresses(lang), ...(org === undefined ? {} : { org: scrubAddresses(org) }) };
 }
 
 export function relayIds(value: unknown): RelayIds | null {
@@ -107,7 +94,7 @@ export function parseRelayEnrichment(value: unknown): RelayEnrichment | null {
   if (asn !== undefined && (typeof asn !== 'number' || !Number.isInteger(asn) || asn < 1 || asn > 0xffffffff)) return null;
   if (org !== undefined && typeof org !== 'string') return null;
   if (country !== undefined && (typeof country !== 'string' || !/^[A-Za-z]{2}$/.test(country))) return null;
-  return { asn, org: cleanString(org, 120) ?? undefined, country: country?.toUpperCase() };
+  return { asn, org: cleanString(org, RELAY_ORG_CHARS) ?? undefined, country: country?.toUpperCase() };
 }
 
 /** Project tracker fields for the wire. Repeated page summaries still share their nonce. */
@@ -124,7 +111,7 @@ export function relayTrackerBody(wire: Record<string, unknown>, ids: RelayIds, p
       ...scalarFields(summary, 'seq started_at session_seconds active_seconds idle_seconds interactions first_interaction_seconds overlays_unique max_scroll_pct'),
       pageview_id: pvid ? relayPageviewId(pageviewScope, pvid) : undefined,
       sections: dwell(summary.sections), overlays: dwell(summary.overlays),
-      pages: Array.isArray(summary.pages) ? summary.pages.filter((p) => typeof p === 'string') : undefined,
+      pages: Array.isArray(summary.pages) ? summary.pages.filter((p): p is string => typeof p === 'string').map((p) => scrubAddresses(p)) : undefined,
     } : undefined,
     events: Array.isArray(events) ? events.map((value) => {
       const event = record(value);
@@ -140,6 +127,6 @@ export function parseRelayCollect(body: unknown, ids: RelayIds): Result<CollectI
   if (!wire) return { ok: false, error: 'body must be an object' };
   if (Array.isArray(wire.events) && wire.events.length > LIMITS.eventsPerRequest) return parseCollect({ ...wire, vid: ids.vid, sid: ids.sid });
   const projected = relayTrackerBody(wire, ids);
-  if (hasPersonalAddress(JSON.stringify(projected))) return { ok: false, error: 'personal address in relay payload' };
+  if (relayBodyTooLarge(projected)) return { ok: false, error: RELAY_BODY_TOO_LARGE };
   return parseCollect(projected);
 }

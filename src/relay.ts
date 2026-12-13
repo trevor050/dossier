@@ -1,8 +1,9 @@
 import { isIP } from 'node:net';
 import type { decodeIpOrg } from './server/asn.js';
 import { cookielessCandidates, cookielessSiteKey, hashNetwork, networkOf, normalizeIp, previousUtcDay, utcDay } from './server/cookieless-ids.js';
-import { collectPathAllowed, parsePathPolicy, type PathPolicy } from './server/paths.js';
-import { hasPersonalAddress, hasRelayAddressInMetadata, parseRelayEnrichment, record, relayPrefix, relayTrackerBody, type RelayNetwork } from './server/relay-payload.js';
+import { collectPathAllowed, parsePathPolicy, referrerForPolicy, type PathPolicy } from './server/paths.js';
+import { parseRelayEnrichment, record, relayPrefix, relayTrackerBody, scrubRelayMetadata, type RelayNetwork } from './server/relay-payload.js';
+import { RELAY_LANG_CHARS, RELAY_UA_CHARS, RELAY_WIRE_BYTES, relayBodyTooLarge, relaySourceUrl } from './server/relay-limits.js';
 import { LIMITS, parseCollect } from './server/validate.js';
 
 type AsnTable = NonNullable<ReturnType<typeof decodeIpOrg>>;
@@ -26,7 +27,7 @@ export type RelayMeta = {
   gpc?: boolean | string | number;
   dnt?: boolean | string | number;
   now?: Date | number;
-  /** Host of the tracked page, including its port if present. Used only for the default site. */
+  /** Trusted host or HTTP(S) origin of the tracked page. Required for the default site. */
   host?: string;
   enrich?: RelayNetwork;
 };
@@ -61,6 +62,8 @@ export function createRelay(options: RelayOptions): { forward(bodyText: string, 
       if (signalEnabled(meta.dnt)) return { sent: false, reason: 'dnt' };
       if (!url || !/^dsk_[\w-]{43}$/.test(serverKey ?? '') || !/^[a-z0-9][a-z0-9-]{0,39}$/.test(site) ||
           (options.paths !== undefined && !paths) || !Number.isFinite(timeoutMs) || timeoutMs <= 0) return { sent: false, reason: 'invalid' };
+      const source = relaySourceUrl(meta.host);
+      if ((site === 'default' || meta.host !== undefined) && !source) return { sent: false, reason: 'invalid' };
       const ip = normalizeIp(meta.ip);
       const network = ip && isIP(ip) ? networkOf(ip) : null;
       const prefix = network && ip ? relayPrefix(ip) : null;
@@ -91,9 +94,8 @@ export function createRelay(options: RelayOptions): { forward(bodyText: string, 
         } catch {
           return { sent: false, reason: 'salt' };
         }
-        const ua = (meta.userAgent ?? '').slice(0, 500);
-        const lang = (meta.acceptLanguage ?? '').slice(0, 200);
-        const { vid, sid, previousVid } = cookielessCandidates(salt, previousSalt, cookielessSiteKey(site, meta.host ?? url!.host), ip, ua, now);
+        const userAgent = (meta.userAgent ?? '').slice(0, RELAY_UA_CHARS);
+        const { vid, sid, previousVid } = cookielessCandidates(salt, previousSalt, cookielessSiteKey(site, source?.host ?? ''), ip, userAgent, now);
         const net = hashNetwork(salt, network);
         let enrich = parseRelayEnrichment(meta.enrich);
         if (enrich?.prefix) return { sent: false, reason: 'invalid' };
@@ -107,16 +109,22 @@ export function createRelay(options: RelayOptions): { forward(bodyText: string, 
           } else enrich = { prefix };
         }
         if (!enrich) return { sent: false, reason: 'invalid' };
+        const { ua, lang, org } = scrubRelayMetadata(userAgent, (meta.acceptLanguage ?? '').slice(0, RELAY_LANG_CHARS), enrich.org);
+        const allowedReferrer = referrerForPolicy(parsed.value.referrer, paths, (host) => source?.hostname.replace(/\.$/, '') === host, false);
+        // Keep the path until the collector applies its independent policy. Queries and fragments stay on the host.
+        const referrer = allowedReferrer ? new URL(allowedReferrer) : null;
+        raw.referrer = referrer ? referrer.origin + referrer.pathname : undefined;
         // Forward the tracker envelope with server-derived identity. Discard unknown top-level fields.
         const ids = { vid, sid, net };
         // Keep the page-view nonce stable while the collector decides whether to reuse an older session.
         const body = relayTrackerBody(raw, ids, serverKey);
-        if (hasPersonalAddress(JSON.stringify(body)) || hasRelayAddressInMetadata(ua, lang, enrich.org)) return { sent: false, reason: 'invalid' };
+        if (relayBodyTooLarge(body)) return { sent: false, reason: 'invalid' };
         if (paths) {
           const projected = parseCollect(body, now.getTime());
           if (!projected.ok || !collectPathAllowed(paths, projected.value)) return { sent: false, reason: 'path' };
         }
-        const wire = JSON.stringify({ site, ids, previousVid: previousVid ?? undefined, enrich, ua, lang, body });
+        const wire = JSON.stringify({ site, ids, previousVid: previousVid ?? undefined, host: source?.origin, enrich: { ...enrich, org }, ua, lang, body });
+        if (Buffer.byteLength(wire) > RELAY_WIRE_BYTES) return { sent: false, reason: 'invalid' };
         for (let attempt = 0; attempt < 2; attempt++) {
           if (controller.signal.aborted) return { sent: false, reason: 'timeout' };
           const response = await fetch(url!, {
@@ -126,6 +134,10 @@ export function createRelay(options: RelayOptions): { forward(bodyText: string, 
           });
           void response.body?.cancel().catch(() => {});
           if (response.ok) return { sent: true };
+          if (response.status === 429 && attempt === 0) {
+            await new Promise<void>((resolve) => setTimeout(resolve, 100));
+            continue;
+          }
           if (response.status < 500 || response.status >= 600) break;
         }
         return { sent: false, reason: 'http' };

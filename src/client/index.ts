@@ -24,7 +24,7 @@ export type ReplayOptions = {
 };
 
 export type DossierOptions = {
-  /** Send analytics through the host instead of the collector. Disables replay, fingerprinting and chat capture. */
+  /** Send cookieless analytics through the host. Disables persistent IDs, replay, fingerprinting and chat capture. */
   transport?: (body: string, meta: { beacon: boolean }) => Promise<{ ok: boolean; json?: unknown } | null>;
   /** Collector URL. Default `/api/collect`. */
   endpoint?: string;
@@ -278,11 +278,12 @@ function start(options: DossierOptions): Dossier {
   if (ignored() || isOptedOut() || (options.respectPrivacySignals !== false && privacySignal())) return noop;
 
   // `link` keeps nothing until a named link arrives (now, or on an earlier visit in this browser).
-  const storedTag = safe(() => localStorage.getItem(K.tag), null);
+  const transport = options.transport;
+  const storedTag = transport ? null : safe(() => localStorage.getItem(K.tag), null);
   // A new tag in `link` mode stays in memory until the collector confirms it names a registered
   // link, so a made-up `?to=` value never makes a browser persistent.
-  let pendingLink = options.persist === 'link' && Boolean(params.tag) && !storedTag;
-  const persist = resolvePersist(options.persist, Boolean(storedTag) || (Boolean(params.tag) && !pendingLink));
+  let pendingLink = !transport && options.persist === 'link' && Boolean(params.tag) && !storedTag;
+  const persist = transport ? 'none' : resolvePersist(options.persist, Boolean(storedTag) || (Boolean(params.tag) && !pendingLink));
   let stores = persist !== 'none';
 
   if (params.tag && stores) safe(() => localStorage.setItem(K.tag, params.tag!), undefined);
@@ -290,20 +291,19 @@ function start(options: DossierOptions): Dossier {
   const tag = params.tag ?? (stores ? storedTag : null);
 
   const endpoint = options.endpoint ?? '/api/collect';
-  const transport = options.transport;
   const replayEndpoint = withQuery(endpoint, { kind: 'replay' });
   const chatEndpoint = withQuery(endpoint, { kind: 'chat' });
   const idleAfterMs = options.idleAfterMs ?? 30_000;
   const sectionSelector = options.sections === false ? null : (options.sections ?? '[data-section], section[id]');
   // Replay and fingerprinting both need storage to work, and are identifying: never without it.
-  const replayOpts: ReplayOptions | null = !stores || transport
+  const replayOpts: ReplayOptions | null = !stores
     ? null
     : typeof options.replay === 'number'
       ? { sampleRate: options.replay }
       : options.replay && typeof options.replay === 'object'
         ? options.replay
         : null;
-  const fingerprint = !transport && stores && options.fingerprint === true;
+  const fingerprint = stores && options.fingerprint === true;
 
   // ---- identity -----------------------------------------------------------
   const vid = (() => {

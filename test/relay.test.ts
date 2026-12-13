@@ -162,6 +162,33 @@ describe('relay identity and ingest', () => {
     expect((await db.query(`SELECT 1 FROM visitors WHERE vid=$1`, [stranger.previousVid])).rows).toEqual([]);
   });
 
+  it('keeps an active relay page in the same session across a 30-minute bucket boundary', async () => {
+    const boundary = Math.floor(Date.now() / 1_800_000) * 1_800_000;
+    const before = new Date(boundary - 3000);
+    const after = new Date(boundary + 4000);
+    const fetch = vi.fn((url: URL, init: RequestInit) => collect(new Request(url, init)));
+    vi.stubGlobal('fetch', fetch);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const relay = createRelay({ url: endpoint, site: 'relay', serverKey: key, dailySalt: () => Buffer.alloc(32, 99) });
+    const page = '/public/bucket-boundary';
+    const send = async (now: Date, seq: number) => {
+      vi.setSystemTime(now);
+      const body = { ...track(page), events: [{ type: 'pageview', seq, ts: now.toISOString(), data: { path: page, pvid: 'bucket-page' } }],
+        summary: { pageview_id: 'bucket-page', seq, started_at: before.toISOString(), active_seconds: seq } };
+      expect(await relay.forward(JSON.stringify(body), { ip: '198.51.100.93', userAgent: UA, now })).toEqual({ sent: true });
+      return JSON.parse(String(fetch.mock.calls.at(-1)![1].body)).ids.sid;
+    };
+    const firstSid = await send(before, 1);
+    await db.query('UPDATE sessions SET updated_at=$1 WHERE sid=$2', [before.toISOString(), firstSid]);
+    expect(await send(after, 2)).not.toBe(firstSid);
+    const { rows } = await db.query(`SELECT s.sid, s.active_seconds, COUNT(sp.pvid)::int AS pageviews
+      FROM sessions s JOIN session_pages sp ON sp.sid=s.sid WHERE s.page=$1 GROUP BY s.sid`, [page]);
+    expect(rows).toEqual([{ sid: firstSid, active_seconds: 2, pageviews: 1 }]);
+    const { visits } = await loadVisits(db, { siteId: 'relay', from: new Date(before.getTime() - 1000), to: new Date(after.getTime() + 1000), includeBots: true,
+      includeStaff: false, host: null, goals: [], ownHosts: [], onlySids: [firstSid] });
+    expect(visits[0]?.views.map((view) => view.path)).toEqual([page]);
+  });
+
   it('writes cookieless analytics with local ASN enrichment, uses forwarded UA, and never stores or logs IPs or prefixes', async () => {
     const logs = ['log', 'warn', 'error'].map((method) => vi.spyOn(console, method as 'log' | 'warn' | 'error').mockImplementation(() => {}));
     const rawFetch = vi.fn(() => Promise.reject(new Error('Unexpected third-party lookup')));
@@ -173,7 +200,7 @@ describe('relay identity and ingest', () => {
     expect(await response.json()).toEqual({ link: false });
     // Repeat the same envelope just as an HTTP retry would.
     expect((await post('?kind=relay', wire, { key })).status).toBe(200);
-    expect((await db.query('SELECT vid, first_ip, last_ip, ptr, first_fingerprint_id, first_ref_tag, cookieless FROM visitors WHERE site_id=$1', ['relay'])).rows)
+    expect((await db.query('SELECT vid, first_ip, last_ip, ptr, first_fingerprint_id, first_ref_tag, cookieless FROM visitors WHERE vid=$1', [ids('a').vid])).rows)
       .toEqual([{ vid: ids('a').vid, first_ip: null, last_ip: null, ptr: null, first_fingerprint_id: null, first_ref_tag: null, cookieless: true }]);
     expect((await db.query(`SELECT sid, ip, ptr, user_agent, accept_language, is_bot, net_asn, net_org, net_hash, cookieless,
        session_cookie_id, fingerprint_id, link_id, ref_tag, geo, ipinfo, event_count, active_seconds FROM sessions WHERE sid=$1`, [ids('a').sid])).rows)
@@ -268,7 +295,8 @@ describe('relay identity and ingest', () => {
     expect(chat).toEqual([{ data: { event: 'message', from: 'visitor' } }]);
     expect((await db.query(`SELECT data FROM events WHERE page=$1 AND type='custom'`, [page])).rows).toEqual([{ data: null }]);
     const direct = { ...track(page), events: [{ type: 'visit', seq: 1, ts: new Date().toISOString(), data: { title: 'person%40example.test' } }] };
-    expect((await post('?kind=relay', envelope('e', direct), { key })).status).toBe(400);
+    expect((await post('?kind=relay', envelope('e', direct), { key })).status).toBe(204);
+    expect((await db.query(`SELECT data FROM events WHERE sid=$1`, [ids('e').sid])).rows).toEqual([{ data: { title: '[email]' } }]);
   });
 
   it('counts only new events toward the remaining event budget on a retry', async () => {
@@ -298,6 +326,63 @@ describe('relay identity and ingest', () => {
     expect((await collect(new Request(endpoint))).status).toBe(200);
   });
 
+  it('serves identifying assets when there is no database connection', async () => {
+    const offline = createCollectHandler({ db: { ...db, query: async () => { throw new Error('Database offline'); } } });
+    for (const asset of ['fingerprint', 'recorder']) {
+      const response = await offline(new Request(`${endpoint}?asset=${asset}`));
+      expect(response.status).toBe(200);
+      expect(response.headers.get('content-type')).toContain('javascript');
+    }
+  });
+
+  it('drops same-host denied referrers and stores only allowed relay origins', async () => {
+    vi.stubEnv('DOSSIER_PTR', '0');
+    const cases = [
+      ['h', 'https://relay.example/PUBLIC/PRIVATE;v=1/page?secret=one', null],
+      ['i', 'https://relay.example/public/docs?secret=two#section', 'https://relay.example'],
+      ['j', 'https://search.example/private?secret=three#section', 'https://search.example'],
+    ] as const;
+    for (const [seed, referrer, expected] of cases) {
+      const body = { ...track(), referrer };
+      expect((await post('?kind=relay', envelope(seed, body), { key })).status).toBe(204);
+      expect((await db.query(`SELECT s.referrer, v.first_referrer, v.last_referrer FROM sessions s JOIN visitors v ON v.vid=s.vid WHERE s.sid=$1`, [ids(seed).sid])).rows)
+        .toEqual([{ referrer: expected, first_referrer: expected, last_referrer: expected }]);
+    }
+    const native = { ...track('/public/referrer-test'), vid: 'referrer-native-vid', sid: 'referrer-native-sid',
+      referrer: 'https://browser.example/PUBLIC/PRIVATE;v=1/page?secret=four' };
+    expect((await post('', native, { origin: 'browser.example' })).status).toBe(204);
+    expect((await db.query(`SELECT referrer FROM sessions WHERE sid=$1`, [native.sid])).rows).toEqual([{ referrer: null }]);
+    expect((await db.query(`SELECT first_referrer FROM visitors WHERE vid=$1`, [native.vid])).rows).toEqual([{ first_referrer: null }]);
+  });
+
+  it('requires default-site relay envelopes to carry a valid source host', async () => {
+    await updateSite(db, 'default', { settings: { ingest: 'relay' } });
+    try {
+      const defaultKey = await issueServerKey(db, 'default');
+      const wire = { ...envelope('k'), site: 'default' };
+      expect((await post('?kind=relay', wire, { key: defaultKey })).status).toBe(400);
+      expect((await post('?kind=relay', { ...wire, host: 'https://browser.example:443' }, { key: defaultKey })).status).toBe(204);
+      expect((await db.query(`SELECT host FROM sessions WHERE sid=$1`, [wire.ids.sid])).rows).toEqual([{ host: 'browser.example' }]);
+    } finally {
+      await updateSite(db, 'default', { settings: { ingest: null } });
+    }
+  });
+
+  it('applies the configured limit per server key and caps the projected tracker payload', async () => {
+    for (const id of ['limited-relay-a', 'limited-relay-b']) {
+      await createSite(db, { id, settings: { ingest: 'relay' } });
+    }
+    const [firstKey, secondKey] = await Promise.all(['limited-relay-a', 'limited-relay-b'].map((id) => issueServerKey(db, id)));
+    const wire = { ...envelope('l'), site: 'limited-relay-a' };
+    vi.stubEnv('DOSSIER_RELAY_RATE_LIMIT', '1');
+    expect((await post('?kind=relay', wire, { key: firstKey })).status).toBe(204);
+    expect((await post('?kind=relay', wire, { key: firstKey })).status).toBe(429);
+    expect((await post('?kind=relay', { ...envelope('m'), site: 'limited-relay-b' }, { key: secondKey })).status).toBe(204);
+    vi.stubEnv('DOSSIER_RELAY_RATE_LIMIT', '6000');
+    const oversized = { ...wire, body: { ...wire.body, summary: { sections: [{ key: 'section', label: 'a'.repeat(65_536), seconds: 1 }] } } };
+    expect((await post('?kind=relay', oversized, { key: firstKey })).status).toBe(413);
+  });
+
   it('accepts backend events and metadata-only messages, and requires opt-in for personal messages', async () => {
     const event = { name: 'contact_delivered', page: '/public/start' };
     expect((await post('?kind=server', { events: [{ ...event, ip: IP }] }, { key })).status).toBe(403);
@@ -313,7 +398,7 @@ describe('relay identity and ingest', () => {
   });
 
   it('enforces allow and deny policy for all six ingest kinds', async () => {
-    const denied = '/public/private/subpath?ignore=1';
+    const denied = '/PUBLIC/Private;id=1/subpath?ignore=1';
     const allowed = '/public/page?ref=1';
     const browser = { origin: 'browser.example' };
     const keyed = { key: browserKey };
@@ -331,20 +416,24 @@ describe('relay identity and ingest', () => {
     expect((await post('?kind=relay', envelope('d', track(allowed)), { key })).status).toBe(204);
     const server = await (await post('?kind=server', { events: [{ name: 'denied', page: denied }, { name: 'allowed', page: allowed }] }, keyed)).json();
     expect(server.events).toHaveLength(1);
+    expect(server.rejected).toBe(1);
     const messages = await (await post('?kind=message', { messages: [{ subject: 'denied', page: denied }, { subject: 'allowed', page: allowed }] }, keyed)).json();
     expect(messages.messages).toHaveLength(1);
+    expect(messages.rejected).toBe(1);
     expect(pathRejections()).toEqual({ browser: before.browser + 2, replay: before.replay + 1, chat: before.chat + 1,
       relay: before.relay + 1, server: before.server + 1, message: before.message + 1 });
     expect((await db.query(`SELECT 1 FROM events WHERE type='denied'`)).rows).toEqual([]);
     expect((await db.query(`SELECT 1 FROM messages WHERE subject='denied'`)).rows).toEqual([]);
   });
 
-  it('drops records with no page when a deny-only policy is active', async () => {
+  it('accepts records with no page when a deny-only policy is active', async () => {
     await updateSite(db, 'browser', { settings: { paths: { deny: ['/private/**'] } } });
     const options = { key: browserKey };
     const events = await (await post('?kind=server', { events: [{ name: 'no_page' }, { name: 'yes_page', page: '/' }] }, options)).json();
-    expect(events.events).toHaveLength(1);
+    expect(events.events).toHaveLength(2);
+    expect(events.rejected).toBeUndefined();
     const messages = await (await post('?kind=message', { messages: [{ subject: 'No page' }, { subject: 'Has page', page: '/' }] }, options)).json();
-    expect(messages.messages).toHaveLength(1);
+    expect(messages.messages).toHaveLength(2);
+    expect(messages.rejected).toBeUndefined();
   });
 });
