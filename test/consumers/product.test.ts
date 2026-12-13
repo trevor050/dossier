@@ -32,7 +32,7 @@ function relay() {
     // The host keeps its own daily salt; Dossier never sees it.
     dailySalt: async () => salt,
     paths: { allow: ['/', '/pricing', '/blog/**'], deny: ['/app/**'] },
-    fetch: (url: string | URL, init?: RequestInit) => h.collect(new Request(url, init)),
+    fetch: (input: RequestInfo | URL, init?: RequestInit) => h.collect(new Request(input, init)),
   });
 }
 

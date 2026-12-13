@@ -3,7 +3,7 @@ import { LEGACY_MODULES, MODULE_NAMES, PRESET_NAMES, PRESETS, parseModules, reso
 import { createAdminHandler, offModuleFor } from '../src/server/admin/handler.js';
 import { createPgliteDb, type Db } from '../src/server/db.js';
 import { migrate } from '../src/server/migrations.js';
-import { createSite, getSite, updateSite, validateSetting } from '../src/server/sites.js';
+import { createSite, getSite, moduleOffMessage, updateSite, validateSetting } from '../src/server/sites.js';
 
 describe('presets and modules', () => {
   it('a site without preset or modules is a 0.5.1 site: every module as before, relay from ingest', () => {
@@ -44,6 +44,14 @@ describe('presets and modules', () => {
     expect(trackerSnippet('personal', 'https://d.example/api/collect')).toBe('<script defer src="https://d.example/api/collect" data-persist="link" data-sections="headings"></script>');
     expect(trackerSnippet('business')).toContain('data-forms data-chat-capture');
     expect(trackerSnippet('product')).toContain('transport:');
+  });
+
+  it('tells a command how to turn an off module on', () => {
+    expect(moduleOffMessage({ id: 'folio', settings: { preset: 'personal' } }, 'inbox')).toBe(
+      `the inbox module is off for site "folio" (preset personal). Turn it on with: dossier site set folio 'modules={"inbox":true}'`,
+    );
+    expect(moduleOffMessage({ id: 'x', settings: {} }, 'inbox')).toBeNull();
+    expect(moduleOffMessage({ id: 'x', settings: {} }, 'relay')).toMatch(/ingest=relay/);
   });
 
   it('maps admin routes to the module that serves them', () => {

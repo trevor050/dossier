@@ -420,6 +420,13 @@ export function moduleOn(site: Pick<Site, 'settings'>, name: ModuleName): boolea
   return siteModules(site)[name];
 }
 
+/** Why a command cannot use module `name` on this site, with the fix; null when the module is on. */
+export function moduleOffMessage(site: Pick<Site, 'id' | 'settings'>, name: ModuleName): string | null {
+  if (moduleOn(site, name)) return null;
+  if (name === 'relay') return `site "${site.id}" does not use relay ingest. Turn it on with: dossier site set ${site.id} ingest=relay`;
+  return `the ${name} module is off for site "${site.id}" (preset ${site.settings.preset ?? 'none'}). Turn it on with: dossier site set ${site.id} 'modules={"${name}":true}'`;
+}
+
 /** The effective configuration for one site: its settings over the environment. */
 export function siteConfig(base: DossierConfig, site: Site | null): DossierConfig {
   if (!site) return base;
