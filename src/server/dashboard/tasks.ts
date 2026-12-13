@@ -52,7 +52,7 @@ async function baseTasks(db: Db, site: Site, now: number) {
 /**
  * The teammate a signed-in email belongs to: an explicit `team_emails` entry, else the teammate
  * whose name the email's local part starts with (alex@ → Alex), else the only teammate whose
- * initial it starts with (bjones@ → Blake). Null when nothing matches unambiguously.
+ * initial it starts with (ajones@ → Alex). Null when nothing matches unambiguously.
  */
 export function teammateFor(site: Site, email: string | null): string | null {
   if (!email) return null;

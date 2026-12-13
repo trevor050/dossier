@@ -698,7 +698,7 @@ export const MIGRATIONS: Migration[] = [
         task_id TEXT NOT NULL,
         state TEXT CHECK (state IN ('done','dismissed','snoozed')),
         until TIMESTAMPTZ,
-        owner TEXT CHECK (owner IN ('Trevor','Blake','Casey')),
+        owner TEXT,
         updated_by TEXT NOT NULL,
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         task JSONB NOT NULL,
