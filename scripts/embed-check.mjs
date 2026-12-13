@@ -1,7 +1,8 @@
 // Real-browser checks of the embed in the host demo (scripts/embed-demo): style isolation in both
 // directions, networking only through the host's fetcher, no writes to the host's URL unless the host
-// owns the route, keyboard focus and accessible names inside the shadow root, and screenshots at
-// 1440 and 390 in light and dark. Fails on any console error.
+// owns the route, keyboard focus and accessible names inside the shadow root, the analytics view and
+// dashboard options (never the host's meta tags), and screenshots of both views at 1440 and 390 in light
+// and dark. Fails on any console error.
 // Usage: npm run demo; node scripts/embed-demo/server.mjs; node scripts/embed-check.mjs [outDir]
 //   HOST=http://127.0.0.1:8790 (the embed host demo)
 import { mkdirSync } from 'node:fs';
@@ -27,7 +28,7 @@ async function open(query, { width = 1440, height = 1000, scale = 1 } = {}) {
   page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
   page.on('pageerror', (e) => errors.push(e.message));
   await page.goto(`${host}/${query}`, { waitUntil: 'networkidle' });
-  if (!query.includes('noembed')) await ready(page);
+  if (!query.includes('noembed')) await (query.includes('view=analytics') ? readyAnalytics(page) : ready(page));
   return { page, context, requests, errors };
 }
 
@@ -36,6 +37,17 @@ async function ready(page) {
   await page.waitForFunction(() => {
     const root = document.querySelector('#dossier')?.shadowRoot;
     return !!root && root.querySelectorAll('dd.num').length >= 5 && !root.querySelector('.skeleton');
+  }, null, { timeout: 20_000 });
+  await page.waitForTimeout(300);
+}
+
+/** Waits until the analytics view has data (overview chart and ranked blocks, or the visitor log). */
+async function readyAnalytics(page) {
+  await page.waitForFunction(() => {
+    const root = document.querySelector('#dossier')?.shadowRoot;
+    const overview = !!root?.querySelector('.analytics-site .plot-svg') && root.querySelectorAll('.pulse-block').length >= 2;
+    const log = !!root?.querySelector('.analytics-site form[role="search"]');
+    return (overview || log) && !root.querySelector('.skeleton');
   }, null, { timeout: 20_000 });
   await page.waitForTimeout(300);
 }
@@ -62,6 +74,29 @@ const embedStyles = (page) =>
       }),
     );
   }, PROPS);
+
+/** Computed styles of analytics-view elements (analytics.css, plain CSS scoped into the shadow root). */
+const analyticsStyles = (page) =>
+  page.evaluate((props) => {
+    const root = document.querySelector('#dossier').shadowRoot;
+    const pick = {
+      site: root.querySelector('.analytics-site'),
+      pulse: root.querySelector('.pulse'),
+      block: root.querySelector('.pulse-block'),
+      blockHeading: root.querySelector('.pulse-block h2'),
+      rankRow: root.querySelector('.rank-row'),
+      chart: root.querySelector('.plot-svg'),
+    };
+    return Object.fromEntries(
+      Object.entries(pick).map(([k, el]) => {
+        if (!el) return [k, null];
+        const cs = getComputedStyle(el);
+        return [k, Object.fromEntries(props.map((p) => [p, cs.getPropertyValue(p)]))];
+      }),
+    );
+  }, PROPS);
+
+const shadowText = (page) => page.evaluate(() => document.querySelector('#dossier').shadowRoot.textContent ?? '');
 
 /** Computed styles of the host's own elements. */
 const hostStyles = (page) =>
@@ -169,18 +204,69 @@ const diff = (a, b) => {
   await r.context.close();
 }
 
-// 6. Screenshots: light and dark at 1440 and 390, plus the hostile host page.
+// 6. Analytics view and dashboard options.
+{
+  // The hostile page also carries the standalone dashboard's meta tags (preset full, outreach on): ignored.
+  const hostileSite = await open('?theme=light&hostile=1');
+  check(await hostileSite.page.evaluate(() => !!document.querySelector('meta[name="dossier-dashboard-outreach"][content="true"]')), 'the host page carries dashboard meta tags (outreach=true)');
+  check(!(await shadowText(hostileSite.page)).includes('Target buyers'), 'the embed ignores host meta tags: no outreach UI without dashboard.outreach');
+  await hostileSite.context.close();
+  const withOutreach = await open('?theme=light&outreach=1');
+  check((await shadowText(withOutreach.page)).includes('Target buyers'), 'dashboard: { outreach: true } shows the Target buyers filter');
+  await withOutreach.context.close();
+
+  const calm = await open('?view=analytics&theme=light');
+  const hostile = await open('?view=analytics&theme=light&hostile=1');
+  const a = await analyticsStyles(calm.page);
+  const b = await analyticsStyles(hostile.page);
+  check(Object.values(a).every(Boolean), 'analytics elements found for the style comparison');
+  check(a.site?.['font-size'] === '14px' && a.pulse?.['box-sizing'] === 'border-box', 'analytics.css and the base styles apply inside the shadow root');
+  const d = diff(a, b);
+  check(d.length === 0, `hostile host CSS does not change the analytics view${d.length ? `\n      ${d.join('\n      ')}` : ''}`);
+  check(!(await shadowText(hostile.page)).includes('Target buyers'), 'analytics view: no outreach UI');
+  const without = await open('?theme=light&noembed=1');
+  const hd = diff(await hostStyles(without.page), await hostStyles(calm.page));
+  check(hd.length === 0, `mounting the analytics view does not change host styles${hd.length ? `\n      ${hd.join('\n      ')}` : ''}`);
+  const sheets = await calm.page.evaluate(() => [document.styleSheets.length, document.adoptedStyleSheets.length]);
+  const base = await without.page.evaluate(() => [document.styleSheets.length, document.adoptedStyleSheets.length]);
+  check(sheets[0] === base[0] && sheets[1] === 0, `analytics view adds no stylesheet to the document (${base} -> ${sheets})`);
+  const before = calm.page.url();
+  await calm.page.locator('#dossier').getByRole('link', { name: 'Audience', exact: true }).click();
+  await calm.page.waitForFunction(() => document.querySelector('#dossier').shadowRoot.querySelector('nav[aria-label="Site"] a[aria-current="page"]')?.textContent?.includes('Audience'));
+  await calm.page.waitForLoadState('networkidle');
+  check(calm.page.url() === before, 'analytics navigation leaves the host URL alone');
+  const routes = await calm.page.evaluate(() => window.__fetches);
+  check(routes.includes('analytics.pulse') && routes.every((x) => /^(analytics\.|sites$|deploys$)/.test(x)), `analytics fetcher calls are analytics reads only (${[...new Set(routes)].join(', ')})`);
+  check(calm.errors.length === 0 && hostile.errors.length === 0, `analytics view: no console errors${[...calm.errors, ...hostile.errors].join(' | ')}`);
+  for (const r of [calm, hostile, without]) await r.context.close();
+
+  // The visitor log's search is a form submit (code navigation): it goes through navigate(), not location.
+  const log = await open('?view=analytics&theme=light&hoststate=1&r=' + encodeURIComponent('#/site/visits'));
+  const search = log.page.locator('#dossier').getByRole('search').locator('input');
+  await search.fill('pricing');
+  await search.press('Enter');
+  await log.page.waitForFunction(() => (new URL(location.href).searchParams.get('r') ?? '').includes('q=pricing'), null, { timeout: 5000 }).then(
+    () => check(true, 'visitor log search navigates through navigate() (host ?r= has q=pricing)'),
+    () => check(false, `visitor log search navigates through navigate() (${log.page.url()})`),
+  );
+  check(!log.page.url().includes('#'), `visitor log search does not write the host hash (${log.page.url()})`);
+  await log.context.close();
+}
+
+// 7. Screenshots: both views in light and dark at 1440 and 390, plus the hostile host page.
 for (const theme of ['light', 'dark']) {
   for (const [label, width, height, scale] of [
     ['1440', 1440, 1000, 1],
     ['390', 390, 844, 2],
   ]) {
-    const r = await open(`?theme=${theme}`, { width, height, scale });
-    const overflow = await r.page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
-    check(overflow <= 0, `${theme} ${label}: no horizontal overflow (${overflow}px)`);
-    await r.page.screenshot({ path: `${out}/overview-${theme}-${label}.png` });
-    check(r.errors.length === 0, `${theme} ${label}: no console errors${r.errors.length ? `: ${r.errors.join(' | ')}` : ''}`);
-    await r.context.close();
+    for (const [name, query] of [['overview', ''], ['analytics', 'view=analytics&']]) {
+      const r = await open(`?${query}theme=${theme}`, { width, height, scale });
+      const overflow = await r.page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+      check(overflow <= 0, `${name} ${theme} ${label}: no horizontal overflow (${overflow}px)`);
+      await r.page.screenshot({ path: `${out}/${name}-${theme}-${label}.png` });
+      check(r.errors.length === 0, `${name} ${theme} ${label}: no console errors${r.errors.length ? `: ${r.errors.join(' | ')}` : ''}`);
+      await r.context.close();
+    }
   }
 }
 {

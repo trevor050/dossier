@@ -1,13 +1,13 @@
 # Embedding Dossier in your app
 
-`@trevor050/dossier/embed` mounts Dossier's Site surface (overview, pages, paths, changes, problems, visits and visit detail, raw tables) inside another web app, for example an internal workspace that already has its own sign-in. The embed:
+`@trevor050/dossier/embed` mounts Dossier's Site surface (overview, pages, paths, changes, problems, visits and visit detail, raw tables), or its analytics preset (activity overview, audience, engagement, visitor log), inside another web app, for example an internal workspace that already has its own sign-in. The embed:
 
 - renders in a shadow root it creates on your element: your CSS cannot restyle it and its CSS cannot restyle your page;
 - has no network access of its own: every data call goes through a `fetcher` you provide, which your backend proxies to Dossier with a read token;
 - keeps its route in memory, or hands it to you if you want it in your URL;
 - follows your theme: light or dark, with your colors mapped onto Dossier's design tokens.
 
-React is bundled inside the embed, so your app can run any React version or none. The bundle is about 110 KB gzipped in total: 78 KB for the entry (React, data fetching and styles), and two code-split chunks (15 KB shared, 20 KB for the Site view).
+React is bundled inside the embed, so your app can run any React version or none. The bundle is about 126 KB gzipped in total: 82 KB for the entry (React, data fetching and styles), and two code-split chunks (16 KB shared, 27 KB for the Site surface, which serves both views).
 
 ![The embed in a host workspace, light](screenshots/embed/overview-light-1440.png)
 
@@ -43,18 +43,42 @@ useEffect(() => {
 useEffect(() => handle.current?.update({ theme }), [theme]);
 ```
 
-Types (`DossierHandle`, `DossierMountOptions`, `DossierTheme`, `DossierFetcher`) are exported from the same module.
+Types (`DossierHandle`, `DossierMountOptions`, `DossierDashboard`, `DossierTheme`, `DossierFetcher`) are exported from the same module.
+
+### Views
+
+| View | Shows | Same as |
+|---|---|---|
+| `site` | Overview, Pages, Paths, Changes, Problems, Visits and visit detail, raw tables | The standalone dashboard's Site tab (`dashboard.preset: 'full'`) |
+| `analytics` | Activity overview with drilldowns, Audience, Engagement, visitor log, Pages, Paths, Changes, Problems | The standalone analytics preset (`dashboard.preset: 'analytics'`) |
+
+Both are the Site surface in its two presets and answer the same `#/site/...` routes, so mount one of them; listing both throws.
+
+![The analytics view in a host workspace, light](screenshots/embed/analytics-light-1440.png)
 
 ### Options
 
 | Option | Type | |
 |---|---|---|
 | `site` | `string` | The Dossier site id. Sent as `params.site` on every fetcher call. |
-| `views` | `'site'[]` | Views to include; the first is the default. Only `site` exists today. Outreach, Inbox, CRM and Today are not part of the embed bundle. |
+| `views` | `('site' \| 'analytics')[]` | The view to show; see [Views](#views). Outreach, Inbox, CRM and Today are not part of the embed bundle. |
 | `fetcher` | `(route, params) => Promise<unknown>` | Called for every data request; see below. |
 | `theme` | `{ mode: 'light' \| 'dark', tokens?: Record<string, string> }` | See [Theme](#theme). |
 | `navigate` | `(hash, { replace }) => void` | Optional. Called after each in-app navigation with the embed's route (`#/site/pages?r=30d`). `replace` is true for refinements (date range, filters) that should not add a history entry. |
 | `route` | `string` | Optional initial route, for example one you restored from your URL. Defaults to the first view. |
+| `dashboard` | `DossierDashboard` | Optional presentation options; see below. |
+
+`dashboard` is the embed's version of the admin handler's `dashboard` option (`<meta name="dossier-dashboard-*">` in the standalone app). The embed never reads meta tags from your page.
+
+| Key | Default | |
+|---|---|---|
+| `preset` | from the view | `'full'` for `site`, `'analytics'` for `analytics`. A value that disagrees with the view throws. |
+| `outreach` | `false` | Shows outreach-only UI inside the Site surface: today, the "Who: Everyone / Target buyers" filter (`seg=target`). It never adds the Outreach views, which are not in the bundle. |
+| `inbox` | `false` | Accepted for parity with the admin option; the embed has no inbox UI. |
+| `name` | none | Display name of the site. |
+| `defaultRange` | `'30d'` | The range the analytics preset opens with: `today`, `7d`, `30d`, `90d` or `all`. |
+
+Unlike the standalone app, where `outreach` and `inbox` default to on for the full preset, the embed defaults both to off.
 
 `mountDossier` throws a `TypeError` for invalid options. One embed can be mounted per page at a time (the second call throws until the first is unmounted); after `unmount()` the same element can be mounted again.
 
@@ -62,11 +86,12 @@ The handle:
 
 - `update({ theme })` switches mode or tokens without remounting.
 - `update({ route })` moves the embed to a route, for example when your back button changes your URL. It does not call `navigate`.
+- `update({ dashboard })` replaces the dashboard options (keys you leave out return to their defaults). The view re-renders; loaded data is kept.
 - `unmount()` unmounts React, drops cached data and empties the shadow root.
 
 ### The fetcher
 
-`fetcher(route, params)` receives the admin API route (`analytics.site`, `analytics.overview`, `analytics.visits`, `analytics.content`, `analytics.acquisition`, `analytics.quality`, `analytics.compare`, `deploys`) and its query parameters, always including `site`. Resolve with the parsed JSON body of
+`fetcher(route, params)` receives the admin API route (`analytics.site`, `analytics.overview`, `analytics.visits`, `analytics.content`, `analytics.acquisition`, `analytics.quality`, `analytics.compare`, `analytics.page`, `analytics.pulse`, `deploys`) and its query parameters, always including `site`. Resolve with the parsed JSON body of
 
 ```
 GET <dossier>/api/admin?api=<route>&<params>
@@ -167,13 +192,14 @@ addEventListener('popstate', () => handle.update({ route: new URLSearchParams(lo
 - Styles live in a constructable stylesheet adopted by the shadow root (a `<style>` element inside it on browsers without constructable stylesheets). Nothing is added to your document.
 - The embed's root resets every inherited property (`all: initial`), so inherited host styles such as `color`, `letter-spacing` or `text-transform` stop at its edge. Only custom properties inherit in, and the embed defines all of its own tokens on its root.
 - Sizes are in `px`, not `rem`, so your root font size does not scale the embed.
+- The analytics view's stylesheet is compiled into the same shadow stylesheet; the build fails if any view would emit CSS outside it.
 - Breakpoints are container queries on the embed's root: the layout follows the width you give the embed, not the window.
 - The only listeners on your window are the data library's focus and online events (to refresh data when your tab comes back).
 
-The repository's `scripts/embed-check.mjs` checks these properties in Chromium against a host page with hostile global CSS (`* { color: red !important; box-sizing: content-box }`, `button { all: unset }`, `html { font-size: 10px }` and more):
+The repository's `scripts/embed-check.mjs` checks these properties in Chromium against a host page with hostile global CSS (`* { color: red !important; box-sizing: content-box }`, `button { all: unset }`, `html { font-size: 10px }` and more), for both views. The hostile page also carries the standalone dashboard's meta tags, which the embed must ignore. `?view=analytics` on the host page mounts the analytics view and `?outreach=1` turns on `dashboard.outreach`:
 
 ```sh
-npm run demo                          # Dossier with demo data on :8787
+npm run demo                          # Dossier with demo data on :8787 (DOSSIER_URL=... for another port)
 node scripts/embed-demo/server.mjs    # the host page on :8790
 node scripts/embed-check.mjs docs/screenshots/embed
 ```

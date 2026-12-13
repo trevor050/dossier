@@ -147,7 +147,15 @@
       import { mountDossier } from '/embed/index.js';
 
       const q = new URLSearchParams(location.search);
-      if (q.get('hostile') === '1') document.getElementById('hostile').media = 'all';
+      if (q.get('hostile') === '1') {
+        document.getElementById('hostile').media = 'all';
+        // The standalone dashboard's config tags: the embed must ignore them (its options come from mountDossier).
+        for (const [name, content] of [['preset', 'full'], ['outreach', 'true'], ['inbox', 'true']]) {
+          document.head.append(Object.assign(document.createElement('meta'), { name: `dossier-dashboard-${name}`, content }));
+        }
+      }
+      // ?view=analytics mounts the analytics preset; ?outreach=1 turns on outreach-only UI.
+      const view = q.get('view') === 'analytics' ? 'analytics' : 'site';
       let mode = q.get('theme') === 'dark' ? 'dark' : 'light';
 
       // The host's palette mapped onto Dossier's tokens (chart colors keep Dossier's validated set).
@@ -195,7 +203,8 @@
       if (q.get('noembed') !== '1') {
         const handle = mountDossier(document.getElementById('dossier'), {
           site: q.get('site') ?? 'northfield',
-          views: ['site'],
+          views: [view],
+          dashboard: { outreach: q.get('outreach') === '1' },
           fetcher,
           theme: theme(),
           ...(hostState ? { navigate, route: q.get('r') ?? undefined } : {}),

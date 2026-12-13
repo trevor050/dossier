@@ -4,7 +4,7 @@
 
 ### Embed kit
 
-- **`@trevor050/dossier/embed`**: `mountDossier(element, { site, views, fetcher, theme, navigate?, route? })` mounts the Site surface inside another app, in a shadow root (style isolation in both directions). Every data call goes through the host's `fetcher`, which the host's backend proxies to the admin API with a read token. Theme mode and token overrides map onto the UI's design tokens; the route stays inside the embed or in the host's URL through `navigate`. React is bundled; about 110 KB gzipped. See `docs/embed.md`.
+- **`@trevor050/dossier/embed`**: `mountDossier(element, { site, views, fetcher, theme, navigate?, route?, dashboard? })` mounts the Site surface (`views: ['site']`) or the 0.5.1 analytics preset (`views: ['analytics']`) inside another app, in a shadow root (style isolation in both directions). Every data call goes through the host's `fetcher`, which the host's backend proxies to the admin API with a read token. Theme mode and token overrides map onto the UI's design tokens; the route stays inside the embed or in the host's URL through `navigate`. `dashboard` takes the admin handler's presentation options (`outreach`, `inbox`, `name`, `defaultRange`) from the host instead of page meta tags; outreach UI is off by default. React is bundled; about 126 KB gzipped. See `docs/embed.md`.
 - The UI build no longer fails on Windows (npm is spawned through `npm_execpath`).
 
 ## 0.5.1
