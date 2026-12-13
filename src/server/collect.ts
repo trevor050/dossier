@@ -21,7 +21,7 @@ import { cookielessCandidates, cookielessSiteKey, isCookielessVid, previousUtcDa
 import { storeChatCapture, ingestMessages } from './messages.js';
 import { isTeamNetwork, markTeamNetwork, networkHash, networkOf } from './network.js';
 import { ingestServerEvents } from './server-events.js';
-import { DEFAULT_SITE, hashServerKey, hostMatches, loadSites, normalizeHost, requestServerKey, resolveSite, siteConfig, siteForServerKey, type Site } from './sites.js';
+import { DEFAULT_SITE, hashServerKey, hostMatches, loadSites, moduleOn, normalizeHost, requestServerKey, resolveSite, siteConfig, siteForServerKey, type Site } from './sites.js';
 import { buildIdentityEdges, upsertIdentityEdges } from './identity.js';
 import { storedIp, stricter, truncateIp } from './ipstore.js';
 import { resolveLinkId } from './links.js';
@@ -193,6 +193,14 @@ export function createCollectHandler(options: CollectOptions = {}): Handler {
               response.headers.set('cache-control', 'no-store');
               return response;
             }
+            // The replay recorder is not served to a site whose replay module is off.
+            if (asset === 'recorder' && sites.some((s) => !moduleOn(s, 'replay'))) {
+              const resolution = resolveSite(req, sites, getConfig(), url.searchParams.get('site'));
+              if (resolution.ok && !moduleOn(resolution.site, 'replay')) return text('Not found', 404);
+              const response = serveAsset('recorder.js');
+              response.headers.set('cache-control', 'no-store');
+              return response;
+            }
           } catch {
             // Assets remain available even when site configuration is temporarily unreadable.
             const response = serveAsset(`${asset}.js`);
@@ -230,6 +238,8 @@ export function createCollectHandler(options: CollectOptions = {}): Handler {
     if (relaySite) return text('Forbidden', 403, cors);
     const site = resolution.site;
     const sourceSite = source.ok ? source.site : site;
+    // Chat capture feeds the inbox, replay chunks feed replay: both 404 when that module is off.
+    if ((kind === 'chat' && !moduleOn(site, 'inbox')) || (kind === 'replay' && !moduleOn(site, 'replay'))) return text('Not found', 404, cors);
     if (kind !== 'chat' && privacyRequested(req, site, sourceSite)) return empty(204, cors);
     const policy = nativePolicy(site, sourceSite);
 
@@ -264,6 +274,7 @@ export function createCollectHandler(options: CollectOptions = {}): Handler {
       const named = record(body)?.site;
       const target = typeof named === 'string' && named && named !== site.id ? resolveSite(req, sites, base, named) : resolution;
       if (!target.ok || target.site.settings.ingest === 'relay') return text('Forbidden', 403, cors);
+      if (isReplay && !moduleOn(target.site, 'replay')) return text('Not found', 404, cors);
       if (privacyRequested(req, target.site, site, sourceSite)) return empty(204, cors);
       return reply(await ingest(db, target.site, siteConfig(base, target.site), req, body, ip, isReplay, nativePolicy(target.site, site, sourceSite), ctx));
     } catch (err) {

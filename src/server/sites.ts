@@ -4,6 +4,7 @@ import type { Db } from './db.js';
 import { hostFromUrl } from './http.js';
 import { safeEqual } from './security.js';
 import { parsePathPolicy, type PathPolicy } from './paths.js';
+import { isPresetName, parseModules, resolveModules, withPresetDefaults, type ModuleName, type Modules, type PresetName } from '../presets.js';
 
 /**
  * Sites
@@ -22,6 +23,10 @@ export const SITE_ID_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
 
 /** Per-site overrides. Every key is optional; unset keys fall back to the environment. */
 export type SiteSettings = {
+  /** Named bundle of modules, setting defaults, dashboard flags and tracker options (src/presets.ts). Unset = 0.5.1 behavior. */
+  preset?: PresetName;
+  /** Module switches over the preset (or over the 0.5.1 set when no preset): `{"replay": true, "alerts": false}`. */
+  modules?: Partial<Modules>;
   /** Mark every network that loads this site as a team network for the UTC day (e.g. a staff or demo host). */
   team?: boolean;
   ingest?: 'browser' | 'relay';
@@ -206,6 +211,8 @@ type SiteRow = {
 };
 
 const SETTING_PARSERS: { [K in keyof SiteSettings]-?: (v: unknown) => SiteSettings[K] | undefined } = {
+  preset: (v) => (isPresetName(v) ? v : undefined),
+  modules: parseModules,
   team: (v) => (typeof v === 'boolean' ? v : v === 'true' ? true : v === 'false' ? false : undefined),
   ingest: (v) => (v === 'browser' || v === 'relay' ? v : undefined),
   paths: (v) => parsePathPolicy(parseJson(v)),
@@ -373,7 +380,8 @@ function toSite(r: SiteRow): Site {
     id: r.id,
     name: r.name,
     hosts: (r.hosts ?? []).map((h) => normalizeHost(h) ?? h.toLowerCase()),
-    settings: parseSiteSettings(r.settings),
+    // Preset defaults sit under the stored settings, so every reader sees the effective value.
+    settings: parseSiteSettings(withPresetDefaults(parseSiteSettings(r.settings))),
     hasServerKey: Boolean(r.server_key_hash),
     createdAt: r.created_at instanceof Date ? r.created_at.toISOString() : String(r.created_at),
   };
@@ -401,6 +409,15 @@ export function invalidateSites(db: Db): void {
 
 export async function getSite(db: Db, id: string): Promise<Site | null> {
   return (await loadSites(db)).find((s) => s.id === id) ?? null;
+}
+
+/** Which modules are on for this site (preset, then `modules`; no preset = 0.5.1 behavior). */
+export function siteModules(site: Pick<Site, 'settings'>): Modules {
+  return resolveModules(site.settings);
+}
+
+export function moduleOn(site: Pick<Site, 'settings'>, name: ModuleName): boolean {
+  return siteModules(site)[name];
 }
 
 /** The effective configuration for one site: its settings over the environment. */

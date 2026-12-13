@@ -3,7 +3,7 @@ import { dashboardBase } from '../notify.js';
 import { inTransaction, type Db } from '../db.js';
 import { logError } from '../http.js';
 import { log } from '../log.js';
-import { loadSites, type Site } from '../sites.js';
+import { loadSites, moduleOn, type Site } from '../sites.js';
 import { backoffMs, buildPayload, MAX_ATTEMPTS, sendPayload, type Env, type FetchFn, type Payload } from './channels.js';
 import { applyTemplate, composeChat, composeDigest, composeForm, tagsOf, type Message } from './compose.js';
 import { detectMoments, LIKELY_DEFAULT, type DetectContext, type Moment } from './detect.js';
@@ -437,8 +437,14 @@ export async function runAlerts(db: Db, opts: EngineOptions = {}): Promise<RunSu
   const fetchFn = opts.fetch ?? (globalThis.fetch as unknown as FetchFn);
   const summary: RunSummary = { mode, sites: [], retried: 0, ms: 0 };
   if (mode === 'off') return summary;
+  // Sites with the alerts module off are never evaluated (their rules stay stored). With no such
+  // site in scope, nothing of the alert tables is read at all.
+  const sites = (await loadSites(db)).filter((s) => moduleOn(s, 'alerts') && (!opts.siteId || s.id === opts.siteId));
+  if (!sites.length) {
+    summary.ms = Math.round(performance.now() - started);
+    return summary;
+  }
   const all = await loadRules(db, opts.siteId);
-  const sites = await loadSites(db);
   for (const site of sites) {
     const rules = all.filter((r) => r.site_id === site.id && r.enabled);
     if (!rules.length) continue;
