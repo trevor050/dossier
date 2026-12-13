@@ -100,7 +100,9 @@ function dashboardRequest(options: AdminOptions['dashboard']): DashboardRequest 
  * 0.5.1 defaults (`full`, outreach and inbox on). A module that is off for the site never shows.
  */
 function dashboardConfig(request: DashboardRequest, site?: Pick<Site, 'settings'> | null): DashboardConfig {
-  const preset = site ? presetFor(site.settings.preset)?.dashboard : undefined;
+  // An explicit instance preset brings its own defaults: the site preset's flags only fill in when
+  // the instance names no preset.
+  const preset = site && !request.preset ? presetFor(site.settings.preset)?.dashboard : undefined;
   const kind = request.preset ?? preset?.preset ?? 'full';
   const modules: Modules | null = site ? siteModules(site) : null;
   return {

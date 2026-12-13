@@ -3,7 +3,7 @@ import type { Db } from '../server/db.js';
 import { resolveLinkId } from '../server/links.js';
 import { MESSAGE_LIMITS, storeMessage, type Delivery, type FieldValue, type MessageInput, type MessageSender } from '../server/messages.js';
 import { makeDisplayName } from '../server/names.js';
-import { staffHosts, type Site } from '../server/sites.js';
+import { moduleOffMessage, staffHosts, type Site } from '../server/sites.js';
 import { storedEventType } from '../server/validate.js';
 
 /**
@@ -704,6 +704,9 @@ export async function importBeaconLog(
   prev: ImportState | null,
   opts: ImportOptions = {},
 ): Promise<{ state: ImportState; stats: ImportStats }> {
+  // Refused before anything is read or written, so no offset advances past unimported lines.
+  const inboxOff = input.inbox != null ? moduleOffMessage(site, 'inbox') : null;
+  if (inboxOff) throw new Error(inboxOff);
   const log = opts.log ?? (() => {});
   const teamHosts = (opts.teamHosts ?? staffHosts(site.settings)).map((h) => h.toLowerCase());
   const state = prev && prev.version === 1 ? prev : emptyState();

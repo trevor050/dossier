@@ -181,23 +181,21 @@ export function createCollectHandler(options: CollectOptions = {}): Handler {
         if (db) {
           try {
             const sites = await loadSites(db);
-            if (sites.some((s) => s.settings.ingest === 'relay')) {
+            const relay = sites.some((s) => s.settings.ingest === 'relay');
+            // The replay recorder is not served to a site whose replay module is off.
+            const replayGate = asset === 'recorder' && sites.some((s) => !moduleOn(s, 'replay'));
+            if (relay || replayGate) {
               const base = getConfig();
               const explicit = url.searchParams.get('site');
               const resolution = resolveSite(req, sites, base, explicit);
-              const source = explicit ? resolveSite(req, sites, base) : resolution;
-              if (!resolution.ok || resolution.site.settings.ingest === 'relay' || (source.ok && source.site.settings.ingest === 'relay')) {
-                return text('Forbidden', 403);
+              if (relay) {
+                const source = explicit ? resolveSite(req, sites, base) : resolution;
+                if (!resolution.ok || resolution.site.settings.ingest === 'relay' || (source.ok && source.site.settings.ingest === 'relay')) {
+                  return text('Forbidden', 403);
+                }
               }
+              if (replayGate && resolution.ok && !moduleOn(resolution.site, 'replay')) return text('Not found', 404);
               const response = serveAsset(`${asset}.js`);
-              response.headers.set('cache-control', 'no-store');
-              return response;
-            }
-            // The replay recorder is not served to a site whose replay module is off.
-            if (asset === 'recorder' && sites.some((s) => !moduleOn(s, 'replay'))) {
-              const resolution = resolveSite(req, sites, getConfig(), url.searchParams.get('site'));
-              if (resolution.ok && !moduleOn(resolution.site, 'replay')) return text('Not found', 404);
-              const response = serveAsset('recorder.js');
               response.headers.set('cache-control', 'no-store');
               return response;
             }

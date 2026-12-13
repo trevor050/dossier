@@ -392,12 +392,13 @@ async function attempt(db: Db, id: number, now: number, env: Env, fetchFn: Fetch
 }
 
 /** Due retries of one site (or every site). */
-async function retryDue(db: Db, now: number, env: Env, fetchFn: FetchFn, mode: AlertsMode, siteId?: string): Promise<number> {
+/** Due retries of the given sites (those with the alerts module on): a site turned off sends nothing more. */
+async function retryDue(db: Db, now: number, env: Env, fetchFn: FetchFn, mode: AlertsMode, siteIds: string[]): Promise<number> {
   const { rows } = await db.query<{ id: number }>(
     `SELECT id FROM alert_deliveries
-      WHERE status IN ('pending', 'failed') AND mode = 'live' AND next_attempt_at <= $1::timestamptz AND ($2::text IS NULL OR site_id = $2)
+      WHERE status IN ('pending', 'failed') AND mode = 'live' AND next_attempt_at <= $1::timestamptz AND site_id = ANY($2::text[])
       ORDER BY id LIMIT 50`,
-    [new Date(now).toISOString(), siteId ?? null],
+    [new Date(now).toISOString(), siteIds],
   );
   const cache = new Map<string, RuleRow | null>();
   for (const r of rows) await attempt(db, Number(r.id), now, env, fetchFn, mode, cache);
@@ -461,7 +462,7 @@ export async function runAlerts(db: Db, opts: EngineOptions = {}): Promise<RunSu
       logError(`alerts:${site.id}`, err);
     }
   }
-  summary.retried = await retryDue(db, now, env, fetchFn, mode, opts.siteId);
+  summary.retried = await retryDue(db, now, env, fetchFn, mode, sites.map((s) => s.id));
   await prune(db, now, env);
   summary.ms = Math.round(performance.now() - started);
   return summary;

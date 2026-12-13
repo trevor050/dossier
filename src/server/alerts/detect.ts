@@ -9,7 +9,7 @@ import { MESSAGE_COLUMNS, toInboxMessage, type InboxMessage } from '../messages.
 import { LOOKUP_EVENTS, OPTOUT_RE } from '../outreach/adapter.js';
 import { outreachModel, type OutreachModel, type UnitRecord } from '../outreach/model.js';
 import { orgKind, targetMatcher } from '../outreach/score.js';
-import type { Site } from '../sites.js';
+import { moduleOn, type Site } from '../sites.js';
 import { configKey, pageMatches, type TriggerSpec, type TriggerType } from './spec.js';
 
 /**
@@ -228,7 +228,10 @@ export async function detectMoments(db: Db, site: Site, opts: DetectOptions = {}
   const now = opts.now ?? Date.now();
   const windowStart = now - (opts.windowHours ?? 24) * 3_600_000;
   const triggers = opts.triggers ?? [];
-  const want = (t: TriggerType) => !opts.triggers || triggers.some((x) => x.type === t);
+  // A module that is off for the site is never read: inbox triggers see no messages and
+  // matching runs without the outreach model.
+  const inboxOn = moduleOn(site, 'inbox');
+  const want = (t: TriggerType) => (inboxOn || (t !== 'inbox_form' && t !== 'inbox_chat')) && (!opts.triggers || triggers.some((x) => x.type === t));
   const tz = site.settings.timezone || 'UTC';
   const target = targetMatcher(site.settings.target_words);
   const visitTriggers = !opts.triggers || triggers.some((t) => t.type !== 'inbox_form' && t.type !== 'inbox_chat');
@@ -261,7 +264,7 @@ export async function detectMoments(db: Db, site: Site, opts: DetectOptions = {}
   }
 
   let model: OutreachModel | null = null;
-  if (visitTriggers && opts.outreach !== false) {
+  if (visitTriggers && opts.outreach !== false && moduleOn(site, 'outreach')) {
     const { rows } = await db.query<{ n: number }>(`SELECT count(*)::int AS n FROM sends WHERE site_id = $1 AND superseded_by IS NULL`, [site.id]);
     if (rows[0]!.n > 0) model = await outreachModel(db, site, now);
   }
