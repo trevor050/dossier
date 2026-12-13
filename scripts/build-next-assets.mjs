@@ -7,8 +7,12 @@ import { fileURLToPath } from 'node:url';
 const root=join(dirname(fileURLToPath(import.meta.url)),'..');
 const ui=join(root,'ui');
 // npm pack --dry-run propagates npm_config_dry_run; dependency preparation must still install.
-if (!existsSync(join(ui,'node_modules/vite'))) execFileSync('npm',['--prefix',ui,'ci','--dry-run=false','--include=dev','--ignore-scripts','--no-audit','--no-fund'],{cwd:ui,stdio:'inherit'});
-execFileSync('npm',['--prefix',ui,'run','build'],{cwd:ui,stdio:'inherit'});
+// npm is npm.cmd on Windows, which Node only spawns through a shell; npm_execpath (set under npm scripts) avoids that.
+const npm=(args)=>process.env.npm_execpath?.endsWith('.js')
+  ? execFileSync(process.execPath,[process.env.npm_execpath,...args],{cwd:ui,stdio:'inherit'})
+  : execFileSync(process.platform==='win32'?'npm.cmd':'npm',args.map((a)=>process.platform==='win32'?JSON.stringify(a):a),{cwd:ui,stdio:'inherit',shell:process.platform==='win32'});
+if (!existsSync(join(ui,'node_modules/vite'))) npm(['--prefix',ui,'ci','--dry-run=false','--include=dev','--ignore-scripts','--no-audit','--no-fund']);
+npm(['--prefix',ui,'run','build']);
 const dist=join(ui,'dist');
 const assets={};
 const types={js:'text/javascript; charset=utf-8',css:'text/css; charset=utf-8',woff2:'font/woff2',woff:'font/woff',svg:'image/svg+xml',png:'image/png'};
