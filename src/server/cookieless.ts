@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import type { Db } from './db.js';
-import { COOKIELESS_SESSION_GAP_MINUTES, cookielessBucketSid, utcDay } from './cookieless-ids.js';
+import { COOKIELESS_SESSION_GAP_MINUTES, cookielessBucketSid, previousUtcDay, utcDay } from './cookieless-ids.js';
 
 export { cookielessVid, utcDay } from './cookieless-ids.js';
 
@@ -21,8 +21,8 @@ export { cookielessVid, utcDay } from './cookieless-ids.js';
  *
  * The salt is random, kept only in the database and in memory, and replaced every
  * UTC day. Salts older than yesterday are deleted, so after that nobody (including
- * the operator) can recompute which IP and browser produced a stored hash, and the
- * same person gets a new visitor id every day.
+ * the operator) can recompute which IP and browser produced a stored hash. While
+ * yesterday's salt is retained, requests can continue an existing visitor of that day.
  */
 
 export { COOKIELESS_SESSION_GAP_MINUTES } from './cookieless-ids.js';
@@ -57,7 +57,8 @@ export async function dailySalt(db: Db, now = new Date(), scope = 'default'): Pr
   const salt = created[0]?.salt ?? (await readSalt(db, day, scope));
   if (!salt) throw new Error('could not create the daily salt');
   // Hold at most the last two days in memory (server events may be hashed for yesterday).
-  for (const k of cache.keys()) if (!k.endsWith(day) && !k.endsWith(utcDay(new Date(now.getTime() - 86_400_000)))) cache.delete(k);
+  const yesterday = previousUtcDay(now);
+  for (const k of cache.keys()) if (!k.endsWith(day) && !k.endsWith(yesterday)) cache.delete(k);
   cache.set(key, salt);
   return salt;
 }
@@ -87,6 +88,20 @@ export async function existingSalt(db: Db, day: string, scope: string): Promise<
 /** Forget in-memory salts (tests, and after the table is wiped). */
 export function clearSaltCache(): void {
   cache.clear();
+}
+
+/** Reuse yesterday's visitor on this site, keeping its active session when there is one. */
+export async function previousCookielessIds(db: Db, siteId: string, vid: string | null, now: Date): Promise<{ vid: string; sid: string } | null> {
+  if (!vid) return null;
+  const activeAfter = new Date(now.getTime() - COOKIELESS_SESSION_GAP_MINUTES * 60_000);
+  const { rows } = await db.query<{ sid: string | null }>(
+    `SELECT (SELECT s.sid FROM sessions s
+              WHERE s.vid = v.vid AND s.site_id = v.site_id AND s.cookieless AND s.updated_at > $3::timestamptz
+              ORDER BY s.updated_at DESC, s.sid LIMIT 1) AS sid
+     FROM visitors v WHERE v.vid = $1 AND v.site_id = $2 AND v.cookieless`,
+    [vid, siteId, activeAfter.toISOString()],
+  );
+  return rows[0] ? { vid, sid: rows[0].sid ?? cookielessBucketSid(vid, now) } : null;
 }
 
 /**

@@ -1,6 +1,7 @@
 import { isIP } from 'node:net';
+import { scrubErrorData } from '../error-scrub.js';
 import { truncateIp } from './ipstore.js';
-import { relayPageviewId } from './cookieless-ids.js';
+import { isCookielessVid, relayPageviewId } from './cookieless-ids.js';
 import { cleanId, cleanString, LIMITS, parseCollect, type CollectInput, type Result } from './validate.js';
 
 export type RelayIds = { vid: string; sid: string; net: string };
@@ -22,7 +23,7 @@ const EVENT_FIELDS: Record<string, string> = {
 const CHAT_FIELDS = 'event from engaged_ms ms reason';
 const NUMBER_FIELDS = new Set('pct lcp inp cls fcp ttfb ttfb_ms load_ms ms line col engaged_ms inputs'.split(' '));
 
-function trackerEventData(type: string, value: unknown, ids: RelayIds): Record<string, unknown> | undefined {
+function trackerEventData(type: string, value: unknown, pageviewScope: string): Record<string, unknown> | undefined {
   const data = record(value);
   if (!data) return undefined;
   const known = type === 'chat' || type.startsWith('chat_') ? CHAT_FIELDS : Object.hasOwn(EVENT_FIELDS, type) ? EVENT_FIELDS[type] : '';
@@ -33,14 +34,14 @@ function trackerEventData(type: string, value: unknown, ids: RelayIds): Record<s
       if (typeof value === 'number' && Number.isFinite(value)) result[key] = value;
     } else if (key === 'pvid') {
       const id = cleanId(value);
-      if (id) result[key] = relayPageviewId(ids.sid, id);
+      if (id) result[key] = relayPageviewId(pageviewScope, id);
     } else if (key === 'unhandled') {
       if (typeof value === 'boolean') result[key] = value;
     } else if (typeof value === 'string') result[key] = value;
   }
   // Retain click/conversion classification without copying the contact address or number.
   if ((type === 'click_link' || type === 'click_target') && (result.host === 'mailto' || result.host === 'tel')) delete result.path;
-  return Object.keys(result).length ? result : undefined;
+  return Object.keys(result).length ? (type === 'js_error' ? scrubErrorData(result) : result) : undefined;
 }
 
 function scalarFields(value: unknown, keys: string): Record<string, string | number | boolean> | undefined {
@@ -82,7 +83,7 @@ export function hasRelayAddressInMetadata(ua: string, lang: string, org = ''): b
 
 export function relayIds(value: unknown): RelayIds | null {
   const ids = record(value);
-  if (!ids || typeof ids.vid !== 'string' || !/^cl_[\w-]{24}$/.test(ids.vid) ||
+  if (!ids || !isCookielessVid(ids.vid) ||
       typeof ids.sid !== 'string' || !/^cs_[\w-]{24}$/.test(ids.sid) ||
       typeof ids.net !== 'string' || !/^nh_[\w-]{22}$/.test(ids.net)) return null;
   return { vid: ids.vid, sid: ids.sid, net: ids.net };
@@ -110,7 +111,7 @@ export function parseRelayEnrichment(value: unknown): RelayEnrichment | null {
 }
 
 /** Project tracker fields for the wire. Repeated page summaries still share their nonce. */
-export function relayTrackerBody(wire: Record<string, unknown>, ids: RelayIds): Record<string, unknown> {
+export function relayTrackerBody(wire: Record<string, unknown>, ids: RelayIds, pageviewScope = ids.sid): Record<string, unknown> {
   const { events } = wire;
   const summary = record(wire.summary);
   const pvid = cleanId(summary?.pageview_id);
@@ -121,14 +122,14 @@ export function relayTrackerBody(wire: Record<string, unknown>, ids: RelayIds): 
     client: scalarFields(wire.client, 'webdriver screen tz lang'),
     summary: summary ? {
       ...scalarFields(summary, 'seq started_at session_seconds active_seconds idle_seconds interactions first_interaction_seconds overlays_unique max_scroll_pct'),
-      pageview_id: pvid ? relayPageviewId(ids.sid, pvid) : undefined,
+      pageview_id: pvid ? relayPageviewId(pageviewScope, pvid) : undefined,
       sections: dwell(summary.sections), overlays: dwell(summary.overlays),
       pages: Array.isArray(summary.pages) ? summary.pages.filter((p) => typeof p === 'string') : undefined,
     } : undefined,
     events: Array.isArray(events) ? events.map((value) => {
       const event = record(value);
       if (!event || typeof event.type !== 'string') return null;
-      return { ...scalarFields(event, 'type ts seq'), data: trackerEventData(event.type, event.data, ids) };
+      return { ...scalarFields(event, 'type ts seq'), data: trackerEventData(event.type, event.data, pageviewScope) };
     }) : undefined,
   };
 }

@@ -1,4 +1,5 @@
 import type { Dwell } from '../protocol.js';
+import { scrubErrorData } from '../error-scrub.js';
 
 /** Validated, normalized collector payload. Every field is bounded. */
 export type CollectInput = {
@@ -177,7 +178,8 @@ export function parseCollect(body: unknown, now = Date.now()): Result<CollectInp
   const events: CollectInput['events'] = [];
   for (const e of rawEvents) {
     if (!isObject(e) || typeof e.type !== 'string' || !EVENT_TYPE_RE.test(e.type)) continue;
-    const data = eventData(e.data);
+    let data = eventData(e.data);
+    if (e.type === 'js_error' && data) data = scrubErrorData(data);
     events.push({
       type: storedEventType(e.type, data),
       ts: eventTs(e.ts, now),

@@ -35,8 +35,10 @@ export type SiteSettings = {
   notify_return_hours?: number;
   bot_threshold?: number;
   link_threshold?: number;
-  /** Stored for snippets and the tracker; the collector does not enforce them. */
+  /** Browser persistence ceiling, also enforced by the collector. */
   persist?: 'localStorage' | 'cookie' | 'none' | 'link';
+  /** Honor browser GPC and DNT signals (default true). */
+  respect_privacy_signals?: boolean;
   link_params?: string;
   opt_out_param?: string;
   sections?: string;
@@ -217,6 +219,7 @@ const SETTING_PARSERS: { [K in keyof SiteSettings]-?: (v: unknown) => SiteSettin
   bot_threshold: (v) => numberIn(v, 1, 100),
   link_threshold: (v) => numberIn(v, 0.05, 1),
   persist: (v) => (v === 'localStorage' || v === 'cookie' || v === 'none' || v === 'link' ? v : undefined),
+  respect_privacy_signals: (v) => (typeof v === 'boolean' ? v : v === 'true' ? true : v === 'false' ? false : undefined),
   link_params: (v) => (typeof v === 'string' && /^[A-Za-z0-9_,-]{1,100}$/.test(v) ? v : undefined),
   opt_out_param: (v) => (typeof v === 'string' && /^[A-Za-z0-9_-]{1,40}$/.test(v) ? v : undefined),
   sections: (v) => (typeof v === 'string' && v.length <= 200 && v.trim() ? v.trim() : undefined),

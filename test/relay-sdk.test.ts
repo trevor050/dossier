@@ -71,6 +71,22 @@ describe('relay SDK', () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
+  it('requests the two UTC salts and keeps forwarding when prior history is absent', async () => {
+    const fetch = vi.fn(async (_url: URL, _opts: RequestInit) => new Response(null, { status: 204 }));
+    vi.stubGlobal('fetch', fetch);
+    const dailySalt = vi.fn((day: string) => day === '2026-03-01' ? Buffer.alloc(32) : null);
+    expect(await createRelay(config({ dailySalt })).forward(body, visitor)).toEqual({ sent: true });
+    expect(dailySalt.mock.calls).toEqual([['2026-03-01'], ['2026-02-28']]);
+    expect(JSON.parse(String(fetch.mock.calls[0]![1].body))).not.toHaveProperty('previousVid');
+
+    const unavailable = createRelay(config({ dailySalt: (day) => {
+      if (day === '2026-02-28') throw new Error('salt store unavailable');
+      return Buffer.alloc(32);
+    } }));
+    expect(await unavailable.forward(body, visitor)).toEqual({ sent: false, reason: 'salt' });
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
   it('drops unknown properties and blocks literal personal addresses in recognized tracker fields', async () => {
     const fetch = vi.fn(async (_url: URL, _opts: RequestInit) => new Response(null, { status: 204 }));
     vi.stubGlobal('fetch', fetch);

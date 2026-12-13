@@ -276,7 +276,9 @@ Put the same script tag on each site, pointing at the shared collector (or at a 
 | `notify_url`, `notify_format`, `notify_return_hours` | `DOSSIER_NOTIFY_*` | Link notifications for this site. Write-only: the dashboard and `site list` show its host, never the URL (topics and tokens are secrets). |
 | `bot_threshold`, `link_threshold` | `BOT_SCORE_THRESHOLD`, `DOSSIER_LINK_THRESHOLD` | |
 | `team` | | Mark the site as a team site ([team exclusion](#team-exclusion)) |
-| `persist`, `link_params`, `opt_out_param`, `sections` | | Recorded for reference and snippets; the tracker still takes these as script options |
+| `persist` | | Native collector privacy ceiling. `none` forces cookieless collection and disables replay. `link` requires a registered link or a linked session for persistent IDs |
+| `respect_privacy_signals` | `true` | Browser collection, replay and chat honor `Sec-GPC: 1` and `DNT: 1` |
+| `link_params`, `opt_out_param`, `sections` | | Recorded for reference and snippets. The tracker takes these as script options |
 
 Dashboard and analytics settings (no environment fallback; JSON values are passed as JSON strings, e.g. `labels='{"page:/":"Home"}'`):
 

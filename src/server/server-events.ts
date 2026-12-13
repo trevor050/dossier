@@ -1,4 +1,5 @@
 import type { DossierConfig } from './config.js';
+import { scrubErrorData } from '../error-scrub.js';
 import type { Db } from './db.js';
 import { HttpError, json, logError, normalizeIp, readJson, text, type RequestContext } from './http.js';
 import { joinSession, type JoinRule } from './join.js';
@@ -74,6 +75,7 @@ export function parseServerEvents(body: unknown, now = Date.now()): Result<Serve
       const encoded = JSON.stringify(e.props);
       if (encoded.length > SERVER_LIMITS.propsBytes) return bad(`props must be at most ${SERVER_LIMITS.propsBytes} bytes of JSON`);
       props = JSON.parse(encoded.replace(/\\u0000/g, '')) as Record<string, unknown>;
+      if (e.name === 'js_error') props = scrubErrorData(props);
     }
     let ip: string | null = null;
     if (e.ip != null) {

@@ -5,6 +5,9 @@
 - Added tracker `transport` and the `@trevor050/dossier/relay` SDK for cookieless collection through a host backend. Relay sites keep raw IPs and prefixes out of storage and disable browser collection, link persistence, replay, fingerprinting and chat capture.
 - Added site path allow and deny rules for every ingest kind.
 - Added hashed, site-scoped `dsr_` read tokens for embedded analytics. Run `dossier migrate` to add the read-token table.
+- Enforced native sites' cookieless and linked privacy modes at the collector and honored GPC and DNT headers by default.
+- Preserved existing cookieless visitors and active sessions across UTC midnight when yesterday's salt is available. Relay salt providers now support a read for yesterday.
+- Scrubbed common personal addresses, tokens and URL parameters from error messages in the tracker and at ingest.
 
 ## 0.5.1
 

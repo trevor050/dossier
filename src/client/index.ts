@@ -1,4 +1,5 @@
 import type { CollectBody, WireEvent, WireSummary } from '../protocol.js';
+import { scrubErrorData } from '../error-scrub.js';
 import { VERSION } from '../version.js';
 import { ActivityClock, DwellCounter } from './clock.js';
 import { watchForms } from './forms.js';
@@ -702,10 +703,11 @@ function start(options: DossierOptions): Dossier {
   if (options.errors !== false) {
     const seenErrors = new Set<string>();
     const reportError = (message: string, data: Record<string, unknown>) => {
-      const key = `${message}|${String(data.source ?? '')}:${String(data.line ?? '')}`;
+      const clean = scrubErrorData({ ...data, message });
+      const key = `${String(clean.message)}|${String(clean.source ?? '')}:${String(clean.line ?? '')}`;
       if (seenErrors.size >= 5 || seenErrors.has(key)) return;
       seenErrors.add(key);
-      track('js_error', { message: trimLong(message, 300), ...data });
+      track('js_error', { ...clean, message: trimLong(clean.message as string, 300) });
     };
     on(window, 'error', (e) => {
       const err = e as ErrorEvent;

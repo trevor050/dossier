@@ -6,6 +6,10 @@ export function utcDay(now = new Date()): string {
   return now.toISOString().slice(0, 10);
 }
 
+export function previousUtcDay(now: Date): string {
+  return utcDay(new Date(now.getTime() - 86_400_000));
+}
+
 /** The default site keys by host for compatibility with the first collector. */
 export function cookielessSiteKey(site: string, host: string): string {
   return site === 'default' ? host : `site:${site}`;
@@ -24,6 +28,17 @@ export function cookielessVid(salt: string, host: string, ip: string, userAgent:
 export function cookielessBucketSid(vid: string, now: Date): string {
   const bucket = Math.floor(now.getTime() / (COOKIELESS_SESSION_GAP_MINUTES * 60_000));
   return `cs_${digest(vid, String(bucket)).slice(0, 24)}`;
+}
+
+export function isCookielessVid(value: unknown): value is string {
+  return typeof value === 'string' && /^cl_[\w-]{24}$/.test(value);
+}
+
+/** Derive both days' candidate IDs. Only the collector knows which visitor already exists. */
+export function cookielessCandidates(salt: string, previousSalt: string | null, key: string, ip: string, ua: string, now: Date) {
+  const vid = cookielessVid(salt, key, ip, ua);
+  const previousVid = previousSalt === null ? null : cookielessVid(previousSalt, key, ip, ua);
+  return { vid, sid: cookielessBucketSid(vid, now), previousVid: previousVid === vid ? null : previousVid };
 }
 
 /** Preserve the page-view nonce's role in rollups without keeping the browser's original ID. */

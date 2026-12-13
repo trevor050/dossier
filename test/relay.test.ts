@@ -99,6 +99,69 @@ describe('relay identity and ingest', () => {
     }
   });
 
+  it('keeps cookieless visitors and active sessions across midnight for native and relay ingestion', async () => {
+    const siteIds = ['rollover-native', 'rollover-relay'];
+    const today = utcDay();
+    const before = new Date(`${today}T23:59:58Z`);
+    const after = new Date(before.getTime() + 4000);
+    const salts = new Map([[today, Buffer.alloc(32, 41)], [utcDay(after), Buffer.alloc(32, 42)]]);
+    for (const id of siteIds) {
+      await createSite(db, { id, hosts: [`${id}.example`], settings: { ip_storage: 'none', ingest: id === 'rollover-relay' ? 'relay' : 'browser' } });
+    }
+    const dailySalt = (day: string) => salts.get(day) ?? null;
+    for (const [day, salt] of salts) {
+      await db.query('INSERT INTO dossier_site_salts(site_id, day, salt) VALUES ($1, $2::date, $3)', [siteIds[0], day, salt.toString('base64url')]);
+    }
+    const serverKey = await issueServerKey(db, 'rollover-relay');
+    const relay = createRelay({ url: endpoint, site: 'rollover-relay', serverKey, dailySalt });
+    const fetch = vi.fn((url: URL, init: RequestInit) => collect(new Request(url, init)));
+    vi.stubGlobal('fetch', fetch);
+    vi.useFakeTimers({ toFake: ['Date'] });
+
+    const ip = '198.51.100.68';
+    const send = async (now: Date, seq: number, address = ip) => {
+      vi.setSystemTime(now);
+      const body = JSON.stringify({ ...track('/'), cookieless: true, events: [{ type: 'visit', seq, ts: now.toISOString() }],
+        summary: { pageview_id: 'rollover-pageview', seq, started_at: before.toISOString(), active_seconds: seq } });
+      const native = await collect(new Request(endpoint, {
+        method: 'POST', body, headers: { origin: 'https://rollover-native.example', 'user-agent': UA, 'accept-language': 'en-US' },
+      }), { ip: address });
+      expect(native.status).toBe(204);
+      expect(await relay.forward(body, { ip: address, userAgent: UA, acceptLanguage: 'en-US', now, enrich: {} })).toEqual({ sent: true });
+      return JSON.parse(String(fetch.mock.calls.at(-1)![1].body));
+    };
+    const sessions = async () => (await db.query<{ site_id: string; sid: string; vid: string; event_count: number; active_seconds: number }>(
+      `SELECT site_id, sid, vid, event_count, active_seconds FROM sessions WHERE site_id=ANY($1::text[]) ORDER BY site_id, started_at`, [siteIds],
+    )).rows;
+
+    const yesterday = await send(before, 1);
+    expect(yesterday.previousVid).toBeUndefined();
+    const first = await sessions();
+    expect(first.map((s) => s.site_id)).toEqual(siteIds);
+    expect(yesterday.ids.vid).toBe(first[1]!.vid);
+    // Use the same logical clock for last activity as the handlers' injected UTC time.
+    await db.query(`UPDATE sessions SET updated_at=$1 WHERE site_id=ANY($2::text[])`, [before.toISOString(), siteIds]);
+    const rollover = await send(after, 2);
+    expect(rollover.previousVid).toBe(yesterday.ids.vid);
+    expect(rollover.ids.vid).not.toBe(yesterday.ids.vid);
+    expect(rollover.ids.net).not.toBe(yesterday.ids.net);
+    expect(await sessions()).toEqual(first.map((s) => ({ ...s, event_count: 2, active_seconds: 2 })));
+
+    const later = new Date(after.getTime() + 31 * 60_000);
+    await db.query(`UPDATE sessions SET updated_at=$1 WHERE site_id=ANY($2::text[])`, [after.toISOString(), siteIds]);
+    await send(later, 3);
+    const resumed = await sessions();
+    for (const original of first) {
+      const rows = resumed.filter((s) => s.site_id === original.site_id);
+      expect(rows.map((s) => s.vid)).toEqual([original.vid, original.vid]);
+      expect(rows[1]!.sid).not.toBe(original.sid);
+    }
+    const stranger = await send(later, 4, '198.51.100.69');
+    expect(stranger.previousVid).toMatch(/^cl_/);
+    expect((await sessions()).find((s) => s.sid === stranger.ids.sid)?.vid).toBe(stranger.ids.vid);
+    expect((await db.query(`SELECT 1 FROM visitors WHERE vid=$1`, [stranger.previousVid])).rows).toEqual([]);
+  });
+
   it('writes cookieless analytics with local ASN enrichment, uses forwarded UA, and never stores or logs IPs or prefixes', async () => {
     const logs = ['log', 'warn', 'error'].map((method) => vi.spyOn(console, method as 'log' | 'warn' | 'error').mockImplementation(() => {}));
     const rawFetch = vi.fn(() => Promise.reject(new Error('Unexpected third-party lookup')));

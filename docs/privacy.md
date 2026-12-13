@@ -10,10 +10,10 @@ The `persist` option ([setup](setup.md#privacy-modes)) decides how much is kept.
 | --- | --- | --- | --- |
 | Cookies | None (except the `optOutCookie`, if you configured one and the visitor opts out) | `dossier_scid` (first-party session cookie); with `'cookie'` also `dossier_vid` (one year); the `optOutCookie` if the visitor opts out | None, apart from an explicit opt-out |
 | localStorage / sessionStorage | Nothing (except the opt-out flag, only if the visitor uses `?dossier=off` or an opt-out parameter, and no `optOutCookie` is configured) | Visitor id, link tag, fingerprint id (if enabled) in localStorage; session id, last activity and the replay decision in sessionStorage | Nothing, apart from an explicit opt-out |
-| Visitor id | `cl_` + a hash of a daily random salt, the site, the IP and the user agent; a new id every UTC day | A random id that lasts until the visitor clears site data | `cl_` derived on the host with a host-owned daily salt |
+| Visitor id | `cl_` + a hash of a daily random salt, the site, the IP and the user agent. Can reuse yesterday's ID for an existing visitor | A random id that lasts until the visitor clears site data | `cl_` derived on the host with a host-owned daily salt. Can reuse yesterday's ID |
 | IP address stored | IPv4 /24 or IPv6 /48 at most (nothing with `DOSSIER_IP_STORAGE=none`) | As set by `DOSSIER_IP_STORAGE`: full by default | None. An optional /24 or /48 is used in memory and discarded |
 | Reverse DNS, IPinfo, ipwho.is | Never | Only if enabled, and only with full IP storage (IPinfo / ipwho.is also with truncated storage, on the network address) | Never |
-| Grouping into people | One day at most; never merged with anyone else | Across days, through the identity graph ([identity.md](identity.md)) | One UTC day at most. No identity linking |
+| Grouping into people | A visit can continue into the following UTC day. No identity graph | Across days, through the identity graph ([identity.md](identity.md)) | A visit can continue into the following UTC day. No identity graph |
 | Session replay, fingerprinting | Always off | Only if you enable them | Off |
 | Events, time per section, scroll depth, pages, referrer, device, approximate location | Stored | Stored | Stored. Network organization and optional country come from relay enrichment |
 | Web vitals, script errors, 404s, form events, chat counts (when enabled) | Stored as events; nothing written to the device | Stored as events | Stored as analytics events when enabled |
@@ -21,23 +21,25 @@ The `persist` option ([setup](setup.md#privacy-modes)) decides how much is kept.
 
 In `'link'` mode a link tag the browser has not kept before makes it a tracked visitor only after the collector confirms the tag is a link you created. Until then, and for good if the tag is unknown, nothing is written to the device and the visit is handled as anonymous (the tag itself is still recorded with that visit).
 
+The collector enforces the site's native `persist` setting even when a browser submits persistent IDs. With `none` it uses cookieless IDs and discards replay. With `link` it requires a registered link or an already linked session for persistent IDs.
+
 ### The opt-in features
 
 | Feature | What is sent | What is never sent |
 | --- | --- | --- |
 | Clicks (always on) | For links, buttons and `[data-track]` elements: the destination host and path, the `data-track` name, and the element's label (its `aria-label`, else its visible text, at most 60 characters) | Anything typed into a form, values of inputs, and any text inside an element marked `data-dossier-private` |
 | `vitals` | Five timing numbers (LCP, INP, CLS, FCP, TTFB) and the page path, once per page load | Anything about page content or the interactions themselves |
-| `errors` (on by default) | The error message (up to 300 characters), the script path without its query string, line and column; at most five per page load | Stack traces, query strings, variable values |
+| `errors` (on by default) | The scrubbed error message (up to 300 characters), the script path without its query or fragment, line and column. At most five per page load | Stack traces, complete URL queries and fragments |
 | `notFound()` / the 404 meta tag | The missing path, and the referring site's host or `internal` | The full referring URL |
 | `forms` | The form's name, the field name that failed validation, and active time before the first field was focused | Any field value |
 | `chat()` | The widget event (click, ready, open, message...), who sent a message, timing | Message text and form fields, unless `chatCapture` is on |
 | `chatCapture` | Message text (up to 2,000 characters) and pre-chat form fields (up to 20, values up to 500 characters), with the page and session they came from | |
 
-Error messages can occasionally contain personal data your code put into them (an email in a validation message, for example). Chat text and pre-chat forms almost always do: name, email and whatever the visitor typed. With `chatCapture` on, mention the chat in your privacy notice, the same way you would for a contact form.
+The tracker and collector mask recognizable email addresses, JWTs, long tokens, IP literals and URL query or fragment values in errors. Keep sensitive values out of error messages even with scrubbing enabled. Chat text and pre-chat forms can contain names, email addresses and anything the visitor typed. With `chatCapture` on, mention the chat in your privacy notice the same way you would for a contact form.
 
 ### The daily salt
 
-For anonymous visitors the collector computes `SHA-256(salt, site, IP, user agent)` and keeps 24 characters of it as the visitor id. "Site" is the page's host on the `default` site (as in 0.3) and the site's id on any other [site](setup.md#sites), and each site has its own salt, so the same browser gets unrelated ids on two sites of one instance. A salt is 32 random bytes, created on the first visit of each UTC day, kept in the `dossier_salts` table (other sites: `dossier_site_salts`) and in memory, and deleted once it is more than a day old. After that, nobody, including you, can recompute which IP and browser produced a stored id or link it to the next day's. The stored id is still a pseudonymous identifier for the duration of your retention settings, and the events stored with it describe what that visitor did.
+For anonymous visitors the collector computes `SHA-256(salt, site, IP, user agent)` and keeps 24 characters of it as the visitor id. The default site uses the page's host, and other sites use their site ID. Each site has its own salt. A salt is 32 random bytes, created on the first visit of each UTC day and stored in `dossier_salts` or `dossier_site_salts`. While yesterday's salt is available, the collector can derive yesterday's ID and reuse an existing visitor and active session. It deletes salts older than yesterday. After deletion, the stored ID remains a pseudonymous identifier for the analytics retention period.
 
 ## Stored in your database
 
@@ -91,7 +93,7 @@ This depends on where you and your visitors are, so take it as orientation, not 
 
 - **Modes**: `persist: 'none'` or `'link'` keeps anonymous visitors' devices untouched; see the table above.
 - **IP storage**: `DOSSIER_IP_STORAGE=truncated` or `none`.
-- **GPC and Do Not Track**: honored by default. A browser sending either is not tracked and no storage is written. Override with `respectPrivacySignals: false` only if you have a reason.
+- **GPC and Do Not Track**: honored by default in the tracker and native collector. The tracker option is `respectPrivacySignals` and the site setting is `respect_privacy_signals`.
 - **Opt-out**: `?dossier=off` on any page stops tracking that browser permanently; `?dossier=on` reverses it. A site can add its own parameters for the same thing (`optOutParams`, e.g. `?isteam` for staff). `optOut()` / `optIn()` from the client package let you build a toggle. This is the one value written to the device in every mode, because the visitor asked for it: a localStorage flag, or, with `optOutCookie`, a first-party cookie (`<name>=1`, one year) that the site's own server can also read and set, for example to keep staff out of analytics.
 - **Replay masking**: every input value is masked; `data-dossier-mask` masks text, `data-dossier-block` excludes an element entirely. Replay is off unless you set a sample rate, and never runs for anonymous visitors.
 - **Fingerprinting**: off unless you set `fingerprint: true`, and never for anonymous visitors.

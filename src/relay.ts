@@ -1,6 +1,6 @@
 import { isIP } from 'node:net';
 import type { decodeIpOrg } from './server/asn.js';
-import { cookielessBucketSid, cookielessSiteKey, cookielessVid, hashNetwork, networkOf, normalizeIp, utcDay } from './server/cookieless-ids.js';
+import { cookielessCandidates, cookielessSiteKey, hashNetwork, networkOf, normalizeIp, previousUtcDay, utcDay } from './server/cookieless-ids.js';
 import { collectPathAllowed, parsePathPolicy, type PathPolicy } from './server/paths.js';
 import { hasPersonalAddress, hasRelayAddressInMetadata, parseRelayEnrichment, record, relayPrefix, relayTrackerBody, type RelayNetwork } from './server/relay-payload.js';
 import { LIMITS, parseCollect } from './server/validate.js';
@@ -11,7 +11,8 @@ export type RelayOptions = {
   url: string | URL;
   serverKey: string | undefined;
   site: string;
-  dailySalt: (utcDay: string) => Buffer | Promise<Buffer>;
+  /** Fetch today's salt and read yesterday's if it exists. Return null for missing history. */
+  dailySalt: (utcDay: string) => Buffer | null | Promise<Buffer | null>;
   timeoutMs?: number;
   paths?: PathPolicy;
   /** Use a local lookup, decoded 0.4 ASN table, or its binary data instead of sending a prefix. */
@@ -80,17 +81,19 @@ export function createRelay(options: RelayOptions): { forward(bodyText: string, 
       });
       const send = async (): Promise<RelayResult> => {
         let salt: string;
+        let previousSalt: string | null;
         try {
-          const bytes = await dailySalt(utcDay(now));
+          const [bytes, previous] = await Promise.all([dailySalt(utcDay(now)), dailySalt(previousUtcDay(now))]);
           if (!Buffer.isBuffer(bytes) || bytes.length !== 32) return { sent: false, reason: 'salt' };
+          if (previous !== null && (!Buffer.isBuffer(previous) || previous.length !== 32)) return { sent: false, reason: 'salt' };
           salt = bytes.toString('base64url');
+          previousSalt = previous?.toString('base64url') ?? null;
         } catch {
           return { sent: false, reason: 'salt' };
         }
         const ua = (meta.userAgent ?? '').slice(0, 500);
         const lang = (meta.acceptLanguage ?? '').slice(0, 200);
-        const vid = cookielessVid(salt, cookielessSiteKey(site, meta.host ?? url!.host), ip, ua);
-        const sid = cookielessBucketSid(vid, now);
+        const { vid, sid, previousVid } = cookielessCandidates(salt, previousSalt, cookielessSiteKey(site, meta.host ?? url!.host), ip, ua, now);
         const net = hashNetwork(salt, network);
         let enrich = parseRelayEnrichment(meta.enrich);
         if (enrich?.prefix) return { sent: false, reason: 'invalid' };
@@ -106,13 +109,14 @@ export function createRelay(options: RelayOptions): { forward(bodyText: string, 
         if (!enrich) return { sent: false, reason: 'invalid' };
         // Forward the tracker envelope with server-derived identity. Discard unknown top-level fields.
         const ids = { vid, sid, net };
-        const body = relayTrackerBody(raw, ids);
+        // Keep the page-view nonce stable while the collector decides whether to reuse an older session.
+        const body = relayTrackerBody(raw, ids, serverKey);
         if (hasPersonalAddress(JSON.stringify(body)) || hasRelayAddressInMetadata(ua, lang, enrich.org)) return { sent: false, reason: 'invalid' };
         if (paths) {
           const projected = parseCollect(body, now.getTime());
           if (!projected.ok || !collectPathAllowed(paths, projected.value)) return { sent: false, reason: 'path' };
         }
-        const wire = JSON.stringify({ site, ids, enrich, ua, lang, body });
+        const wire = JSON.stringify({ site, ids, previousVid: previousVid ?? undefined, enrich, ua, lang, body });
         for (let attempt = 0; attempt < 2; attempt++) {
           if (controller.signal.aborted) return { sent: false, reason: 'timeout' };
           const response = await fetch(url!, {

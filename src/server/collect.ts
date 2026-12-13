@@ -16,8 +16,8 @@ import {
   type Handler,
   type RequestContext,
 } from './http.js';
-import { cookielessSid, cookielessVid, dailySalt } from './cookieless.js';
-import { cookielessSiteKey } from './cookieless-ids.js';
+import { cookielessSid, dailySalt, existingSalt, previousCookielessIds } from './cookieless.js';
+import { cookielessCandidates, cookielessSiteKey, isCookielessVid, previousUtcDay } from './cookieless-ids.js';
 import { storeChatCapture, ingestMessages } from './messages.js';
 import { isTeamNetwork, markTeamNetwork, networkHash, networkOf } from './network.js';
 import { ingestServerEvents } from './server-events.js';
@@ -135,18 +135,33 @@ const relayLimiter = new RateLimiter(1200, 60_000);
 export const CHAT_LINES_PER_MINUTE = 30;
 const chatLimiter = new RateLimiter(CHAT_LINES_PER_MINUTE, 60_000);
 
+// An explicit alias cannot weaken the policy of the site that owns the origin.
+function nativePolicy(...sites: Site[]): 'none' | 'link' | 'normal' {
+  if (sites.some((s) => s.settings.persist === 'none')) return 'none';
+  if (sites.some((s) => s.settings.persist === 'link')) return 'link';
+  return 'normal';
+}
+
+function privacyRequested(req: Request, ...sites: Site[]): boolean {
+  return sites.some((s) => s.settings.respect_privacy_signals !== false) &&
+    (req.headers.get('sec-gpc')?.trim() === '1' || req.headers.get('dnt')?.trim() === '1');
+}
+
+async function linkedSession(db: Db, site: Site, sid: string, vid: string): Promise<boolean> {
+  const { rows } = await db.query(`SELECT 1 FROM sessions WHERE site_id = $1 AND sid = $2 AND vid = $3 AND link_id IS NOT NULL AND cookieless = false`, [site.id, sid, vid]);
+  return rows.length > 0;
+}
+
 /**
- * The collector. One endpoint does three jobs:
- *   GET               -> the tracker script (`?asset=recorder|fingerprint` for lazy chunks)
- *   POST              -> analytics events and session summaries
- *   POST ?kind=replay -> session replay chunks
- *   POST ?kind=chat    -> chat lines from widgets (`chatCapture: true`), stored in the inbox when the site sets `chat_capture`
- *   POST ?kind=server  -> events from a site's backend (bearer server key, see server-events.ts)
- *   POST ?kind=message -> inbox messages (form submissions, chat lines) from a site's backend (server key, see messages.ts)
- *   POST ?kind=relay   -> cookieless analytics from a site's backend (server key)
+ * The collector serves the tracker and its lazy assets on GET, and accepts these POSTs:
+ *   No kind         -> native analytics events and session summaries
+ *   kind=replay     -> session replay chunks
+ *   kind=chat       -> browser chat capture on opted-in sites
+ *   kind=server     -> backend events authenticated by the site's server key
+ *   kind=message    -> backend inbox messages authenticated by the site's server key
+ *   kind=relay      -> cookieless analytics authenticated by the site's server key
  *
- * It does not care where it is mounted: the tracker finds the collector from its own
- * script URL, so a site can proxy any path (e.g. `/a/*`) to it.
+ * The tracker finds the collector from its own script URL, so a site can proxy any path to it.
  */
 export function createCollectHandler(options: CollectOptions = {}): Handler {
   return async (req: Request, ctx?: RequestContext) => {
@@ -205,6 +220,9 @@ export function createCollectHandler(options: CollectOptions = {}): Handler {
     if (!resolution.ok) return text(resolution.reason === 'unknown_site' ? 'Unknown site' : 'Forbidden', 403, cors);
     if (relaySite) return text('Forbidden', 403, cors);
     const site = resolution.site;
+    const sourceSite = source.ok ? source.site : site;
+    if (privacyRequested(req, site, sourceSite)) return empty(204, cors);
+    const policy = nativePolicy(site, sourceSite);
 
     const ip = clientIp(req, ctx);
     if (!limiter.take(ip ?? 'unknown')) return text('Too many requests', 429, cors);
@@ -224,7 +242,9 @@ export function createCollectHandler(options: CollectOptions = {}): Handler {
         // (the counts still arrive as normal `chat` events).
         if (site.settings.chat_capture !== true) return empty(204, cors);
         if (!chatLimiter.take(`${site.id}|${(ip && networkOf(ip)) ?? ip ?? 'unknown'}`)) return text('Too many requests', 429, cors);
-        const stored = await storeChatCapture(db, site, req, ip, parsed.value, await chatSessionId(db, site, req, ip, parsed.value), ctx);
+        const sid = await chatSessionId(db, site, req, ip, parsed.value, policy);
+        const chat = sid !== parsed.value.sid && parsed.value.thread === parsed.value.sid ? { ...parsed.value, thread: sid } : parsed.value;
+        const stored = await storeChatCapture(db, site, req, ip, chat, sid, ctx);
         // A conversation that belongs to another visitor is refused.
         return stored ? empty(204, cors) : text('Conversation belongs to another visitor', 409, cors);
       }
@@ -235,7 +255,8 @@ export function createCollectHandler(options: CollectOptions = {}): Handler {
       const named = record(body)?.site;
       const target = typeof named === 'string' && named && named !== site.id ? resolveSite(req, sites, base, named) : resolution;
       if (!target.ok || target.site.settings.ingest === 'relay') return text('Forbidden', 403, cors);
-      return reply(await ingest(db, target.site, siteConfig(base, target.site), req, body, ip, isReplay, ctx));
+      if (privacyRequested(req, target.site, site, sourceSite)) return empty(204, cors);
+      return reply(await ingest(db, target.site, siteConfig(base, target.site), req, body, ip, isReplay, nativePolicy(target.site, site, sourceSite), ctx));
     } catch (err) {
       if (err instanceof HttpError) return text(err.message, err.status, cors);
       if (err instanceof SchemaNotReadyError) {
@@ -256,8 +277,10 @@ export function createCollectHandler(options: CollectOptions = {}): Handler {
 export async function cookielessIds(db: Db, site: Site, req: Request, ip: string | null, userAgent: string): Promise<{ vid: string; sid: string }> {
   const host = hostFromUrl(req.headers.get('origin')) ?? hostFromUrl(req.headers.get('referer')) ?? req.headers.get('host') ?? hostFromUrl(req.url) ?? '';
   const now = new Date();
-  const vid = cookielessVid(await dailySalt(db, now, site.id), cookielessSiteKey(site.id, host), ip ?? '', userAgent);
-  return { vid, sid: await cookielessSid(db, vid, now) };
+  const salt = await dailySalt(db, now, site.id);
+  const previousSalt = await existingSalt(db, previousUtcDay(now), site.id);
+  const { vid, previousVid } = cookielessCandidates(salt, previousSalt, cookielessSiteKey(site.id, host), ip ?? '', userAgent, now);
+  return await previousCookielessIds(db, site.id, previousVid, now) ?? { vid, sid: await cookielessSid(db, vid, now) };
 }
 
 function rejectPath(kind: Parameters<typeof countPathRejection>[0]): number {
@@ -285,15 +308,19 @@ async function ingestRelay(req: Request, url: URL, db: Db | null): Promise<Respo
     if (wire.site !== site.id) return text('Forbidden', 403);
     const ids = relayIds(wire.ids);
     const enrich = parseRelayEnrichment(wire.enrich);
-    if (!ids || !enrich) return text('Invalid relay identity or enrichment', 400);
-    const parsed = parseRelayCollect(wire.body, ids);
-    if (!parsed.ok) return text(parsed.error, 400);
-    if (!collectPathAllowed(site.settings.paths, parsed.value)) return empty(rejectPath('relay'));
-    if (parsed.value.internal) return empty();
+    const previousVid = wire.previousVid;
+    if (!ids || !enrich || (previousVid !== undefined && !isCookielessVid(previousVid))) return text('Invalid relay identity or enrichment', 400);
     const config = siteConfig(getConfig(), site);
     const relayed = { netHash: ids.net, ua: cleanString(wire.ua, 500) ?? '', lang: cleanString(wire.lang, 200) ?? '', enrich };
     if (hasRelayAddressInMetadata(relayed.ua, relayed.lang, enrich.org)) return text('Personal address in relay metadata', 400);
-    const status = await inTransaction(db, (tx) => storeEvents(tx, site, req, parsed.value, null, config, undefined, relayed));
+    const status = await inTransaction(db, async (tx) => {
+      const previous = await previousCookielessIds(tx, site.id, previousVid ?? null, new Date());
+      const parsed = parseRelayCollect(wire.body, previous ? { ...ids, ...previous } : ids);
+      if (!parsed.ok) throw new HttpError(400, parsed.error);
+      if (!collectPathAllowed(site.settings.paths, parsed.value)) return rejectPath('relay');
+      if (parsed.value.internal) return 204;
+      return storeEvents(tx, site, req, parsed.value, null, config, undefined, relayed);
+    });
     return status == null && record(wire.body)?.link_pending === true ? json({ link: false }) : empty(status ?? 204);
   } catch (err) {
     if (err instanceof HttpError) return text(err.message, err.status);
@@ -309,13 +336,14 @@ async function ingestRelay(req: Request, url: URL, db: Db | null): Promise<Respo
  * browser's own ids are never trusted (they are derived here), and a pending link tag keeps its
  * browser ids only when that session was stored (the tag named a registered link).
  */
-async function chatSessionId(db: Db, site: Site, req: Request, ip: string | null, chat: ChatInput): Promise<string> {
+async function chatSessionId(db: Db, site: Site, req: Request, ip: string | null, chat: ChatInput, policy: ReturnType<typeof nativePolicy>): Promise<string> {
   const userAgent = (req.headers.get('user-agent') ?? '').slice(0, 500);
-  if (chat.linkPending) {
+  if (policy === 'normal' && chat.linkPending) {
     const { rows } = await db.query(`SELECT 1 FROM sessions WHERE sid = $1 AND site_id = $2`, [chat.sid, site.id]);
     if (rows.length) return chat.sid;
   }
-  if (chat.cookieless || chat.linkPending) return (await cookielessIds(db, site, req, ip, userAgent)).sid;
+  if (policy === 'link' && !chat.cookieless && await linkedSession(db, site, chat.sid, chat.vid)) return chat.sid;
+  if (policy !== 'normal' || chat.cookieless || chat.linkPending) return (await cookielessIds(db, site, req, ip, userAgent)).sid;
   return chat.sid;
 }
 
@@ -327,9 +355,10 @@ function ingest(
   body: unknown,
   ip: string | null,
   isReplay: boolean,
+  policy: ReturnType<typeof nativePolicy>,
   ctx?: RequestContext,
 ): Promise<number | CollectResponse> {
-  return isReplay ? ingestReplay(db, site, body, config) : ingestEvents(db, site, req, body, ip, config, ctx);
+  return isReplay ? ingestReplay(db, site, body, config, policy) : ingestEvents(db, site, req, body, ip, config, policy, ctx);
 }
 
 async function ingestEvents(
@@ -339,6 +368,7 @@ async function ingestEvents(
   body: unknown,
   ip: string | null,
   config: DossierConfig,
+  policy: ReturnType<typeof nativePolicy>,
   ctx?: RequestContext,
 ): Promise<number | CollectResponse> {
   const parsed = parseCollect(body);
@@ -351,8 +381,14 @@ async function ingestEvents(
   // this a stored (non-cookieless) visit, and the answer tells the tracker whether to keep its ids.
   let linkAnswer: boolean | null = null;
   if (input.linkPending) {
-    linkAnswer = (await resolveLinkId(db, site.id, input.refTag)) != null;
+    linkAnswer = policy !== 'none' && (await resolveLinkId(db, site.id, input.refTag)) != null;
     input.cookieless = !linkAnswer;
+  }
+  if (policy === 'none') input.cookieless = true;
+  if (policy === 'link' && !input.cookieless && !input.linkPending) {
+    input.cookieless = input.refTag
+      ? (await resolveLinkId(db, site.id, input.refTag)) === null
+      : !await linkedSession(db, site, input.sid, input.vid);
   }
 
   // A cookieless browser stores nothing, so its ids are derived here from a daily salt of
@@ -701,10 +737,12 @@ async function insertEvents(
   );
 }
 
-async function ingestReplay(db: Db, site: Site, body: unknown, config: DossierConfig): Promise<number> {
+async function ingestReplay(db: Db, site: Site, body: unknown, config: DossierConfig, policy: ReturnType<typeof nativePolicy>): Promise<number> {
+  if (policy === 'none') return 204;
   const parsed = parseReplay(body);
   if (!parsed.ok) throw new HttpError(400, parsed.error);
   const { vid, sid, chunkSeq, events } = parsed.value;
+  if (policy === 'link' && !await linkedSession(db, site, sid, vid)) return 204;
   if (!events.length) return 204;
   if (hasPathRules(site.settings.paths)) {
     const pages = events.flatMap((event) => {
