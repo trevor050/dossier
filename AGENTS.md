@@ -1,5 +1,7 @@
 # AGENTS.md
 
+North star: `docs/design/thesis.md`. Before designing any feature: it must be an opt-in module invisible when off (no tab, bytes, queries or routes), contain no consumer-specific names or logic (domain lives in consumer config), keep every consumer contract test green, and be installable by an agent without reading source (schemas, `--json` CLI, docs).
+
 Self-hosted person-level analytics. Package `@trevor050/dossier` (not yet on npm). Reference consumers: a canvas portfolio site (uses `enter/leave` for overlays, `sections: false`) and a self-hosted B2B site (cookieless, outreach, CRM). Private deployment/ops notes live outside this public repo (`~/codeprojects/dossier-private/`).
 
 ## Layout
