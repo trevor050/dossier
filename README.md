@@ -46,6 +46,25 @@ npm run demo        # http://localhost:8787/api/admin, sample site at http://loc
 
 Other ways to run it (plain Node with `npx dossier serve`, Vercel functions, Cloudflare Tunnel and Access) are covered in [docs/self-host.md](docs/self-host.md) and [docs/setup.md](docs/setup.md).
 
+## Presets
+
+A preset sets up a site for one common shape in a single setting: which modules it uses, privacy defaults, dashboard and tracker options.
+
+| Preset | For | Modules |
+| --- | --- | --- |
+| `personal` | A personal site: named links you send to people, heading sections, notifications | none |
+| `business` | A business site: cookieless analytics, inbox, outreach and CRM, alerts | `outreach`, `inbox`, `alerts` |
+| `product` | A product with a backend: relay collection, embedded dashboard, metrics and boards | `relay`, `embed`, `metrics` |
+| `analytics` | Visit analytics only | none |
+
+```bash
+dossier site set my-site preset=personal
+dossier site set my-site 'modules={"replay":true}'   # override one module
+dossier presets personal --json                        # settings, dashboard flags and install snippet
+```
+
+A module that is off is invisible: no tab, no tracker bytes, no queries, and its routes answer 404. Sites without a preset behave exactly as in 0.5.1. See [docs/presets.md](docs/presets.md).
+
 ## Analytics dashboard
 
 Set `DOSSIER_DASHBOARD_PRESET=analytics` to open a traffic report with Inbox and Outreach off. The original `full` preset remains the default. Override either module with `DOSSIER_DASHBOARD_INBOX` or `DOSSIER_DASHBOARD_OUTREACH` (`true` or `false`). These switches change navigation and presentation only. They do not change collection or API permissions.
