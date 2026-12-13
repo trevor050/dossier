@@ -1,4 +1,5 @@
 import type { CollectBody, WireEvent, WireSummary } from '../protocol.js';
+import { scrubErrorData } from '../error-scrub.js';
 import { VERSION } from '../version.js';
 import { ActivityClock, DwellCounter } from './clock.js';
 import { watchForms } from './forms.js';
@@ -23,6 +24,8 @@ export type ReplayOptions = {
 };
 
 export type DossierOptions = {
+  /** Send cookieless analytics through the host. Disables persistent IDs, replay, fingerprinting and chat capture. */
+  transport?: (body: string, meta: { beacon: boolean }) => Promise<{ ok: boolean; json?: unknown } | null>;
   /** Collector URL. Default `/api/collect`. */
   endpoint?: string;
   /** Turn tracking off, e.g. `() => import.meta.env.DEV`. */
@@ -275,11 +278,12 @@ function start(options: DossierOptions): Dossier {
   if (ignored() || isOptedOut() || (options.respectPrivacySignals !== false && privacySignal())) return noop;
 
   // `link` keeps nothing until a named link arrives (now, or on an earlier visit in this browser).
-  const storedTag = safe(() => localStorage.getItem(K.tag), null);
+  const transport = options.transport;
+  const storedTag = transport ? null : safe(() => localStorage.getItem(K.tag), null);
   // A new tag in `link` mode stays in memory until the collector confirms it names a registered
   // link, so a made-up `?to=` value never makes a browser persistent.
-  let pendingLink = options.persist === 'link' && Boolean(params.tag) && !storedTag;
-  const persist = resolvePersist(options.persist, Boolean(storedTag) || (Boolean(params.tag) && !pendingLink));
+  let pendingLink = !transport && options.persist === 'link' && Boolean(params.tag) && !storedTag;
+  const persist = transport ? 'none' : resolvePersist(options.persist, Boolean(storedTag) || (Boolean(params.tag) && !pendingLink));
   let stores = persist !== 'none';
 
   if (params.tag && stores) safe(() => localStorage.setItem(K.tag, params.tag!), undefined);
@@ -439,6 +443,17 @@ function start(options: DossierOptions): Dossier {
     }).catch(() => null);
   }
 
+  async function postAnalytics(body: string, beacon: boolean, asked: boolean) {
+    try {
+      if (transport) return await transport(body, { beacon });
+      const res = await post(endpoint, body, beacon);
+      if (!asked || !res?.ok || !(res.headers.get('content-type') ?? '').includes('json')) return null;
+      return { ok: res.ok, json: await res.json() as unknown };
+    } catch {
+      return null;
+    }
+  }
+
   function send(opts: { summary?: boolean; beacon?: boolean; page?: string } = {}): Promise<void> {
     if (flushTimer) {
       clearTimeout(flushTimer);
@@ -448,9 +463,9 @@ function start(options: DossierOptions): Dossier {
     if (!queue.length && !opts.summary) return Promise.resolve();
     touchSession();
     const asked = pendingLink;
-    const done = post(endpoint, JSON.stringify(payload(Boolean(opts.summary), opts.page)), Boolean(opts.beacon)).then(async (res) => {
-      if (!asked || !pendingLink || !res?.ok || !(res.headers.get('content-type') ?? '').includes('json')) return;
-      const answer = (await res.json().catch(() => null)) as { link?: unknown } | null;
+    const done = postAnalytics(JSON.stringify(payload(Boolean(opts.summary), opts.page)), Boolean(opts.beacon), asked).then((res) => {
+      if (!asked || !pendingLink || !res?.ok) return;
+      const answer = res.json as { link?: unknown } | null;
       if (typeof answer?.link === 'boolean') settleLink(answer.link);
     });
     if (!firstFlush) firstFlush = done;
@@ -688,10 +703,11 @@ function start(options: DossierOptions): Dossier {
   if (options.errors !== false) {
     const seenErrors = new Set<string>();
     const reportError = (message: string, data: Record<string, unknown>) => {
-      const key = `${message}|${String(data.source ?? '')}:${String(data.line ?? '')}`;
+      const clean = scrubErrorData({ ...data, message });
+      const key = `${String(clean.message)}|${String(clean.source ?? '')}:${String(clean.line ?? '')}`;
       if (seenErrors.size >= 5 || seenErrors.has(key)) return;
       seenErrors.add(key);
-      track('js_error', { message: trimLong(message, 300), ...data });
+      track('js_error', { ...clean, message: trimLong(clean.message as string, 300) });
     };
     on(window, 'error', (e) => {
       const err = e as ErrorEvent;
@@ -747,6 +763,7 @@ function start(options: DossierOptions): Dossier {
   function startPageView(previous: string) {
     // The URL has already changed: the outgoing report names the page it is about.
     void send({ summary: true, page: previous });
+    void flushReplay();
     clock = clock.next(now());
     dwell = dwell.next();
     pageviewId = randomId();
@@ -811,7 +828,7 @@ function start(options: DossierOptions): Dossier {
       replayTimer = null;
     }
     if (!replayOn || !replayQueue.length) return Promise.resolve();
-    const body = JSON.stringify({ vid, sid, chunk_seq: replayChunk++, events: replayQueue.splice(0, 2000) });
+    const body = JSON.stringify({ vid, sid, page: viewPath, chunk_seq: replayChunk++, events: replayQueue.splice(0, 2000) });
     return post(replayEndpoint, body, beacon).then((res) => {
       // 413/429: over the per-session budget or unknown session. Stop recording.
       if (res && (res.status === 413 || res.status === 429)) stopReplay();
@@ -873,7 +890,7 @@ function start(options: DossierOptions): Dossier {
     // Text and form fields go to the inbox only when the site asked for it, as their own request.
     const text = typeof e.text === 'string' ? e.text.slice(0, 2000) : undefined;
     const fields = chatFields(e.fields);
-    if (options.chatCapture !== true || (!text && !fields) || isOptedOut()) return;
+    if (transport || options.chatCapture !== true || (!text && !fields) || isOptedOut()) return;
     const body = {
       vid,
       sid: sid!,

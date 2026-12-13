@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Relay and privacy
+
+- Added tracker `transport` and the `@trevor050/dossier/relay` SDK for cookieless collection through a host backend. Relay sites keep raw IPs and prefixes out of storage and disable browser collection, link persistence, replay, fingerprinting and chat capture.
+- Added relay header and fetch hooks for IAM-protected collectors, `X-Dossier-Key` authentication for keyed ingest, and machine-readable relay validation errors.
+- Added site path allow and deny rules for every ingest kind.
+- Added hashed, site-scoped `dsr_` read tokens for embedded analytics. Run `dossier migrate` to add the read-token table.
+- Enforced native sites' cookieless and linked privacy modes at the collector and honored GPC and DNT headers for analytics and replay by default. Opted-in chat messages still reach the inbox. Migration commands report these changes per affected site.
+- Continued cookieless sessions across UTC midnight when yesterday's salt is available and the session was active less than 30 minutes ago. A later visit gets the new day's visitor ID. Relay salt providers now support a read for yesterday.
+- Scrubbed common personal addresses, tokens and URL parameters from error messages in the tracker and at ingest.
+
 ### Embed kit
 
 - **`@trevor050/dossier/embed`**: `mountDossier(element, { site, views, fetcher, theme, navigate?, route?, dashboard? })` mounts the Site surface (`views: ['site']`) or the 0.5.1 analytics preset (`views: ['analytics']`) inside another app, in a shadow root (style isolation in both directions). Every data call goes through the host's `fetcher`, which the host's backend proxies to the admin API with a read token. Theme mode and token overrides map onto the UI's design tokens; the route stays inside the embed or in the host's URL through `navigate`. `dashboard` takes the admin handler's presentation options (`outreach`, `inbox`, `name`, `defaultRange`) from the host instead of page meta tags; outreach UI is off by default. React is bundled; about 126 KB gzipped. See `docs/embed.md`.

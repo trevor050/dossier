@@ -24,6 +24,7 @@ import { crmCommand } from './crm-command.js';
 import { alertsCommand } from './alerts-command.js';
 import { seedDemoOutreach } from '../demo/outreach-seed.js';
 import { VERSION } from '../version.js';
+import { reportPrivacyUpgrade } from './upgrade-notices.js';
 
 const HELP = `dossier ${VERSION}
 
@@ -35,7 +36,7 @@ Commands
   migrate            Create or upgrade the Postgres tables (needs DATABASE_URL)
   demo               Run the dashboard on fake data, no database needed
   serve              Run collector + dashboard + /health as a Node server (needs DATABASE_URL)
-  site               Manage sites: add | list | set | key   (dossier site --help)
+  site               Manage sites: add | list | set | key | token   (dossier site --help)
   links              Manage named links: add | list | rm     (dossier links --help)
   inbox              Form submissions and chats: list | show | rm (dossier inbox --help)
   outreach           Outreach sends: import | list           (dossier outreach --help)
@@ -157,6 +158,7 @@ Next:
       try {
         const applied = await migrate(db, (m) => console.log(`  ${m}`), { concurrently: flag('concurrently') });
         console.log(applied.length ? `Applied ${applied.length} migration(s).` : 'Already up to date.');
+        await reportPrivacyUpgrade(db, console.warn);
       } finally {
         await db.close();
       }
@@ -198,6 +200,7 @@ Next:
         try {
           const applied = await migrate(mdb, (m) => log('info', `migration ${m}`), { concurrently: flag('concurrently') });
           log('info', applied.length ? `applied ${applied.length} migration(s)` : 'schema up to date');
+          await reportPrivacyUpgrade(mdb, (message) => log('warn', message));
         } finally {
           await mdb.close();
         }

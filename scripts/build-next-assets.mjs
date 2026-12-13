@@ -6,15 +6,18 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 const root=join(dirname(fileURLToPath(import.meta.url)),'..');
 const ui=join(root,'ui');
+const npm=(args)=>{
+  const cli=process.env.npm_execpath;
+  const options={cwd:ui,stdio:'inherit'};
+  if(cli) return execFileSync(process.execPath,[cli,...args],options);
+  if(process.platform==='win32') return execFileSync('cmd.exe',['/d','/c','npm',...args],options);
+  return execFileSync('npm',args,options);
+};
 // npm pack --dry-run propagates npm_config_dry_run; dependency preparation must still install.
-// npm is npm.cmd on Windows, which Node only spawns through a shell; npm_execpath (set under npm scripts) avoids that.
-const npm=(args)=>process.env.npm_execpath?.endsWith('.js')
-  ? execFileSync(process.execPath,[process.env.npm_execpath,...args],{cwd:ui,stdio:'inherit'})
-  : execFileSync(process.platform==='win32'?'npm.cmd':'npm',args.map((a)=>process.platform==='win32'?JSON.stringify(a):a),{cwd:ui,stdio:'inherit',shell:process.platform==='win32'});
-if (!existsSync(join(ui,'node_modules/vite'))) npm(['--prefix',ui,'ci','--dry-run=false','--include=dev','--ignore-scripts','--no-audit','--no-fund']);
-npm(['--prefix',ui,'run','build']);
+if (!existsSync(join(ui,'node_modules/vite'))) npm(['ci','--dry-run=false','--include=dev','--ignore-scripts','--no-audit','--no-fund']);
+npm(['run','build']);
 // @trevor050/dossier/embed: the Site surface as an ES module library (React bundled) in dist/embed/.
-npm(['--prefix',ui,'run','build:embed']);
+npm(['run','build:embed']);
 copyFileSync(join(ui,'src/embed/public.d.ts'),join(root,'dist/embed/index.d.ts'));
 const dist=join(ui,'dist');
 const assets={};

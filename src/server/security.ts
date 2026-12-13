@@ -57,7 +57,7 @@ export class RateLimiter {
   ) {}
 
   /** Returns true when the request is allowed. */
-  take(key: string, now = Date.now()): boolean {
+  take(key: string, now = Date.now(), limit = this.limit): boolean {
     const entry = this.hits.get(key);
     if (!entry || now - entry.windowStart >= this.windowMs) {
       if (this.hits.size >= this.maxKeys) this.prune(now);
@@ -65,7 +65,7 @@ export class RateLimiter {
       return true;
     }
     entry.count += 1;
-    return entry.count <= this.limit;
+    return entry.count <= limit;
   }
 
   private prune(now: number) {

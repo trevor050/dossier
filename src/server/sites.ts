@@ -3,6 +3,7 @@ import { parseGoals, type DossierConfig, type IpStorage, type NotifyFormat } fro
 import type { Db } from './db.js';
 import { hostFromUrl } from './http.js';
 import { safeEqual } from './security.js';
+import { parsePathPolicy, type PathPolicy } from './paths.js';
 
 /**
  * Sites
@@ -23,6 +24,9 @@ export const SITE_ID_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
 export type SiteSettings = {
   /** Mark every network that loads this site as a team network for the UTC day (e.g. a staff or demo host). */
   team?: boolean;
+  ingest?: 'browser' | 'relay';
+  paths?: PathPolicy;
+  relay_messages?: boolean;
   ip_storage?: IpStorage;
   /** Same syntax as DOSSIER_GOALS: `name:Label,other`. */
   goals?: string;
@@ -31,8 +35,10 @@ export type SiteSettings = {
   notify_return_hours?: number;
   bot_threshold?: number;
   link_threshold?: number;
-  /** Stored for snippets and the tracker; the collector does not enforce them. */
+  /** Browser persistence ceiling, also enforced by the collector. */
   persist?: 'localStorage' | 'cookie' | 'none' | 'link';
+  /** Honor browser GPC and DNT signals (default true). */
+  respect_privacy_signals?: boolean;
   link_params?: string;
   opt_out_param?: string;
   sections?: string;
@@ -201,6 +207,9 @@ type SiteRow = {
 
 const SETTING_PARSERS: { [K in keyof SiteSettings]-?: (v: unknown) => SiteSettings[K] | undefined } = {
   team: (v) => (typeof v === 'boolean' ? v : v === 'true' ? true : v === 'false' ? false : undefined),
+  ingest: (v) => (v === 'browser' || v === 'relay' ? v : undefined),
+  paths: (v) => parsePathPolicy(parseJson(v)),
+  relay_messages: (v) => (typeof v === 'boolean' ? v : v === 'true' ? true : v === 'false' ? false : undefined),
   ip_storage: (v) => (v === 'full' || v === 'truncated' || v === 'none' ? v : undefined),
   goals: (v) => (typeof v === 'string' && parseGoals(v).length ? v : undefined),
   notify_url: (v) =>
@@ -210,6 +219,7 @@ const SETTING_PARSERS: { [K in keyof SiteSettings]-?: (v: unknown) => SiteSettin
   bot_threshold: (v) => numberIn(v, 1, 100),
   link_threshold: (v) => numberIn(v, 0.05, 1),
   persist: (v) => (v === 'localStorage' || v === 'cookie' || v === 'none' || v === 'link' ? v : undefined),
+  respect_privacy_signals: (v) => (typeof v === 'boolean' ? v : v === 'true' ? true : v === 'false' ? false : undefined),
   link_params: (v) => (typeof v === 'string' && /^[A-Za-z0-9_,-]{1,100}$/.test(v) ? v : undefined),
   opt_out_param: (v) => (typeof v === 'string' && /^[A-Za-z0-9_-]{1,40}$/.test(v) ? v : undefined),
   sections: (v) => (typeof v === 'string' && v.length <= 200 && v.trim() ? v.trim() : undefined),
@@ -399,7 +409,7 @@ export function siteConfig(base: DossierConfig, site: Site | null): DossierConfi
   const s = site.settings;
   return {
     ...base,
-    ...(s.ip_storage ? { ipStorage: s.ip_storage } : {}),
+    ...(s.ingest === 'relay' ? { ipStorage: 'none' as const } : s.ip_storage ? { ipStorage: s.ip_storage } : {}),
     ...(s.goals ? { goals: parseGoals(s.goals) } : {}),
     ...(s.notify_url ? { notifyUrls: s.notify_url.split(/[\s,]+/).filter((u) => /^https?:\/\//i.test(u)) } : {}),
     ...(s.notify_format ? { notifyFormat: s.notify_format } : {}),
@@ -577,7 +587,14 @@ export async function serverKeyInfo(db: Db, siteId: string): Promise<{ exists: b
   return { exists: Boolean(r.server_key_hash), createdAt: at ? (at instanceof Date ? at.toISOString() : String(at)) : null };
 }
 
-/** The site a bearer server key belongs to, or null. Compared by hash, in constant time. */
+/** A dedicated key takes precedence so Authorization can authenticate to the hosting service. */
+export function requestServerKey(req: Request): string | null {
+  const dedicated = req.headers.get('x-dossier-key');
+  if (dedicated !== null) return dedicated.trim() || null;
+  return /^bearer (.+)$/i.exec(req.headers.get('authorization') ?? '')?.[1]?.trim() || null;
+}
+
+/** The site a server key belongs to, or null. Compared by hash, in constant time. */
 export async function siteForServerKey(db: Db, key: string | null): Promise<Site | null> {
   if (!key || !key.startsWith(SERVER_KEY_PREFIX) || key.length > 200) return null;
   const hash = hashServerKey(key);

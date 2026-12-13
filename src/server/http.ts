@@ -1,3 +1,4 @@
+import { normalizeIp } from './cookieless-ids.js';
 import { log } from './log.js';
 
 /** Context the hosting adapter can pass alongside the Web `Request`. */
@@ -14,6 +15,7 @@ export class HttpError extends Error {
   constructor(
     public readonly status: number,
     message: string,
+    public readonly detail?: 'body_json' | 'body_size',
   ) {
     super(message);
   }
@@ -29,14 +31,7 @@ export function clientIp(req: Request, ctx?: RequestContext): string | null {
   return null;
 }
 
-export function normalizeIp(raw: string): string | null {
-  let ip = raw.trim();
-  if (!ip) return null;
-  if (ip.startsWith('::ffff:') && ip.includes('.')) ip = ip.slice(7);
-  if (ip.length > 64) return null;
-  if (!/^[0-9a-fA-F:.]+$/.test(ip)) return null;
-  return ip.toLowerCase();
-}
+export { normalizeIp } from './cookieless-ids.js';
 
 export function hostFromUrl(url: string | null | undefined): string | null {
   if (!url) return null;
@@ -50,7 +45,7 @@ export function hostFromUrl(url: string | null | undefined): string | null {
 /** Read the body as text, refusing anything larger than `maxBytes`. */
 export async function readBody(req: Request, maxBytes: number): Promise<string> {
   const declared = Number(req.headers.get('content-length') ?? '');
-  if (Number.isFinite(declared) && declared > maxBytes) throw new HttpError(413, 'Payload too large');
+  if (Number.isFinite(declared) && declared > maxBytes) throw new HttpError(413, 'Payload too large', 'body_size');
   if (!req.body) return '';
   const reader = req.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -61,7 +56,7 @@ export async function readBody(req: Request, maxBytes: number): Promise<string> 
     size += value.byteLength;
     if (size > maxBytes) {
       await reader.cancel().catch(() => {});
-      throw new HttpError(413, 'Payload too large');
+      throw new HttpError(413, 'Payload too large', 'body_size');
     }
     chunks.push(value);
   }
@@ -74,7 +69,7 @@ export async function readJson(req: Request, maxBytes: number): Promise<unknown>
   try {
     return JSON.parse(raw) as unknown;
   } catch {
-    throw new HttpError(400, 'Invalid JSON');
+    throw new HttpError(400, 'Invalid JSON', 'body_json');
   }
 }
 

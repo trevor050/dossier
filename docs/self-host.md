@@ -8,6 +8,7 @@ Dossier runs anywhere Node 20.19+ and Postgres 14+ run. `dossier serve` is the w
 - [Client IPs behind a proxy](#client-ips-behind-a-proxy)
 - [Same-origin proxying](#same-origin-proxying)
 - [Cloudflare Access](#cloudflare-access)
+- [Isolated instances for relay sites](#isolated-instances-for-relay-sites)
 - [Operations](#operations)
 
 ## Docker Compose with Postgres
@@ -111,6 +112,14 @@ To test Access locally against a stand-in key server on `http://127.0.0.1:<port>
 Signing in through Access also marks your network as a [team network](setup.md#team-exclusion) for the day, so your own browsing of the tracked sites is left out of their numbers.
 
 With `DOSSIER_AUTH=cloudflare-access` alone, the admin token is ignored and the sign-in form is disabled. Keep `token,cloudflare-access` if you want CLI access through the admin API (`dossier links` with `DOSSIER_PUBLIC_URL`), or use the CLI with `DATABASE_URL` instead.
+
+## Isolated instances for relay sites
+
+Put the collector on an address reachable only by the host’s telemetry backend. Give the backend the relay site’s server key and use an HTTPS URL on the private network. The browser uses the host’s existing telemetry endpoint. See [Relay sites](relay.md) for the configuration and wire format.
+
+For a Cloud Run deployment that requires IAM, grant the telemetry backend’s service account `roles/run.invoker` on the Dossier service. Send a Google ID token for the service URL in `Authorization: Bearer <Google ID token>` and the site’s `dsk_` key in `X-Dossier-Key`. This works for relay events, server events, and backend messages. [Relay SDK setup for Cloud Run](relay.md#invoke-a-cloud-run-service-that-requires-iam) · [Cloud Run service-to-service authentication](https://docs.cloud.google.com/run/docs/authenticating/service-to-service)
+
+Keep the admin API private for embedding hosts and issue each site a read token. If humans use the standalone dashboard, protect that entry point with Cloudflare Access. The host backend must have a path to Dossier that accepts its read token without a browser Access login. For admin reads through Cloud Run IAM, send the Google bearer in `X-Serverless-Authorization` and the `dsr_` bearer in `Authorization`. [Cloud Run ID token headers](https://docs.cloud.google.com/run/docs/authenticating/service-to-service)
 
 ## Operations
 

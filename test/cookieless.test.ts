@@ -5,9 +5,11 @@ import { createCollectHandler } from '../src/server/collect.js';
 import { parseGoals } from '../src/server/config.js';
 import { clearSaltCache, cookielessSid, cookielessVid, dailySalt } from '../src/server/cookieless.js';
 import { createPgliteDb, type Db } from '../src/server/db.js';
+import * as enrich from '../src/server/enrich.js';
 import { storedIp, truncateIp } from '../src/server/ipstore.js';
 import { createLink } from '../src/server/links.js';
 import { migrate } from '../src/server/migrations.js';
+import { createSite, updateSite } from '../src/server/sites.js';
 
 const HOST = 'site.example';
 const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
@@ -450,5 +452,101 @@ describe('chat capture (?kind=chat)', () => {
     expect((await chat({ vid: 'mem-vid-chat', sid: 'mem-sid-chat', event: 'message' })).status).toBe(400); // nothing to capture
     expect((await chat({ vid: 'mem-vid-chat', sid: 'mem-sid-chat', event: 'shout', text: 'x' })).status).toBe(400);
     expect((await chat({ sid: 'mem-sid-chat', event: 'message', text: 'x' })).status).toBe(400);
+  });
+});
+
+describe('native site privacy policy', () => {
+  beforeEach(async () => { await db.query(`TRUNCATE messages, message_threads`); });
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    await updateSite(db, 'default', { settings: { persist: null, respect_privacy_signals: null, chat_capture: null } });
+  });
+
+  const request = (kind: string, body: unknown, headers: Record<string, string> = {}) => collect(
+    new Request(`https://${HOST}/api/collect${kind ? `?kind=${kind}` : ''}`, {
+      method: 'POST', headers: { host: HOST, origin: `https://${HOST}`, 'user-agent': UA, ...headers }, body: JSON.stringify(body),
+    }), { ip: '203.0.113.77' },
+  );
+
+  it('forces cookieless identity and blocks replay while retaining opted-in chat', async () => {
+    process.env.DOSSIER_IP_STORAGE = 'full';
+    vi.stubEnv('IPINFO_TOKEN', 'fake-token');
+    const lookupIp = vi.spyOn(enrich, 'lookupIp').mockResolvedValue(null);
+    const lookupPtr = vi.spyOn(enrich, 'lookupPtr').mockResolvedValue(null);
+    await updateSite(db, 'default', { settings: { persist: 'none', chat_capture: true } });
+    const body = pageLoad('/', { cookieless: false, link_pending: true, ref_tag: 'fake' });
+    expect((await request('', body)).status).toBe(200);
+    const { rows } = await db.query<{ sid: string; vid: string; ip: string; cookieless: boolean; session_cookie_id: string | null; fingerprint_id: string | null }>(`SELECT sid, vid, ip, cookieless, session_cookie_id, fingerprint_id FROM sessions`);
+    expect(rows[0]).toMatchObject({ ip: '203.0.113.0', cookieless: true, session_cookie_id: null, fingerprint_id: null });
+    expect(rows[0]!.sid).not.toBe(body.sid);
+    expect((await db.query(`SELECT 1 FROM identity_edges`)).rows).toHaveLength(0);
+    expect((await db.query(`SELECT 1 FROM ptr_cache`)).rows).toHaveLength(0);
+    expect(lookupIp).not.toHaveBeenCalled();
+    expect(lookupPtr).not.toHaveBeenCalled();
+    expect((await request('replay', { vid: rows[0]!.vid, sid: rows[0]!.sid, chunk_seq: 0, events: [{ type: 2 }] })).status).toBe(204);
+    expect((await db.query(`SELECT 1 FROM replay_events`)).rows).toHaveLength(0);
+    expect((await request('chat', { vid: body.vid, sid: body.sid, event: 'message', text: 'Hello' })).status).toBe(204);
+    const messages = await db.query<{ session_id: string }>(`SELECT session_id FROM messages`);
+    expect(messages.rows[0]!.session_id).toBe(rows[0]!.sid);
+  });
+
+  it('only accepts persistent ids in link mode with a registered link or linked session', async () => {
+    await updateSite(db, 'default', { settings: { persist: 'link' } });
+    const forged = pageLoad('/', { cookieless: false, ref_tag: 'unregistered' });
+    await request('', forged);
+    expect((await db.query<{ sid: string }>(`SELECT sid FROM sessions`)).rows[0]!.sid).not.toBe(forged.sid);
+    const link = await createLink(db, 'default', { label: 'Recruiter' });
+    const linked = pageLoad('/', { cookieless: false, ref_tag: link.slug });
+    await request('', linked);
+    await request('', { ...linked, ref_tag: undefined });
+    await request('', { ...linked, ref_tag: 'unregistered' });
+    expect((await db.query(`SELECT 1 FROM sessions WHERE sid = $1 AND link_id = $2 AND cookieless = false`, [linked.sid, link.id])).rows).toHaveLength(1);
+    expect((await db.query(`SELECT event_count FROM sessions WHERE sid = $1`, [linked.sid])).rows).toEqual([{ event_count: 2 }]);
+    expect((await request('replay', { sid: forged.sid, vid: forged.vid, chunk_seq: 0, events: [{ type: 2 }] })).status).toBe(204);
+    expect((await db.query(`SELECT 1 FROM replay_events`)).rows).toHaveLength(0);
+  });
+
+  it('keeps 0.3-style persistent IDs and full IP storage when no site persist ceiling is set', async () => {
+    vi.spyOn(enrich, 'lookupPtr').mockResolvedValue(null);
+    const body = pageLoad('/', { cookieless: undefined });
+    expect((await request('', body)).status).toBe(204);
+    expect((await db.query(`SELECT sid, vid, ip, cookieless FROM sessions`)).rows)
+      .toEqual([{ sid: body.sid, vid: body.vid, ip: '203.0.113.77', cookieless: false }]);
+  });
+
+  it('does not let an explicit default alias weaken the origin owner policy', async () => {
+    await createSite(db, { id: 'privacy-owner', hosts: [HOST], settings: { persist: 'none', respect_privacy_signals: true } });
+    try {
+      await updateSite(db, 'default', { settings: { respect_privacy_signals: false } });
+      const body = pageLoad('/', { site: 'default', cookieless: false });
+      expect((await request('', body, { 'sec-gpc': '1' })).status).toBe(204);
+      expect((await db.query(`SELECT 1 FROM sessions`)).rows).toHaveLength(0);
+      await request('', body);
+      const { rows } = await db.query<{ sid: string; cookieless: boolean }>(`SELECT sid, cookieless FROM sessions`);
+      expect(rows[0]).toMatchObject({ cookieless: true });
+      expect(rows[0]!.sid).not.toBe(body.sid);
+    } finally {
+      await db.query(`DELETE FROM sites WHERE id = 'privacy-owner'`);
+      // updateSite also invalidates the cached site list.
+      await updateSite(db, 'default', { settings: { respect_privacy_signals: null } });
+    }
+  });
+
+  it.each(['sec-gpc', 'dnt'])('honors %s for analytics and replay while accepting opted-in chat', async (header) => {
+    await updateSite(db, 'default', { settings: { chat_capture: true } });
+    const headers = { [header]: '1' };
+    const body = pageLoad('/');
+    expect((await request('', body, headers)).status).toBe(204);
+    expect((await request('replay', { vid: body.vid, sid: body.sid, chunk_seq: 0, events: [{ type: 2 }] }, headers)).status).toBe(204);
+    for (const table of ['visitors', 'sessions', 'events', 'messages', 'replay_events', 'dossier_salts']) {
+      expect((await db.query(`SELECT 1 FROM ${table}`)).rows).toHaveLength(0);
+    }
+    expect((await request('chat', { vid: body.vid, sid: body.sid, event: 'message', text: 'I need help' }, headers)).status).toBe(204);
+    expect((await db.query(`SELECT body FROM messages`)).rows).toEqual([{ body: 'I need help' }]);
+    expect((await db.query(`SELECT 1 FROM sessions`)).rows).toHaveLength(0);
+    await updateSite(db, 'default', { settings: { respect_privacy_signals: false } });
+    expect((await request('', body, headers)).status).toBe(204);
+    expect((await db.query(`SELECT 1 FROM sessions`)).rows).toHaveLength(1);
   });
 });

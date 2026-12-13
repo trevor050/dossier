@@ -1,5 +1,8 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import type { Db } from './db.js';
+import { COOKIELESS_SESSION_GAP_MINUTES, cookielessBucketSid, previousUtcDay, utcDay } from './cookieless-ids.js';
+
+export { cookielessVid, utcDay } from './cookieless-ids.js';
 
 /**
  * Cookieless identity
@@ -18,18 +21,14 @@ import type { Db } from './db.js';
  *
  * The salt is random, kept only in the database and in memory, and replaced every
  * UTC day. Salts older than yesterday are deleted, so after that nobody (including
- * the operator) can recompute which IP and browser produced a stored hash, and the
- * same person gets a new visitor id every day.
+ * the operator) can recompute which IP and browser produced a stored hash. While
+ * yesterday's salt is retained, requests can continue a session still active from that day.
  */
 
-export const COOKIELESS_SESSION_GAP_MINUTES = 30;
+export { COOKIELESS_SESSION_GAP_MINUTES } from './cookieless-ids.js';
 const SALT_KEEP_DAYS = 1;
 
 const cache = new Map<string, string>();
-
-export function utcDay(now = new Date()): string {
-  return now.toISOString().slice(0, 10);
-}
 
 /** Salt scope for instance-wide network hashes (team networks, server event joins). Not a valid site id. */
 export const NETWORK_SALT_SCOPE = '_network';
@@ -58,7 +57,8 @@ export async function dailySalt(db: Db, now = new Date(), scope = 'default'): Pr
   const salt = created[0]?.salt ?? (await readSalt(db, day, scope));
   if (!salt) throw new Error('could not create the daily salt');
   // Hold at most the last two days in memory (server events may be hashed for yesterday).
-  for (const k of cache.keys()) if (!k.endsWith(day) && !k.endsWith(utcDay(new Date(now.getTime() - 86_400_000)))) cache.delete(k);
+  const yesterday = previousUtcDay(now);
+  for (const k of cache.keys()) if (!k.endsWith(day) && !k.endsWith(yesterday)) cache.delete(k);
   cache.set(key, salt);
   return salt;
 }
@@ -90,13 +90,18 @@ export function clearSaltCache(): void {
   cache.clear();
 }
 
-function digest(...parts: string[]): string {
-  return createHash('sha256').update(parts.join('\u0000')).digest('base64url');
-}
-
-/** Visitor id for a cookieless visit. Prefixed so it can never collide with a browser-made id. */
-export function cookielessVid(salt: string, host: string, ip: string, userAgent: string): string {
-  return `cl_${digest(salt, host.toLowerCase(), ip, userAgent).slice(0, 24)}`;
+/** Find an active session for a visitor, including a candidate from yesterday's salt. */
+export async function activeCookielessSid(db: Db, vid: string, now: Date, siteId?: string): Promise<string | null> {
+  const activeAfter = new Date(now.getTime() - COOKIELESS_SESSION_GAP_MINUTES * 60_000);
+  // Relay IDs come from an authenticated host, so also verify the session's owner and privacy mode.
+  const { rows } = await db.query<{ sid: string }>(
+    `SELECT sid FROM sessions
+      WHERE vid = $1 AND updated_at > $2::timestamptz
+        AND ($3::text IS NULL OR (site_id = $3 AND cookieless))
+      ORDER BY updated_at DESC, sid LIMIT 1`,
+    [vid, activeAfter.toISOString(), siteId ?? null],
+  );
+  return rows[0]?.sid ?? null;
 }
 
 /**
@@ -104,15 +109,6 @@ export function cookielessVid(salt: string, host: string, ip: string, userAgent:
  * new id. A new id is a function of the visitor and the half-hour bucket, so two
  * requests racing to open the same session agree on it.
  */
-export async function cookielessSid(db: Db, vid: string, now = new Date()): Promise<string> {
-  // Cookieless vids are per site (salted per site), so this lookup cannot cross sites.
-  const { rows } = await db.query<{ sid: string }>(
-    `SELECT sid FROM sessions
-      WHERE vid = $1 AND updated_at > NOW() - ($2::int * INTERVAL '1 minute')
-      ORDER BY updated_at DESC LIMIT 1`,
-    [vid, COOKIELESS_SESSION_GAP_MINUTES],
-  );
-  if (rows[0]) return rows[0].sid;
-  const bucket = Math.floor(now.getTime() / (COOKIELESS_SESSION_GAP_MINUTES * 60_000));
-  return `cs_${digest(vid, String(bucket)).slice(0, 24)}`;
+export async function cookielessSid(db: Db, vid: string, now = new Date(), opts: { siteId?: string; fallbackSid?: string } = {}): Promise<string> {
+  return await activeCookielessSid(db, vid, now, opts.siteId) ?? opts.fallbackSid ?? cookielessBucketSid(vid, now);
 }

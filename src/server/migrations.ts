@@ -880,6 +880,15 @@ export const MIGRATIONS: Migration[] = [
       FOR EACH STATEMENT EXECUTE FUNCTION dossier_immutable_prospect_event();
   `},
 
+  {id:20,name:'site-read-tokens',sql:`
+    CREATE TABLE IF NOT EXISTS site_read_tokens (
+      site_id TEXT PRIMARY KEY REFERENCES sites(id) ON DELETE CASCADE,
+      token_hash TEXT NOT NULL UNIQUE,
+      label TEXT NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+  `},
+
 ];
 
 export const LATEST_MIGRATION = MIGRATIONS[MIGRATIONS.length - 1]!.id;

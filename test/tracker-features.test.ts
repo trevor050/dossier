@@ -153,6 +153,15 @@ describe('errors', () => {
   const fire = (message: string, filename = '', lineno = 0) =>
     window.dispatchEvent(new ErrorEvent('error', { message, filename, lineno, colno: 7 }));
 
+  it('scrubs errors before sending and groups reports by their sanitized message', async () => {
+    start();
+    fire('Failed for alice@example.test from 192.0.2.5', 'https://cdn.example/app.js?token=secret', 3);
+    fire('Failed for bob@example.test from 192.0.2.6', 'https://cdn.example/app.js?token=other', 3);
+    await handle!.flush();
+    expect(events('js_error')).toHaveLength(1);
+    expect(events('js_error')[0]!.data).toEqual({ message: 'Failed for [email] from [ip]', source: 'https://cdn.example/app.js', line: 3, col: 7 });
+  });
+
   it('reports message and file:line without the query, deduped and capped at 5 per page', async () => {
     start();
     fire('boom', `${location.origin}/_next/app.js?token=secret`, 12);

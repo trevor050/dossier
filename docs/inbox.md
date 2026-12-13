@@ -142,7 +142,7 @@ initDossier({ endpoint: '/a/collect', chatCapture: true });
 // then dossier.chat({ event: 'message', from: 'visitor', text }) etc., see setup.md#chat-widgets
 ```
 
-Lines are stored only when both are on; otherwise the collector discards the text (the counts still arrive as `chat_*` events). Each site and network (IPv4 address or IPv6 /64) can store at most 30 lines a minute. The conversation is the widget's `thread` when you pass one, else the visitor's session. For anonymous (cookieless) visitors the collector derives the session itself and never trusts ids from the browser.
+Lines are stored only when both are on. The collector accepts these messages even with a GPC or DNT header. Chat analytics events (`chat_*`) follow the analytics privacy setting. Each site and network (IPv4 address or IPv6 /64) can store at most 30 lines a minute. The conversation is the widget's `thread` when you pass one, else the visitor's session. For anonymous (cookieless) visitors the collector derives the session itself and never trusts ids from the browser.
 
 Anyone can post to a browser endpoint, so captured lines are treated as unverified:
 
