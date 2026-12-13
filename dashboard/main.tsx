@@ -6,6 +6,7 @@ import { allStrips, allViews, viewFor, type RangeKey, type SiteInfo, type Status
 import { go, hv, link, useHash } from './state.js';
 import { SEGMENT_LABELS, SegmentSelect } from './segments.js';
 import { dashboard } from './config.js';
+import { classicDestination } from './deep-links.js';
 import './views/index.js';
 
 const allowedView = (id: string) => (dashboard.inbox || id !== 'inbox') && (dashboard.outreach || !['prospects', 'campaigns', 'accounts'].includes(id));
@@ -93,8 +94,10 @@ function Login({ onDone }: { onDone: () => void }) {
       await post('login', { token });
       const status = await api<Status>('status');
       if (!status.authed) { setError('Sign-in succeeded, but the session cookie was not saved. Check your browser cookie settings.'); return; }
-      if (new URLSearchParams(location.search).get('ui') !== 'classic') location.reload();
-      else onDone();
+      const legacy = classicDestination(new URL(location.href));
+      if (legacy) location.replace(legacy.href);
+      else if (new URLSearchParams(location.search).get('ui') === 'classic') onDone();
+      else location.reload();
     } catch (err) {
       const code = err instanceof ApiError ? err.code : 'error';
       setError(code === 'too_many_attempts' ? 'Too many attempts. Wait a few minutes.'

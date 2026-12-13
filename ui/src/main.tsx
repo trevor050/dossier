@@ -13,6 +13,7 @@ import { Site } from './views/Site';
 import { Inbox } from './views/Inbox';
 import { Outreach } from './views/Outreach';
 import { Today } from './views/Today';
+import { classicDestination } from '../../dashboard/deep-links';
 import './styles.css';
 
 try {
@@ -68,12 +69,16 @@ function DashboardApp({ counts }: { counts: Partial<Record<string, number>> }) {
   return <Shell counts={counts}>{view}</Shell>;
 }
 
-if (fixtureMode === 'off' && dashboard.outreach) loadAccessIdentity();
-
-createRoot(document.getElementById('root')!).render(
-  <StrictMode>
-    <QueryClientProvider client={client}>
-      <App />
-    </QueryClientProvider>
-  </StrictMode>,
-);
+const legacy = classicDestination(new URL(location.href));
+if (legacy && fixtureMode === 'off') {
+  location.replace(legacy.href);
+} else {
+  if (fixtureMode === 'off' && dashboard.outreach) loadAccessIdentity();
+  createRoot(document.getElementById('root')!).render(
+    <StrictMode>
+      <QueryClientProvider client={client}>
+        <App />
+      </QueryClientProvider>
+    </StrictMode>,
+  );
+}

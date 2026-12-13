@@ -147,7 +147,7 @@ export function Site({ section }: { section: string | undefined }) {
       {lens === 'target' && data.visits.data && <TargetNote n={data.visits.data.total} />}
 
       {sec === 'raw' ? (
-        <Explore section={route.query.get('t') ?? 'sources'} embedded />
+        <Explore section={route.query.get('t') ?? 'sources'} embedded siteRange={range} />
       ) : analytics && (sec === 'overview' || sec === 'audience' || sec === 'signals') ? (
         <Analytics section={sec} range={range} key={sec + range} />
       ) : analytics && sec === 'visits' ? (
