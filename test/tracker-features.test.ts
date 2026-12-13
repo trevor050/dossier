@@ -104,6 +104,7 @@ describe('vitals', () => {
   it('sends LCP, INP, CLS, FCP and TTFB once per page load, when the page is first hidden', async () => {
     setUrl('/pricing');
     start({ vitals: true });
+    await vi.dynamicImportSettled(); // the vitals module loads lazily; its observers exist once it has
     FakeObserver.emit('paint', [{ name: 'first-contentful-paint', startTime: 410.6 }]);
     FakeObserver.emit('largest-contentful-paint', [{ startTime: 900 }, { startTime: 1250.2 }]);
     FakeObserver.emit('layout-shift', [

@@ -1,7 +1,12 @@
 /**
  * Core Web Vitals for one page load, measured with the browser's own PerformanceObserver
  * (no library). The tracker reads them once, when the page is first hidden or closed.
+ *
+ * Lazy tracker module (`vitals: true`). Observers use `buffered: true` and `read()` drains
+ * `takeRecords()`, so loading late, even after the page was hidden, loses nothing.
  */
+import { safe } from '../util.js';
+import type { Track } from './types.js';
 
 export type Vitals = {
   /** Largest Contentful Paint, ms. */
@@ -28,13 +33,13 @@ type EventEntry = PerformanceEntry & { interactionId?: number };
 export function watchVitals(): VitalsWatcher {
   const PO = typeof PerformanceObserver === 'function' ? PerformanceObserver : undefined;
   const raw: Vitals = {};
-  const observers: PerformanceObserver[] = [];
+  const observers: Array<[PerformanceObserver, (entries: PerformanceEntry[]) => void]> = [];
   const observe = (type: string, onEntries: (entries: PerformanceEntry[]) => void, extra: Record<string, unknown> = {}) => {
     if (!PO) return;
     try {
       const po = new PO((list) => onEntries(list.getEntries()));
       po.observe({ type, buffered: true, ...extra } as PerformanceObserverInit);
-      observers.push(po);
+      observers.push([po, onEntries]);
     } catch {
       /* entry type not supported */
     }
@@ -100,6 +105,11 @@ export function watchVitals(): VitalsWatcher {
 
   return {
     read() {
+      // Entries the browser has queued but not delivered yet (buffered ones right after observe()).
+      for (const [po, onEntries] of observers) {
+        const pending = safe(() => po.takeRecords?.() ?? [], [] as PerformanceEntry[]);
+        if (pending.length) onEntries(pending);
+      }
       const out: Vitals = {};
       for (const k of ['lcp', 'inp', 'fcp', 'ttfb'] as const) {
         const v = raw[k];
@@ -109,7 +119,7 @@ export function watchVitals(): VitalsWatcher {
       return Object.keys(out).length ? out : null;
     },
     stop() {
-      for (const po of observers.splice(0)) {
+      for (const [po] of observers.splice(0)) {
         try {
           po.disconnect();
         } catch {
@@ -117,5 +127,25 @@ export function watchVitals(): VitalsWatcher {
         }
       }
     },
+  };
+}
+
+/**
+ * The vitals module: starts measuring now, and returns `flush(at)`, which reports `web_vitals`
+ * for the landing page once (the first time anything was measured), and `stop()`.
+ */
+export function vitals(track: Track, path: string | undefined): { flush(at: number): void; stop(): void } {
+  const watcher = safe(() => watchVitals(), null);
+  let sent = false;
+  return {
+    flush(at) {
+      if (!watcher || sent) return;
+      const values = watcher.read();
+      if (!values) return;
+      sent = true;
+      watcher.stop();
+      track('web_vitals', { ...values, path }, at);
+    },
+    stop: () => watcher?.stop(),
   };
 }

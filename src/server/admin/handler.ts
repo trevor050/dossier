@@ -16,7 +16,8 @@ import { ACCESS_HEADER, AccessError, defaultJwks, verifyAccessJwt, type JwksCach
 import { createLink, deleteLink, updateLink } from '../links.js';
 import { assertSchemaReady, SchemaNotReadyError } from '../migrations.js';
 import { markTeamNetwork, networkHash } from '../network.js';
-import { DEFAULT_SITE, loadSites, siteConfig, type Site } from '../sites.js';
+import { DEFAULT_SITE, loadSites, siteConfig, siteModules, type Site } from '../sites.js';
+import { presetFor, type ModuleName, type Modules } from '../../presets.js';
 import { deleteVisitors, getSettings, pruneExpired, updateSettings } from '../retention.js';
 import { RateLimiter, readCookie, safeEqual, SESSION_COOKIE, SESSION_TTL_SECONDS, signSession, verifySession } from '../security.js';
 import * as api from './api.js';
@@ -79,12 +80,53 @@ const PAGE_HEADERS = {
 };
 
 type DashboardConfig = { name?: string; defaultRange?: string; preset: 'full' | 'analytics'; outreach: boolean; inbox: boolean };
+/** Instance dashboard options as given (unset values stay undefined so a site preset can fill them). */
+type DashboardRequest = { name?: string; defaultRange?: string; preset?: 'full' | 'analytics'; outreach?: boolean; inbox?: boolean };
 
-function dashboardConfig(options: AdminOptions['dashboard']): DashboardConfig {
+function dashboardRequest(options: AdminOptions['dashboard']): DashboardRequest {
   const requested = options?.preset ?? process.env.DOSSIER_DASHBOARD_PRESET;
-  const preset = requested === 'analytics' ? 'analytics' : 'full';
   const flag = (value: string | undefined): boolean | undefined => value === 'true' || value === '1' ? true : value === 'false' || value === '0' ? false : undefined;
-  return { preset, name: options?.name, defaultRange: options?.defaultRange, outreach: options?.outreach ?? flag(process.env.DOSSIER_DASHBOARD_OUTREACH) ?? (preset === 'full'), inbox: options?.inbox ?? flag(process.env.DOSSIER_DASHBOARD_INBOX) ?? (preset === 'full') };
+  return {
+    name: options?.name,
+    defaultRange: options?.defaultRange,
+    preset: requested === 'analytics' ? 'analytics' : requested === 'full' ? 'full' : undefined,
+    outreach: options?.outreach ?? flag(process.env.DOSSIER_DASHBOARD_OUTREACH),
+    inbox: options?.inbox ?? flag(process.env.DOSSIER_DASHBOARD_INBOX),
+  };
+}
+
+/**
+ * The dashboard flags for one site: explicit instance options win, then the site's preset, then the
+ * 0.5.1 defaults (`full`, outreach and inbox on). A module that is off for the site never shows.
+ */
+function dashboardConfig(request: DashboardRequest, site?: Pick<Site, 'settings'> | null): DashboardConfig {
+  // An explicit instance preset brings its own defaults: the site preset's flags only fill in when
+  // the instance names no preset.
+  const preset = site && !request.preset ? presetFor(site.settings.preset)?.dashboard : undefined;
+  const kind = request.preset ?? preset?.preset ?? 'full';
+  const modules: Modules | null = site ? siteModules(site) : null;
+  return {
+    preset: kind,
+    name: request.name,
+    defaultRange: request.defaultRange,
+    outreach: (request.outreach ?? preset?.outreach ?? kind === 'full') && (modules?.outreach ?? true),
+    inbox: (request.inbox ?? preset?.inbox ?? kind === 'full') && (modules?.inbox ?? true),
+  };
+}
+
+/** Admin routes that belong to a module: they answer 404 when the module is off for the site. */
+const MODULE_ROUTES: Array<[ModuleName, readonly string[]]> = [
+  ['outreach', [...OUTREACH_GET_ROUTES, ...OUTREACH_POST_ROUTES, 'outreach.graph', 'waves', 'org']],
+  ['inbox', ['inbox', 'inbox_item', 'inbox_badge', 'inbox_delete']],
+  ['alerts', [...ALERT_GET_ROUTES, ...ALERT_POST_ROUTES]],
+  ['replay', ['replay']],
+];
+
+/** The module that serves `route` and is off for this site, if any. Today's tasks need outreach or the inbox. */
+export function offModuleFor(route: string, modules: Modules): ModuleName | null {
+  for (const [name, routes] of MODULE_ROUTES) if (routes.includes(route) && !modules[name]) return name;
+  if ((route === 'tasks' || route === 'task') && !modules.outreach && !modules.inbox) return 'outreach';
+  return null;
 }
 
 function dashboardMeta(config: DashboardConfig): string {
@@ -222,8 +264,11 @@ function strArray(v: unknown, max = 100): string[] {
   return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && x.length <= 128).slice(0, max) : [];
 }
 
-async function sitesWithSends(db: Db): Promise<Set<string>> {
-  const { rows } = await db.query<{ site_id: string }>(`SELECT DISTINCT site_id FROM sends`);
+/** Sites with outreach sends. Only sites with the outreach module on are looked up (no query when none is). */
+async function sitesWithSends(db: Db, sites: Site[]): Promise<Set<string>> {
+  const ids = sites.filter((s) => siteModules(s).outreach).map((s) => s.id);
+  if (!ids.length) return new Set();
+  const { rows } = await db.query<{ site_id: string }>(`SELECT DISTINCT site_id FROM sends WHERE site_id = ANY($1::text[])`, [ids]);
   return new Set(rows.map((r) => r.site_id));
 }
 
@@ -239,12 +284,16 @@ function publicSite(s: Site, outreach: ReadonlySet<string> = new Set()) {
     link_param: s.settings.link_params?.split(',')[0]?.trim() || 'to',
     // Has outreach sends: the dashboard shows Prospects and Campaigns.
     outreach: outreach.has(s.id),
+    preset: s.settings.preset ?? null,
+    // Modules on for this site; the dashboards hide tabs of modules that are off.
+    modules: siteModules(s),
   };
 }
 
 export function createAdminHandler(options: AdminOptions = {}): Handler {
   const demo = options.demo === true;
-  const dashboard = dashboardConfig(options.dashboard);
+  const dashboardOptions = dashboardRequest(options.dashboard);
+  const dashboard = dashboardConfig(dashboardOptions);
   const jwks = options.jwks ?? defaultJwks;
   return async (req: Request, ctx?: RequestContext) => {
     const url = new URL(req.url, 'http://localhost');
@@ -259,6 +308,9 @@ export function createAdminHandler(options: AdminOptions = {}): Handler {
         await assertSchemaReady(tokenDb);
         const token = await lookupReadToken(tokenDb, bearer);
         if (!token) return json({ error: 'forbidden' }, { status: 403 });
+        // Read tokens exist for embedding hosts: a site with the embed module off has no read-token API.
+        const tokenSite = (await loadSites(tokenDb)).find((s) => s.id === token.siteId);
+        if (!tokenSite || !siteModules(tokenSite).embed) return json({ error: 'not_found', module: 'embed' }, { status: 404 });
         readAuth = { ok: true, via: 'read-token', email: `read-token:${token.label}`, siteId: token.siteId };
         const route = url.searchParams.get('api');
         const allowed = route !== null && READ_TOKEN_ROUTES.has(route);
@@ -298,7 +350,22 @@ export function createAdminHandler(options: AdminOptions = {}): Handler {
       // Signed-out requests get the classic page, which carries the sign-in form.
       if (url.searchParams.get('ui') === 'classic') return page(demo, dashboard);
       const auth = await authenticate(req,getConfig(),demo,jwks);
-      return auth.ok ? new Response(NEXT_HTML.replace('<head>',() => '<head>'+dashboardMeta(dashboard)+'<meta name="dossier-default-site" content="'+(process.env.DOSSIER_DEFAULT_SITE??'default').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';')+'">'),{headers:{...PAGE_HEADERS,'content-type':'text/html; charset=utf-8'}}) : page(demo, dashboard);
+      if (!auth.ok) return page(demo, dashboard);
+      // The React app shows one site per page load (`?site=`, else the default site): its tabs follow that site's modules.
+      const pageSiteId = url.searchParams.get('site') ?? process.env.DOSSIER_DEFAULT_SITE ?? DEFAULT_SITE;
+      const pageDb = options.db ?? getDb();
+      let pageSite: Site | null = null;
+      if (pageDb) {
+        try {
+          await assertSchemaReady(pageDb);
+          pageSite = (await loadSites(pageDb)).find((s) => s.id === pageSiteId) ?? null;
+        } catch {
+          // The data routes report schema and database problems.
+        }
+      }
+      const siteDashboard = dashboardConfig(dashboardOptions, pageSite);
+      const defaultSite = (process.env.DOSSIER_DEFAULT_SITE??'default').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+      return new Response(NEXT_HTML.replace('<head>',() => '<head>'+dashboardMeta(siteDashboard)+'<meta name="dossier-default-site" content="'+defaultSite+'">'),{headers:{...PAGE_HEADERS,'content-type':'text/html; charset=utf-8'}});
     }
 
     const base = getConfig();
@@ -311,8 +378,9 @@ export function createAdminHandler(options: AdminOptions = {}): Handler {
         if (auth.ok && db) {
           try {
             await assertSchemaReady(db);
-            const withSends = await sitesWithSends(db);
-            sites = (await loadSites(db)).map((s) => publicSite(s, withSends));
+            const all = await loadSites(db);
+            const withSends = await sitesWithSends(db, all);
+            sites = all.map((s) => publicSite(s, withSends));
           } catch {
             // reported by the data routes
           }
@@ -379,6 +447,8 @@ export function createAdminHandler(options: AdminOptions = {}): Handler {
       };
       const config = siteConfig(base, site);
       const scope = { siteId, includeStaff: url.searchParams.get('staff') === '1' };
+      const off = offModuleFor(route, siteModules(site));
+      if (off) return json({ error: 'not_found', module: off, hint: `The ${off} module is off for site "${siteId}" (site settings preset/modules).` }, { status: 404 });
 
       if (req.method === 'GET' && OUTREACH_GET_ROUTES.includes(route)) {
         try {
@@ -529,8 +599,9 @@ export function createAdminHandler(options: AdminOptions = {}): Handler {
           case 'settings':
             return json(await api.settings(db, config, site));
           case 'sites': {
-            const withSends = await sitesWithSends(db);
-            return json({ sites: (await loadSites(db)).filter((s) => !readAuth || s.id === readAuth.siteId).map((s) => publicSite(s, withSends)) });
+            const all = (await loadSites(db)).filter((s) => !readAuth || s.id === readAuth.siteId);
+            const withSends = await sitesWithSends(db, all);
+            return json({ sites: all.map((s) => publicSite(s, withSends)) });
           }
           case 'links':
             return json({ links: await api.links(db, siteId) });
@@ -634,7 +705,7 @@ export function createAdminHandler(options: AdminOptions = {}): Handler {
         case 'delete':
           return json(await deleteVisitors(db, await siteVids()));
         case 'prune':
-          return json(await pruneExpired(db, await getSettings(db), 5000));
+          return json(await pruneExpired(db, await getSettings(db), 5000, { offModules: true }));
         case 'inbox_delete': {
           const key = typeof body.key === 'string' && body.key.length <= 200 ? body.key : null;
           const visitor = typeof body.visitor === 'string' && body.visitor.length <= 128 ? body.visitor : null;

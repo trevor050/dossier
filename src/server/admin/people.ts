@@ -5,6 +5,7 @@ import { clusterVisitors, loadEdges, resolveLinks, type Link } from '../identity
 import { makeDisplayName } from '../names.js';
 import { mergeDwell, rollupPageViews, type PageViewRow } from '../rollup.js';
 import { sessionScope } from '../scope.js';
+import { loadSites, moduleOn } from '../sites.js';
 
 export { mergeDwell };
 
@@ -168,11 +169,14 @@ export async function loadSessions(db: Db, opts: LoadSessionsOptions): Promise<S
     's',
     2,
   );
+  // Replay rows are only looked at for sites whose replay module is on.
+  const site = (await loadSites(db)).find((x) => x.id === (opts.siteId ?? 'default'));
+  const hasReplay = !site || moduleOn(site, 'replay') ? '(s.replay_bytes > 0 OR EXISTS (SELECT 1 FROM replay_events r WHERE r.sid = s.sid))' : 'false';
   const { rows } = await db.query<Record<string, unknown>>(
     `SELECT s.sid, s.vid, s.started_at, s.ended_at, s.active_seconds, s.session_seconds, s.interactions, s.page, s.pages,
             s.sections, s.overlays, s.max_scroll_pct, s.referrer, s.ref_tag, s.link_id, s.geo, s.ipinfo, s.ptr, s.ip,
             s.device, s.user_agent, s.is_mobile, COALESCE(s.is_bot, false) AS is_bot, COALESCE(s.bot_score, 0) AS bot_score,
-            s.bot_reasons, COALESCE(s.cookieless, false) AS cookieless, (s.replay_bytes > 0 OR EXISTS (SELECT 1 FROM replay_events r WHERE r.sid = s.sid)) AS has_replay,
+            s.bot_reasons, COALESCE(s.cookieless, false) AS cookieless, ${hasReplay} AS has_replay,
             s.staff, v.label, v.display_name
        FROM sessions s JOIN visitors v ON v.vid = s.vid
       WHERE ${scope.where}

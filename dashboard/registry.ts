@@ -36,6 +36,10 @@ export type SiteInfo = {
   link_param?: string;
   /** The site has outreach sends (Prospects and Campaigns tabs). */
   outreach?: boolean;
+  /** The site's preset (src/presets.ts), or null for a 0.5.1 site. */
+  preset?: string | null;
+  /** Modules on for the site. Tabs of modules that are off are hidden. */
+  modules?: Partial<Record<'outreach' | 'inbox' | 'alerts' | 'replay' | 'relay' | 'embed' | 'metrics', boolean>>;
 };
 
 export type Status = {

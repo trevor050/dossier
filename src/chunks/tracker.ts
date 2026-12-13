@@ -4,14 +4,28 @@
  *   <script defer src="/api/collect" data-replay="0.25"></script>
  *
  * The collector URL is taken from the script's own src. Options come from data attributes.
+ * Imports the core, not `client/index.ts`: an IIFE bundle would inline that file's dynamic
+ * imports. Optional modules load as `<collector>?asset=<name>` chunks (`src/chunks/<name>.ts`).
  */
-import { initDossier, optIn, optOut, type DossierOptions } from '../client/index.js';
+import { init, loadScript, type Dossier, type DossierOptions, type ModuleLoader } from '../client/core.js';
+import { optIn, optOut } from '../client/privacy.js';
+import { withQuery } from '../client/util.js';
+import { VERSION } from '../version.js';
 
 declare global {
   interface Window {
-    dossier?: ReturnType<typeof initDossier> & { optIn: typeof optIn };
+    dossier?: Dossier & { optIn: typeof optIn };
   }
 }
+
+const load: ModuleLoader = (name, endpoint) => {
+  const ready = () => window.__dossierModules?.[name];
+  const loaded = ready();
+  if (loaded) return Promise.resolve(loaded);
+  return loadScript(withQuery(endpoint, { asset: name, v: VERSION })).then(() => ready() ?? Promise.reject(new Error(name)));
+};
+
+const initDossier = (options: DossierOptions = {}) => init(options, load);
 
 const el = document.currentScript as HTMLScriptElement | null;
 if (el && !window.dossier) {

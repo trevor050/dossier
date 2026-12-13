@@ -10,7 +10,7 @@ import { RateLimiter } from './security.js';
 import { countPathRejection, pathAllowed } from './paths.js';
 import { hasNetworkAddress } from './relay-payload.js';
 import { SID_SKEW_MS } from './server-events.js';
-import { requestServerKey, siteForServerKey, type Site } from './sites.js';
+import { moduleOn, requestServerKey, siteForServerKey, type Site } from './sites.js';
 import { cleanString, type ChatInput, type Result } from './validate.js';
 
 /**
@@ -681,6 +681,7 @@ export async function ingestMessages(req: Request, db: Db | null, ctx?: RequestC
     await assertSchemaReady(db);
     const site = await siteForServerKey(db, key);
     if (!site) return json({ error: 'invalid server key' }, { status: 401 });
+    if (!moduleOn(site, 'inbox')) return json({ error: 'not_found', module: 'inbox' }, { status: 404 });
     const named = new URL(req.url, 'http://localhost').searchParams.get('site');
     if (named && named !== site.id) return json({ error: 'key does not belong to this site' }, { status: 403 });
     if (!limiter.take(site.id)) return json({ error: 'too many requests' }, { status: 429 });

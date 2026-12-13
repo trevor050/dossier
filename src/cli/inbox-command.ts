@@ -4,7 +4,7 @@ import { createPgDb, databaseUrl, type Db } from '../server/db.js';
 import { assertSchemaReady } from '../server/migrations.js';
 import { dashboardBase } from '../server/notify.js';
 import { isUnverifiedReply } from '../server/messages.js';
-import { getSite } from '../server/sites.js';
+import { getSite, moduleOffMessage } from '../server/sites.js';
 
 export const INBOX_HELP = `Usage: dossier inbox <command> [--site <id>]
 
@@ -222,9 +222,11 @@ export async function inboxCommand(argv: string[]): Promise<void> {
   if (url) {
     const db = createPgDb(url);
     await assertSchemaReady(db);
-    if (!(await getSite(db, siteId))) {
+    const site = await getSite(db, siteId);
+    const problem = !site ? `no site "${siteId}"` : moduleOffMessage(site, 'inbox');
+    if (problem) {
       await db.close();
-      console.error(`no site "${siteId}"`);
+      console.error(problem);
       process.exit(1);
     }
     backend = dbInboxBackend(db, siteId);

@@ -1,4 +1,5 @@
 import { issueReadToken, revokeReadToken } from '../server/read-token.js';
+import { MODULE_NAMES, PRESET_NAMES, PRESETS, trackerChunks, trackerSnippet } from '../presets.js';
 import { links as listLinks, publicSiteSettings } from '../server/admin/api.js';
 import { getConfig } from '../server/config.js';
 import { createPgDb, databaseUrl, type Db } from '../server/db.js';
@@ -12,6 +13,7 @@ import {
   loadSites,
   serverKeyInfo,
   SITE_SETTING_KEYS,
+  siteModules,
   updateSite,
   type Site,
 } from '../server/sites.js';
@@ -77,6 +79,36 @@ function settingArgs(positional: string[]): Record<string, unknown> {
   return out;
 }
 
+function modulesLine(s: Site): string {
+  const on = siteModules(s);
+  return MODULE_NAMES.map((m) => `${m}=${on[m] ? 'on' : 'off'}`).join(' ');
+}
+
+const PRESETS_HELP = `Usage: dossier presets [<name>] [--json]
+
+Lists the presets (bundles of modules, site-setting defaults, dashboard flags and tracker options).
+Apply one with: dossier site set <site> preset=<name>. Override a module with modules='{"replay":true}'.`;
+
+/** \`dossier presets [name] [--json]\`: the preset definitions, for people and agents. */
+export function presetsCommand(argv: string[]): void {
+  if (argv.includes('--help') || argv.includes('help')) {
+    console.log(PRESETS_HELP);
+    return;
+  }
+  const name = argv.find((a) => !a.startsWith('--'));
+  if (name && !(PRESET_NAMES as readonly string[]).includes(name)) fail(`unknown preset "${name}". Known: ${PRESET_NAMES.join(', ')}`);
+  const names = name ? [name as (typeof PRESET_NAMES)[number]] : [...PRESET_NAMES];
+  const rows = names.map((n) => ({ ...PRESETS[n], tracker_chunks: trackerChunks(PRESETS[n].tracker), snippet: trackerSnippet(n) }));
+  if (argv.includes('--json')) {
+    console.log(JSON.stringify(name ? rows[0] : { presets: rows }, null, 2));
+    return;
+  }
+  for (const p of rows) {
+    const on = MODULE_NAMES.filter((m) => p.modules[m]);
+    console.log(`${p.name}\n  ${p.description}\n  modules   ${on.length ? on.join(', ') : '(none)'}\n  settings  ${JSON.stringify(p.settings)}\n  dashboard ${p.dashboard.preset}\n  tracker   ${JSON.stringify(p.tracker)}\n`);
+  }
+}
+
 function describeSite(s: Site): string {
   const hosts = s.hosts.length ? s.hosts.join(', ') : s.id === 'default' ? '(DOSSIER_ALLOWED_HOSTS + collector host)' : '(none)';
   // Webhook URLs carry secrets in their path or query: print hosts only.
@@ -92,6 +124,8 @@ function describeSite(s: Site): string {
     `  name      ${s.name}`,
     `  hosts     ${hosts}`,
     `  key       ${s.hasServerKey ? 'set' : 'none'}`,
+    `  preset    ${s.settings.preset ?? '(none: 0.5.1 behavior)'}`,
+    `  modules   ${modulesLine(s)}`,
     ...(settings ? [`  settings  ${settings}`] : []),
   ].join('\n');
 }

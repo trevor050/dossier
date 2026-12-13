@@ -11,7 +11,7 @@ import { parseTrustProxy } from '../server/node.js';
 import { dashboardBase, describeNotice, detectFormat, sendNotice, type Notice } from '../server/notify.js';
 import { getSettings, pruneExpired } from '../server/retention.js';
 import { startServer, type RunningServer } from '../server/serve.js';
-import { linksCommand, siteCommand } from './admin-commands.js';
+import { linksCommand, presetsCommand, siteCommand } from './admin-commands.js';
 import { inboxCommand } from './inbox-command.js';
 import { importCommand } from './import-command.js';
 import { sampleSite } from '../demo/sample-site.js';
@@ -37,6 +37,7 @@ Commands
   demo               Run the dashboard on fake data, no database needed
   serve              Run collector + dashboard + /health as a Node server (needs DATABASE_URL)
   site               Manage sites: add | list | set | key | token   (dossier site --help)
+  presets            List presets: modules, settings, dashboard and tracker options (--json)
   links              Manage named links: add | list | rm     (dossier links --help)
   inbox              Form submissions and chats: list | show | rm (dossier inbox --help)
   outreach           Outreach sends: import | list           (dossier outreach --help)
@@ -167,7 +168,7 @@ Next:
     case 'prune': {
       const db = requireDb();
       try {
-        const result = await pruneExpired(db, await getSettings(db), 10_000);
+        const result = await pruneExpired(db, await getSettings(db), 10_000, { offModules: true });
         console.log(result);
       } finally {
         await db.close();
@@ -232,6 +233,9 @@ Next:
     }
     case 'site':
       await siteCommand(process.argv.slice(3));
+      return;
+    case 'presets':
+      presetsCommand(process.argv.slice(3));
       return;
     case 'links':
       await linksCommand(process.argv.slice(3));
