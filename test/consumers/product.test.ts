@@ -1,16 +1,11 @@
 // Consumer contract: a product with a backend and signed-in users (relay ingest with a host salt,
 // read token for the embed, metrics and boards).
-import { existsSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createRelay } from '../../src/relay.js';
 import { issueReadToken } from '../../src/server/read-token.js';
 import { createSite, issueServerKey, updateSite } from '../../src/server/sites.js';
 import { productSite as fixture } from './fixtures.js';
-import { checkContract, COLLECTOR, expectNoOffModuleQueries, startConsumer, UA, visitBody, type Harness } from './harness.js';
-
-/** The metrics module (lane D3, PR #5). This part of the contract runs once it is in the branch. */
-const METRICS = existsSync(fileURLToPath(new URL('../../src/server/metrics/ingest.ts', import.meta.url)));
+import { ADMIN_TOKEN, checkContract, COLLECTOR, expectNoOffModuleQueries, MODULE_TABLES, startConsumer, UA, visitBody, type Harness } from './harness.js';
 
 let h: Harness;
 let readToken: string;
@@ -90,7 +85,7 @@ describe(`consumer: ${fixture.name}`, () => {
     expect(res.status).toBe(404);
   });
 
-  describe.skipIf(!METRICS)('metrics and boards (runs once the metrics module, PR #5, is in this branch)', () => {
+  describe('metrics and boards', () => {
     const metrics = { version: 1, metrics: { active_accounts: { label: 'Active accounts', unit: 'count', kind: 'gauge', grain: 'day' } } };
     const boards = { version: 1, boards: [{ id: 'usage', label: 'Usage', panels: [{ type: 'stat', metric: 'active_accounts', agg: 'last' }] }] };
 
@@ -111,6 +106,19 @@ describe(`consumer: ${fixture.name}`, () => {
       const status = await h.statusSite();
       expect((status as unknown as { boards: unknown[] }).boards).toEqual([]);
       await updateSite(h.db, h.site.id, { settings: { modules: null } });
+    });
+
+    it('a 0.5.1 site gets the module only once it defines metrics, signal kinds or boards', async () => {
+      const legacy = await createSite(h.db, { id: 'app-legacy', hosts: ['legacy.example'], settings: {} });
+      const get = (route: string) =>
+        h.admin(new Request(`https://${COLLECTOR}/api/admin?api=${route}&site=${legacy.id}`, { headers: { authorization: `Bearer ${ADMIN_TOKEN}`, host: COLLECTOR } }));
+      const from = h.queries.length;
+      for (const route of ['metrics.registry', 'signals.list', 'boards']) expect((await get(route)).status, route).toBe(404);
+      expect((await get('analytics.site')).status).toBe(200);
+      expect(h.queries.slice(from).filter((q) => MODULE_TABLES.metrics!.test(q))).toEqual([]);
+
+      await updateSite(h.db, legacy.id, { settings: { metrics } });
+      expect((await get('metrics.registry')).status).toBe(200);
     });
   });
 });

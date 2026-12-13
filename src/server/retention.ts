@@ -3,6 +3,7 @@ import type { Db } from './db.js';
 import { nodeFp, nodeIpUa, nodeScid, nodeVid } from './identity.js';
 import type { ModuleName } from '../presets.js';
 import { loadSites, moduleOn } from './sites.js';
+import { METRIC_LIMITS } from './metrics/ingest.js';
 
 export type Settings = {
   retention_human_days: number;
@@ -162,6 +163,17 @@ export async function pruneExpired(db: Db, settings: Settings, batch = 1000, opt
       db,
       `DELETE FROM ${table} WHERE COALESCE(fetched_at, error_at, NOW()) < NOW() - INTERVAL '30 days'`,
       [],
+    );
+  }
+
+  // Metrics: points, signals, their transition log and alert state are kept until deleted
+  // (`dossier metrics delete`, `dossier signals delete`); only expired idempotency keys of `add`
+  // batches go here, and only when some site uses the module.
+  if (used('metrics')) {
+    await db.query(
+      `DELETE FROM metric_batches WHERE (site_id, idem_key) IN (
+         SELECT site_id, idem_key FROM metric_batches WHERE created_at < NOW() - make_interval(days => $1::int) LIMIT $2)`,
+      [METRIC_LIMITS.idempotencyDays, batch],
     );
   }
 

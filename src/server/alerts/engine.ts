@@ -7,6 +7,8 @@ import { loadSites, moduleOn, type Site } from '../sites.js';
 import { backoffMs, buildPayload, MAX_ATTEMPTS, sendPayload, type Env, type FetchFn, type Payload } from './channels.js';
 import { applyTemplate, composeChat, composeDigest, composeForm, tagsOf, type Message } from './compose.js';
 import { detectMoments, LIKELY_DEFAULT, type DetectContext, type Moment } from './detect.js';
+import { composeMetric, currentSignalKeys, metricConditions, METRIC_TRIGGERS, metricMoments } from '../metrics/alerts.js';
+import { metricsOn } from '../metrics/ingest.js';
 import { configKey, INBOX_TRIGGERS, pageMatches, parseSpec, SpecError, type Conditions, type RuleSpec, type TriggerSpec } from './spec.js';
 
 /**
@@ -18,7 +20,10 @@ import { configKey, INBOX_TRIGGERS, pageMatches, parseSpec, SpecError, type Cond
  *      (`hold_seconds` after their visit started);
  *   2. first evaluation of a rule: moments older than `backfill_minutes` are recorded as
  *      handled without a message (no history flood when a rule is created);
- *   3. drop moments the rule already handled (alert_moments, kept `dedupe_days`);
+ *   3. drop moments the rule already handled (alert_moments, kept `dedupe_days`; signal
+ *      moments claimed under an earlier build's key form count too). Metric conditions (`metric`, `metric_stale`) hold now
+ *      rather than happen once: their state is kept per rule in `metric_alert_state` until the
+ *      condition ends, dated by the rule's first observation and never backfilled;
  *   4. group the rest per subject; a subject messaged within `throttle_minutes` waits
  *      (its moments go out with the next digest) unless a moment is urgent or forced;
  *      `quiet_seconds` holds a subject until it has been quiet that long (at most
@@ -133,14 +138,58 @@ export function ruleMoments(rule: RuleRow, moments: readonly Moment[], now: numb
   const seen = new Set<string>();
   for (const m of moments) {
     const t = triggerFor(m);
-    if (!t || m.at < windowStart || m.at > now + 60_000 || seen.has(m.key)) continue;
+    // Metric conditions hold now (dated `now` here, by the rule's first observation in runRule).
+    if (!t || (!isCondition(m) && m.at < windowStart) || m.at > now + 60_000 || seen.has(m.key)) continue;
     seen.add(m.key);
     if (t.subjects === 'named' && !m.named) continue;
     if (!passes(spec.conditions, m)) continue;
-    const urgent = t.urgent ?? (t.subjects === 'named' ? false : m.urgent);
+    // Metric thresholds and staleness share moments across rules with the same trigger; each rule's own severity decides urgency.
+    const own = t.type === 'metric' || t.type === 'metric_stale' ? t.severity === 'critical' : m.urgent;
+    const urgent = t.urgent ?? (t.subjects === 'named' ? false : own);
     out.push({ ...m, urgent, force: t.force ?? (t.subjects === 'named' ? false : m.force || urgent) });
   }
   return out;
+}
+
+const CONDITIONS = new Set(['metric', 'metric_stale']);
+const isCondition = (m: Moment) => CONDITIONS.has(m.trigger);
+const conditionTriggers = (spec: RuleSpec) => spec.triggers.filter((t) => CONDITIONS.has(t.type));
+
+/**
+ * The rule's state of its metric conditions. Rows of conditions that ended (a trigger that evaluated
+ * without producing the key, or a trigger the rule no longer has) are removed; the conditions held
+ * now are recorded (first observation = now) and returned with that date and whether the rule has
+ * handled them. A trigger whose evaluation failed keeps its rows.
+ */
+async function conditionState(db: Db, siteId: string, rule: RuleRow, conds: Moment[], evaluated: ReadonlySet<string>, now: number): Promise<Map<string, { first: number; handled: boolean }>> {
+  const configs = conditionTriggers(rule.spec).map(configKey);
+  await db.query(
+    `DELETE FROM metric_alert_state WHERE site_id = $1 AND rule_id = $2
+        AND (config <> ALL($3::text[]) OR (config = ANY($4::text[]) AND moment_key <> ALL($5::text[])))`,
+    [siteId, rule.id, configs, configs.filter((c) => evaluated.has(c)), conds.map((m) => m.key)],
+  );
+  const out = new Map<string, { first: number; handled: boolean }>();
+  if (!conds.length) return out;
+  const at = new Date(now).toISOString();
+  const { rows } = await db.query<{ moment_key: string; first_seen_at: Date | string; handled_at: Date | string | null }>(
+    `INSERT INTO metric_alert_state (site_id, rule_id, moment_key, config, first_seen_at, last_seen_at)
+     SELECT $1, $2, k, c, $5::timestamptz, $5::timestamptz FROM unnest($3::text[], $4::text[]) AS u(k, c)
+     ON CONFLICT (site_id, rule_id, moment_key) DO UPDATE SET last_seen_at = GREATEST(metric_alert_state.last_seen_at, EXCLUDED.last_seen_at)
+     RETURNING moment_key, first_seen_at, handled_at`,
+    [siteId, rule.id, conds.map((m) => m.key), conds.map((m) => m.config ?? ''), at],
+  );
+  for (const r of rows) out.set(r.moment_key, { first: Math.min(new Date(r.first_seen_at).getTime(), now), handled: r.handled_at !== null });
+  return out;
+}
+
+/** Mark metric conditions handled by the rule (claimed, recorded or found handled); they stay handled until they end. */
+async function handleConditions(db: Db, siteId: string, ruleId: string, ms: Moment[], now: number): Promise<void> {
+  const keys = ms.filter(isCondition).map((m) => m.key);
+  if (!keys.length) return;
+  await db.query(
+    `UPDATE metric_alert_state SET handled_at = $4::timestamptz WHERE site_id = $1 AND rule_id = $2 AND moment_key = ANY($3::text[]) AND handled_at IS NULL`,
+    [siteId, ruleId, keys, new Date(now).toISOString()],
+  );
 }
 
 const settled = (m: Moment, spec: RuleSpec, now: number) => m.sessionStart === null || m.sessionStart <= now - spec.hold_seconds * 1000;
@@ -161,7 +210,8 @@ function composeGroup(subject: string, ms: Moment[], ctx: DetectContext, rule: R
   const c = rule.spec.conditions;
   const tags = tagsOf(ms, c.exclude_hosts_mode === 'tag' ? (c.exclude_hosts ?? []) : []);
   let msg: Message | null;
-  if (ms[0]!.trigger === 'inbox_form') msg = composeForm(ms[0]!.message!, ctx, { dashboard, tags });
+  if (METRIC_TRIGGERS.has(ms[0]!.trigger)) msg = composeMetric(subject, ms, ctx, { dashboard, tags });
+  else if (ms[0]!.trigger === 'inbox_form') msg = composeForm(ms[0]!.message!, ctx, { dashboard, tags });
   else if (ms[0]!.trigger === 'inbox_chat') {
     const lines = ms.map((m) => m.message!);
     // Greetings and our own replies alone don't ping.
@@ -191,12 +241,27 @@ function groups(rule: RuleRow, ms: Moment[]): Map<string, Moment[]> {
 
 const newGroupId = () => `ag_${randomBytes(9).toString('base64url')}`;
 
-async function handledKeys(db: Db, siteId: string, ruleId: string, keys: string[]): Promise<Set<string>> {
-  if (!keys.length) return new Set();
+/**
+ * The keys among `ms` the rule already handled. Signal moments claimed by an earlier build carry
+ * the producer's raw key where the hash now is: those claims are read back in today's form.
+ */
+async function handledMoments(db: Db, siteId: string, ruleId: string, ms: Moment[]): Promise<Set<string>> {
+  if (!ms.length) return new Set();
+  const keys = ms.map((m) => m.key);
   const { rows } = await db.query<{ key: string }>(
     `SELECT key FROM alert_moments WHERE site_id = $1 AND rule_id = $2 AND key = ANY($3::text[])`, [siteId, ruleId, keys],
   );
-  return new Set(rows.map((r) => r.key));
+  const found = new Set(rows.map((r) => r.key));
+  const open = ms.filter((m) => m.trigger === 'signal' && !found.has(m.key));
+  if (open.length) {
+    const tags = [...new Set(open.map((m) => m.key.split(':', 2).join(':') + ':'))];
+    const legacy = await db.query<{ key: string }>(
+      `SELECT key FROM alert_moments WHERE site_id = $1 AND rule_id = $2 AND key LIKE ANY($3::text[]) AND key <> ALL($4::text[])`,
+      [siteId, ruleId, tags.map((t) => `${t}%`), keys],
+    );
+    for (const r of legacy.rows) for (const k of currentSignalKeys(r.key)) found.add(k);
+  }
+  return new Set(keys.filter((k) => found.has(k)));
 }
 
 /** Record moments as handled; returns the keys this call claimed (others were claimed concurrently). */
@@ -260,23 +325,37 @@ async function logDeliveries(
 
 export type RuleRunResult = { rule: string; messages: number; moments: number; backfilled: number; throttled: number; waiting: number };
 
-async function runRule(db: Db, site: Site, rule: RuleRow, moments: Moment[], ctx: DetectContext, o: Required<Pick<EngineOptions, 'now' | 'env' | 'mode' | 'dashboard'>> & { fetch: FetchFn }): Promise<RuleRunResult> {
+async function runRule(
+  db: Db, site: Site, rule: RuleRow, moments: Moment[], ctx: DetectContext,
+  o: Required<Pick<EngineOptions, 'now' | 'env' | 'mode' | 'dashboard'>> & { fetch: FetchFn; evaluated: ReadonlySet<string> },
+): Promise<RuleRunResult> {
   const { now } = o;
   const spec = rule.spec;
   const res: RuleRunResult = { rule: rule.id, messages: 0, moments: 0, backfilled: 0, throttled: 0, waiting: 0 };
   let ms = ruleMoments(rule, moments, now);
 
+  if (metricsOn(site) && conditionTriggers(spec).length) {
+    const state = await conditionState(db, site.id, rule, ms.filter(isCondition), o.evaluated, now);
+    ms = ms.flatMap((m) => {
+      if (!isCondition(m)) return [m];
+      const st = state.get(m.key);
+      return st && !st.handled ? [{ ...m, at: st.first }] : [];
+    });
+  }
+
   if (!rule.started_at) {
-    // First evaluation: everything before the backfill window counts as already handled.
+    // First evaluation: events before the backfill window count as already handled. Metric
+    // conditions hold now, so they are never backfilled: a new rule reports what it observes.
     const cutoff = now - spec.backfill_minutes * 60_000;
-    const old = ms.filter((m) => m.at < cutoff);
+    const old = ms.filter((m) => m.at < cutoff && !isCondition(m));
     res.backfilled = (await claim(db, site.id, rule.id, old, 'backfill', null)).size;
     await db.query(`UPDATE alert_rules SET started_at = $3::timestamptz WHERE site_id = $1 AND id = $2 AND started_at IS NULL`, [site.id, rule.id, new Date(now).toISOString()]);
-    ms = ms.filter((m) => m.at >= cutoff);
+    ms = ms.filter((m) => m.at >= cutoff || isCondition(m));
   }
 
   const ready = ms.filter((m) => settled(m, spec, now));
-  const done = await handledKeys(db, site.id, rule.id, ready.map((m) => m.key));
+  const done = await handledMoments(db, site.id, rule.id, ready);
+  await handleConditions(db, site.id, rule.id, ready.filter((m) => done.has(m.key)), now);
   const pending = ready.filter((m) => !done.has(m.key));
   if (!pending.length) return res;
 
@@ -305,6 +384,8 @@ async function runRule(db: Db, site: Site, rule: RuleRow, moments: Moment[], ctx
       if (spec.throttle_minutes > 0 && prev !== undefined && now - prev < spec.throttle_minutes * 60_000 && !force) return { throttled: true as const };
       const gid = newGroupId();
       const claimed = await claim(tx, site.id, rule.id, group, mode, gid);
+      // Claimed here or by a concurrent runner: either way the rule has handled these conditions.
+      await handleConditions(tx, site.id, rule.id, group, now);
       const mine = group.filter((m) => claimed.has(m.key));
       if (!mine.length) return null;
       const msg = composeGroup(subject, mine, ctx, rule, o.dashboard);
@@ -453,9 +534,16 @@ export async function runAlerts(db: Db, opts: EngineOptions = {}): Promise<RunSu
       const triggers = rules.flatMap((r) => r.spec.triggers);
       const windowHours = Math.max(...rules.map((r) => r.spec.window_hours));
       const { moments, ctx } = await detectMoments(db, site, { now, windowHours, triggers });
+      const metric = await metricConditions(db, site, triggers, now, { windowHours });
+      moments.push(...metric.moments);
       const results: RuleRunResult[] = [];
       for (const rule of rules) {
-        results.push(await runRule(db, site, rule, moments, ctx, { now, env, mode, fetch: fetchFn, dashboard: dashboardFor(env, opts.dashboard) }));
+        // One failing rule is logged and skipped; the site's other rules still run.
+        try {
+          results.push(await runRule(db, site, rule, moments, ctx, { now, env, mode, fetch: fetchFn, dashboard: dashboardFor(env, opts.dashboard), evaluated: metric.evaluated }));
+        } catch (err) {
+          logError(`alerts:${site.id}:${rule.id}`, err);
+        }
       }
       summary.sites.push({ site: site.id, moments: moments.length, rules: results });
     } catch (err) {
@@ -478,6 +566,7 @@ export async function testRule(db: Db, site: Site, ruleId: string, opts: EngineO
   const env = opts.env ?? process.env;
   const now = opts.now ?? Date.now();
   const { moments, ctx } = await detectMoments(db, site, { now, windowHours: rule.spec.window_hours, triggers: rule.spec.triggers });
+  moments.push(...(await metricMoments(db, site, rule.spec.triggers, now, { windowHours: rule.spec.window_hours })));
   const ms = ruleMoments(rule, moments, now).sort((a, b) => b.at - a.at);
   const dashboard = dashboardFor(env, opts.dashboard);
   let msg: Message | null = null;

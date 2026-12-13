@@ -35,7 +35,7 @@ export const personalSite: ConsumerFixture = {
   tabs: { present: CORE_TABS, absent: ['inbox', 'prospects', 'campaigns', 'accounts'] },
   routes: {
     ok: [...ANALYTICS_ROUTES, 'links', 'overview'],
-    notFound: ['inbox', 'inbox_badge', 'prospects', 'campaigns', 'accounts', 'hot', 'outreach.graph', 'waves', 'tasks', 'alerts', 'alert_deliveries'],
+    notFound: ['inbox', 'inbox_badge', 'prospects', 'campaigns', 'accounts', 'hot', 'outreach.graph', 'waves', 'tasks', 'alerts', 'alert_deliveries', 'metrics.registry', 'signals.list', 'boards'],
   },
 };
 
@@ -53,7 +53,7 @@ export const businessSite: ConsumerFixture = {
   tabs: { present: [...CORE_TABS, 'inbox', 'prospects', 'campaigns', 'accounts'], absent: [] },
   routes: {
     ok: [...ANALYTICS_ROUTES, 'inbox', 'inbox_badge', 'prospects', 'campaigns', 'accounts', 'hot', 'outreach.graph', 'tasks', 'alerts'],
-    notFound: ['replay'],
+    notFound: ['replay', 'metrics.registry', 'signals.list', 'boards'],
   },
 };
 

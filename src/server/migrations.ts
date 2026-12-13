@@ -889,6 +889,129 @@ export const MIGRATIONS: Migration[] = [
     );
   `},
 
+  // Metrics module (docs/metrics.md). Id 21: 20 is taken by the relay lane's read tokens.
+  // metric_points: one row per (bucket, cell, producer source); values are NUMERIC so sums of
+  // money do not drift. contributors = distinct people or things behind the cell (k-suppression).
+  // metric_sources: freshness per producer. metric_batches: Idempotency-Key of `add` batches.
+  // signals: stateless markers, or one record per (site, kind, key) with open/resolved state.
+  {id:21,name:'metrics-signals',sql:`
+    CREATE TABLE IF NOT EXISTS metric_points (
+      site_id TEXT NOT NULL REFERENCES sites(id),
+      metric TEXT NOT NULL,
+      bucket TIMESTAMPTZ NOT NULL,
+      dims_key TEXT NOT NULL DEFAULT '',
+      source TEXT NOT NULL DEFAULT 'default',
+      dims JSONB NOT NULL DEFAULT '{}'::jsonb,
+      value NUMERIC(24,6) NOT NULL,
+      contributors INTEGER CHECK (contributors >= 0),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      PRIMARY KEY (site_id, metric, bucket, dims_key, source)
+    );
+    CREATE TABLE IF NOT EXISTS metric_sources (
+      site_id TEXT NOT NULL REFERENCES sites(id),
+      metric TEXT NOT NULL,
+      source TEXT NOT NULL,
+      last_received_at TIMESTAMPTZ NOT NULL,
+      PRIMARY KEY (site_id, metric, source)
+    );
+    CREATE TABLE IF NOT EXISTS metric_batches (
+      site_id TEXT NOT NULL REFERENCES sites(id),
+      idem_key TEXT NOT NULL,
+      body_hash TEXT NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      PRIMARY KEY (site_id, idem_key)
+    );
+    CREATE INDEX IF NOT EXISTS idx_metric_batches_created ON metric_batches(site_id, created_at);
+    CREATE TABLE IF NOT EXISTS signals (
+      id BIGSERIAL PRIMARY KEY,
+      site_id TEXT NOT NULL REFERENCES sites(id),
+      at TIMESTAMPTZ NOT NULL,
+      kind TEXT NOT NULL,
+      severity TEXT NOT NULL CHECK (severity IN ('info','warn','critical')),
+      title TEXT NOT NULL,
+      count INTEGER,
+      link TEXT,
+      key TEXT,
+      state TEXT CHECK (state IN ('open','resolved')),
+      resolved_at TIMESTAMPTZ,
+      reopens INTEGER NOT NULL DEFAULT 0,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      CHECK (state IS NULL OR key IS NOT NULL)
+    );
+    CREATE INDEX IF NOT EXISTS idx_signals_site_at ON signals(site_id, at DESC);
+    CREATE INDEX IF NOT EXISTS idx_signals_open ON signals(site_id, kind) WHERE state = 'open';
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_signals_key ON signals(site_id, kind, key) WHERE key IS NOT NULL;
+  `},
+
+  // Metrics module, second part. Migration 21 is frozen as first applied; everything here is
+  // idempotent so a database that ran an earlier build of 21 converges too.
+  // signal_transitions: append-only log of every marker and state change (alerts read it, so an
+  // open -> resolved -> open between two evaluations is not lost). Signals stored before this
+  // migration get their transitions backfilled (opened at `at`, resolved at `resolved_at`).
+  // metric_alert_seen: when an alert moment of a metric trigger (threshold breach, staleness) was
+  // first observed, so its time stays stable across evaluations and evaluator downtime.
+  {id:22,name:'metrics-alert-state',sql:`
+    CREATE TABLE IF NOT EXISTS signal_transitions (
+      id BIGSERIAL PRIMARY KEY,
+      site_id TEXT NOT NULL REFERENCES sites(id),
+      signal_id BIGINT NOT NULL REFERENCES signals(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL,
+      key TEXT,
+      state TEXT CHECK (state IN ('open','resolved')),
+      at TIMESTAMPTZ NOT NULL,
+      reopens INTEGER NOT NULL DEFAULT 0,
+      severity TEXT NOT NULL,
+      title TEXT NOT NULL,
+      count INTEGER,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_signal_transitions_site_at ON signal_transitions(site_id, at);
+    CREATE OR REPLACE FUNCTION dossier_immutable_signal_transition() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+      BEGIN RAISE EXCEPTION 'signal_transitions rows are immutable'; END;
+    $$;
+    DROP TRIGGER IF EXISTS signal_transitions_immutable ON signal_transitions;
+    CREATE TRIGGER signal_transitions_immutable BEFORE UPDATE ON signal_transitions
+      FOR EACH STATEMENT EXECUTE FUNCTION dossier_immutable_signal_transition();
+    WITH missing AS (
+      SELECT * FROM signals s WHERE NOT EXISTS (SELECT 1 FROM signal_transitions t WHERE t.signal_id = s.id)
+    )
+    INSERT INTO signal_transitions (site_id, signal_id, kind, key, state, at, reopens, severity, title, count)
+    SELECT site_id, id, kind, key, CASE WHEN state IS NULL THEN NULL ELSE 'open' END, at, reopens, severity, title, count FROM missing
+    UNION ALL
+    SELECT site_id, id, kind, key, 'resolved', resolved_at, reopens, severity, title, count FROM missing
+     WHERE state = 'resolved' AND resolved_at IS NOT NULL;
+    CREATE TABLE IF NOT EXISTS metric_alert_seen (
+      site_id TEXT NOT NULL REFERENCES sites(id) ON DELETE CASCADE,
+      moment_key TEXT NOT NULL,
+      first_seen_at TIMESTAMPTZ NOT NULL,
+      last_seen_at TIMESTAMPTZ NOT NULL,
+      PRIMARY KEY (site_id, moment_key)
+    );
+    CREATE INDEX IF NOT EXISTS idx_metric_alert_seen_last ON metric_alert_seen(site_id, last_seen_at);
+  `},
+
+  // Per-rule state of metric conditions (threshold breaches, staleness): one row per (rule, moment
+  // key) while the condition holds. first_seen_at dates the rule's moment; handled_at is set once
+  // the rule delivered (or recorded) it and stays until the episode ends (the key is no longer
+  // produced), however long that is, so a long silence alerts once per rule, and a rule added later
+  // observes the condition itself. Replaces metric_alert_seen (migration 22), which was shared
+  // across rules and pruned on a fixed lifetime.
+  {id:23,name:'metric-alert-episodes',sql:`
+    CREATE TABLE IF NOT EXISTS metric_alert_state (
+      site_id TEXT NOT NULL,
+      rule_id TEXT NOT NULL,
+      moment_key TEXT NOT NULL,
+      config TEXT NOT NULL,
+      first_seen_at TIMESTAMPTZ NOT NULL,
+      last_seen_at TIMESTAMPTZ NOT NULL,
+      handled_at TIMESTAMPTZ,
+      PRIMARY KEY (site_id, rule_id, moment_key),
+      FOREIGN KEY (site_id, rule_id) REFERENCES alert_rules(site_id, id) ON DELETE CASCADE
+    );
+    DROP TABLE IF EXISTS metric_alert_seen;
+  `},
+
 ];
 
 export const LATEST_MIGRATION = MIGRATIONS[MIGRATIONS.length - 1]!.id;

@@ -1,0 +1,75 @@
+{
+  "version": 1,
+  "metrics": {
+    "signups": {
+      "label": "Signups",
+      "unit": "count",
+      "kind": "sum",
+      "grain": "day",
+      "k": 5,
+      "dims": {
+        "plan": { "label": "Plan", "values": ["free", "team", "business"], "labels": { "free": "Free", "team": "Team", "business": "Business" } }
+      },
+      "description": "Completed signups, counted by the billing service."
+    },
+    "active_accounts": {
+      "label": "Active accounts",
+      "unit": "count",
+      "kind": "gauge",
+      "grain": "day",
+      "description": "Accounts with at least one session in the last 24 hours."
+    },
+    "mrr_usd": { "label": "MRR", "unit": "usd", "kind": "gauge", "grain": "day" },
+    "churned_accounts": { "label": "Churned accounts", "unit": "count", "kind": "sum", "grain": "day", "k": 3 },
+    "api_requests": {
+      "label": "API requests",
+      "unit": "count",
+      "kind": "sum",
+      "grain": "hour",
+      "dims": { "route": { "label": "Route" } }
+    },
+    "api_errors": {
+      "label": "API errors",
+      "unit": "count",
+      "kind": "sum",
+      "grain": "hour",
+      "dims": { "status": { "label": "Status", "values": ["4xx", "5xx"] } }
+    },
+    "p95_latency_ms": { "label": "p95 latency", "unit": "ms", "kind": "gauge", "grain": "hour" },
+    "llm_cost_usd": {
+      "label": "LLM spend",
+      "unit": "usd",
+      "kind": "sum",
+      "grain": "hour",
+      "dims": { "feature": { "label": "Feature", "values": ["assistant", "search", "summaries"] } }
+    },
+    "queue_depth": { "label": "Job queue depth", "unit": "count", "kind": "gauge", "grain": "hour" }
+  },
+  "signal_kinds": {
+    "deploy": {
+      "label": "Deploy",
+      "title": "{service} deployed (build {build})",
+      "fields": {
+        "service": { "values": ["api", "web", "worker"], "labels": { "api": "API", "web": "Web app", "worker": "Worker" } },
+        "build": { "type": "number" }
+      }
+    },
+    "incident": {
+      "label": "Incident",
+      "title": "{service}: {symptom}",
+      "fields": {
+        "service": { "values": ["api", "web", "worker"], "labels": { "api": "API", "web": "Web app", "worker": "Worker" } },
+        "symptom": { "values": ["errors", "latency", "outage"], "labels": { "errors": "elevated errors", "latency": "slow responses", "outage": "unavailable" } }
+      }
+    },
+    "experiment": {
+      "label": "Experiment",
+      "description": "A feature flag rollout or A/B test.",
+      "title": "{flag} at {percent}%",
+      "fields": {
+        "flag": { "values": ["new_editor", "smart_search"], "labels": { "new_editor": "New editor", "smart_search": "Smart search" } },
+        "percent": { "type": "number" }
+      }
+    }
+  }
+}

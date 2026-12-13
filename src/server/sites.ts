@@ -3,8 +3,9 @@ import { parseGoals, type DossierConfig, type IpStorage, type NotifyFormat } fro
 import type { Db } from './db.js';
 import { hostFromUrl } from './http.js';
 import { safeEqual } from './security.js';
+import { boardsOf, kindsOf, parseBoardsDoc, parseMetricsDoc, parseSignalKindsDoc, pinRegistry, readDoc, registryOf, type BoardsDoc, type MetricsDoc, type SignalKindsDoc } from './metrics/registry.js';
 import { parsePathPolicy, type PathPolicy } from './paths.js';
-import { isPresetName, parseModules, resolveModules, withPresetDefaults, type ModuleName, type Modules, type PresetName } from '../presets.js';
+import { isPresetName, parseModules, presetFor, resolveModules, withPresetDefaults, type ModuleName, type Modules, type PresetName } from '../presets.js';
 
 /**
  * Sites
@@ -101,6 +102,10 @@ export type SiteSettings = {
   staff_hosts?: string;
   /** Extra words the dashboard writes in capitals when it turns paths and codes into labels (`faq,crm`), comma separated. */
   acronyms?: string;
+  /** Metrics module: the host's metric registry, signal kinds and boards (docs/metrics.md). Unset = module off. */
+  metrics?: MetricsDoc;
+  signal_kinds?: SignalKindsDoc;
+  boards?: BoardsDoc;
 };
 
 export const WHO_SEGMENT_KEYS = ['k12', 'gov', 'higher-ed', 'business', 'isp', 'mobile', 'hosting', 'unknown'] as const;
@@ -293,6 +298,9 @@ const SETTING_PARSERS: { [K in keyof SiteSettings]-?: (v: unknown) => SiteSettin
   conversion_events: (v) => (typeof v === 'string' && /^[A-Za-z0-9_:.,\s-]{1,500}$/.test(v) && v.trim() ? v.trim() : undefined),
   staff_hosts: (v) => (typeof v === 'string' && v.length <= 1000 && /^[a-z0-9.:,\s-]+$/i.test(v) && v.trim() ? v.trim().toLowerCase() : undefined),
   acronyms: (v) => (typeof v === 'string' && v.length <= 1000 && /^[a-z0-9,\s-]+$/i.test(v) && v.trim() ? v.trim().toLowerCase() : undefined),
+  metrics: readDoc(parseMetricsDoc),
+  signal_kinds: readDoc(parseSignalKindsDoc),
+  boards: readDoc((v, mode) => parseBoardsDoc(v, mode)),
 };
 
 function numberIn(v: unknown, min: number, max: number): number | undefined {
@@ -301,6 +309,41 @@ function numberIn(v: unknown, min: number, max: number): number | undefined {
 }
 
 export const SITE_SETTING_KEYS = Object.keys(SETTING_PARSERS) as Array<keyof SiteSettings>;
+
+/** Settings written through a strict parser (throws with the path of the problem) instead of the lenient reader. */
+const STRICT_WRITERS: Partial<Record<keyof SiteSettings, (v: unknown) => unknown>> = {
+  metrics: (v) => parseMetricsDoc(v, 'write'),
+  signal_kinds: (v) => parseSignalKindsDoc(v, 'write'),
+  boards: (v) => parseBoardsDoc(v, 'write'),
+};
+
+/** Versioned documents of the metrics module: kept as stored JSON unless a write replaces them. */
+const DOC_KEYS = ['metrics', 'signal_kinds', 'boards'] as const;
+
+/**
+ * Settings to store after applying `patch` to the stored JSON `raw`. Patched keys are validated;
+ * versioned documents the patch does not touch are kept exactly as stored (a document from a newer
+ * Dossier, which this version may not fully read, survives an unrelated change). A written metric
+ * registry has its metrics' time zones and grains pinned against the stored one, whatever path the
+ * write comes through.
+ */
+function nextSettings(raw: unknown, patch: Record<string, unknown>): Record<string, unknown> {
+  const stored = parseSiteSettings(raw);
+  const out: Record<string, unknown> = { ...stored };
+  const rawObj = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+  for (const k of DOC_KEYS) if (!Object.hasOwn(patch, k) && rawObj[k] !== undefined && rawObj[k] !== null) out[k] = rawObj[k];
+  for (const [k, v] of Object.entries(patch)) {
+    const [key, value] = validateSetting(k, v);
+    if (value === null) delete out[key];
+    else out[key] = value;
+  }
+  const doc = Object.hasOwn(patch, 'metrics') ? (out.metrics as MetricsDoc | undefined) : undefined;
+  if (doc) {
+    const tz = (typeof out.timezone === 'string' && out.timezone) || 'UTC';
+    out.metrics = { ...doc, metrics: pinRegistry(doc.metrics, registryOf({ settings: stored }), tz) };
+  }
+  return out;
+}
 
 /** The site's `staff_hosts`, normalized (empty when unset). */
 export function staffHosts(settings: SiteSettings): string[] {
@@ -325,6 +368,9 @@ export function validateSetting(key: string, value: unknown): [keyof SiteSetting
   }
   const k = key as keyof SiteSettings;
   if (value === null || value === '') return [k, null];
+  // Versioned documents (metrics module) are validated strictly on write: unknown fields fail loudly.
+  const strict = STRICT_WRITERS[k];
+  if (strict) return [k, strict(value)];
   const parsed = SETTING_PARSERS[k](value);
   if (parsed === undefined) throw new Error(`invalid value for ${key}: ${JSON.stringify(value)}`);
   return [k, parsed];
@@ -411,9 +457,28 @@ export async function getSite(db: Db, id: string): Promise<Site | null> {
   return (await loadSites(db)).find((s) => s.id === id) ?? null;
 }
 
-/** Which modules are on for this site (preset, then `modules`; no preset = 0.5.1 behavior). */
+/**
+ * Which modules are on for this site (preset, then `modules`; no preset = 0.5.1 behavior). The
+ * metrics module of a site that sets it neither by preset nor by `modules` (a 0.5.1 site) is on
+ * only once the site defines metrics, signal kinds or boards: until then it has no routes, tab or
+ * queries, exactly as before the module existed.
+ */
 export function siteModules(site: Pick<Site, 'settings'>): Modules {
-  return resolveModules(site.settings);
+  const modules = resolveModules(site.settings);
+  if (modules.metrics && !metricsSwitched(site)) modules.metrics = definesMetrics(site);
+  return modules;
+}
+
+const metricsSwitched = (site: Pick<Site, 'settings'>) => presetFor(site.settings.preset) !== undefined || site.settings.modules?.metrics !== undefined;
+const definesMetrics = (site: Pick<Site, 'settings'>) =>
+  Object.keys(registryOf(site)).length > 0 || Object.keys(kindsOf(site)).length > 0 || boardsOf(site).length > 0;
+
+/**
+ * Whether the site may define metrics, signal kinds and boards: its metrics switch (preset or
+ * `modules`; on for a 0.5.1 site), whether or not it has defined any yet.
+ */
+export function metricsAllowed(site: Pick<Site, 'settings'>): boolean {
+  return resolveModules(site.settings).metrics;
 }
 
 export function moduleOn(site: Pick<Site, 'settings'>, name: ModuleName): boolean {
@@ -505,11 +570,7 @@ export async function createSite(db: Db, input: { id: string; name?: string; hos
   const id = input.id.trim().toLowerCase();
   if (!SITE_ID_RE.test(id)) throw new Error('site id must be 1-40 lowercase letters, digits or dashes, starting with a letter or digit');
   const hosts = normalizeHosts(input.hosts ?? []);
-  const settings: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(input.settings ?? {})) {
-    const [key, value] = validateSetting(k, v);
-    if (value !== null) settings[key] = value;
-  }
+  const settings = nextSettings({}, input.settings ?? {});
   await assertHostsFree(db, id, hosts);
   const { rows } = await db.query<SiteRow>(
     `INSERT INTO sites (id, name, hosts, settings) VALUES ($1, $2, $3::text[], $4::jsonb)
@@ -544,12 +605,7 @@ export async function updateSite(db: Db, id: string, patch: SitePatch): Promise<
     hosts = hosts.filter((h) => !drop.has(h));
   }
   await assertHostsFree(db, id, hosts);
-  const settings: Record<string, unknown> = { ...parseSiteSettings(row.settings) };
-  for (const [k, v] of Object.entries(patch.settings ?? {})) {
-    const [key, value] = validateSetting(k, v);
-    if (value === null) delete settings[key];
-    else settings[key] = value;
-  }
+  const settings = nextSettings(row.settings, patch.settings ?? {});
   const { rows: updated } = await db.query<SiteRow>(
     `UPDATE sites SET name = $2, hosts = $3::text[], settings = $4::jsonb, updated_at = NOW() WHERE id = $1
      RETURNING id, name, hosts, settings, server_key_hash, created_at`,

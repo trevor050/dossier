@@ -22,7 +22,9 @@ import { deploysCommand } from './deploys-command.js';
 import { networksCommand } from './networks-command.js';
 import { crmCommand } from './crm-command.js';
 import { alertsCommand } from './alerts-command.js';
+import { metricsCommand } from './metrics-command.js';
 import { seedDemoOutreach } from '../demo/outreach-seed.js';
+import { seedMetricsDemo } from '../demo/metrics-seed.js';
 import { VERSION } from '../version.js';
 import { reportPrivacyUpgrade } from './upgrade-notices.js';
 
@@ -45,6 +47,9 @@ Commands
   networks           Hosting/VPN network lists: refresh | status | sources (dossier networks --help)
   crm                CRM sync: sync | push attio              (dossier crm --help)
   alerts             Alert rules: list | preset | set | run | test | log | detect (dossier alerts help)
+  metrics            Metric registry: define | show | delete    (dossier metrics --help)
+  signals            Signal kinds: define | delete
+  boards             Boards of metrics and analytics: set | clear
   import beacon-log  Import a JSONL beacon log and inbox log (dossier import --help)
   prune              Delete data older than your retention settings
   notify-test        Send a sample "link opened" notification to DOSSIER_NOTIFY_URL
@@ -183,6 +188,7 @@ Next:
       await seedDemo(db);
       await seedAnalyticsDemo(db);
       await seedDemoOutreach(db);
+      await seedMetricsDemo(db);
       await serveUntilSignal({ db, port, demo: true, sampleHtml: sampleSite({ replay: 1 }), retentionMinutes: 0 }, (base) => {
         console.log(`\n  Dashboard  ${base}/api/admin`);
         console.log(`  Sample     ${base}/   (try ${base}/?to=admissions-office)`);
@@ -260,6 +266,11 @@ Next:
       return;
     case 'alerts':
       await alertsCommand(process.argv.slice(3));
+      return;
+    case 'metrics':
+    case 'signals':
+    case 'boards':
+      await metricsCommand(cmd, process.argv.slice(3));
       return;
     case 'notify-test': {
       const config = getConfig();

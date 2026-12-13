@@ -12,7 +12,7 @@ Dossier serves very different sites: a personal portfolio that sends named links
 | `replay` | Session replay chunks (`?kind=replay`) and the recorder script | Replay route, replay ingest and the recorder asset answer 404; session lists do not look for replays |
 | `relay` | Collection through the host backend (`?kind=relay`). Follows the site setting `ingest` | Browser collection as usual |
 | `embed` | Read tokens (`dsr_`) for embedding hosts | Read-token requests for the site answer 404 |
-| `metrics` | Host metrics, signals and boards | No metric ingest, routes or board tabs |
+| `metrics` | Host metrics, signals and boards. On with the `product` preset or `modules`; a site with no preset and no `modules` (0.5.1) gets it once it defines metrics, signal kinds or boards | Metric and signal ingest, the metric routes and `dossier metrics define` / `signals define` / `boards set` answer 404 or refuse; no Boards tab |
 
 "Off" means invisible: no dashboard tab, no setup step, no tracker bytes, no queries on the module's tables on hot paths, and its routes answer 404 rather than empty data. Database tables are shared and still created by `dossier migrate`. Background retention skips a module's tables when no site of the instance has it on; an explicit `dossier prune` still clears rows left from when it was on.
 

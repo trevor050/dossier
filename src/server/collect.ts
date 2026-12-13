@@ -22,6 +22,7 @@ import { storeChatCapture, ingestMessages } from './messages.js';
 import { isTeamNetwork, markTeamNetwork, networkHash, networkOf } from './network.js';
 import { ingestServerEvents } from './server-events.js';
 import { DEFAULT_SITE, hashServerKey, hostMatches, loadSites, moduleOn, normalizeHost, requestServerKey, resolveSite, siteConfig, siteForServerKey, type Site } from './sites.js';
+import { ingestMetrics } from './metrics/ingest.js';
 import { buildIdentityEdges, upsertIdentityEdges } from './identity.js';
 import { storedIp, stricter, truncateIp } from './ipstore.js';
 import { resolveLinkId } from './links.js';
@@ -166,6 +167,8 @@ async function linkedSession(db: Db, site: Site, sid: string, vid: string): Prom
  *   kind=server     -> backend events authenticated by the site's server key
  *   kind=message    -> backend inbox messages authenticated by the site's server key
  *   kind=relay      -> cookieless analytics authenticated by the site's server key
+ *   kind=metrics    -> aggregate metrics from a site's backend (server key, see metrics/ingest.ts)
+ *   kind=signals    -> signals and conditions from a site's backend (server key)
  *
  * The tracker finds the collector from its own script URL, so a site can proxy any path to it.
  */
@@ -214,6 +217,8 @@ export function createCollectHandler(options: CollectOptions = {}): Handler {
     const db = options.db ?? getDb();
     if (kind === 'server') return ingestServerEvents(req, db, base, ctx);
     if (kind === 'message') return ingestMessages(req, db, ctx);
+    // Metrics module: host-pushed aggregates and signals (server key; see metrics/ingest.ts).
+    if (kind === 'metrics' || kind === 'signals') return ingestMetrics(req, db, kind, ctx);
 
     // Origin decides the site; without a database only the 0.3 rules (default site) can apply.
     let sites: Site[] = [IMPLICIT_DEFAULT];

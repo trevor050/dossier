@@ -4,6 +4,8 @@ import { createAdminHandler } from '../src/server/admin/handler.js';
 import { createPgliteDb, type Db } from '../src/server/db.js';
 import { migrate } from '../src/server/migrations.js';
 import { createSite } from '../src/server/sites.js';
+import { defineMetrics, setBoards } from '../src/server/metrics/config.js';
+import { storeSignals } from '../src/server/metrics/ingest.js';
 import { hashReadToken, issueReadToken, lookupReadToken, revokeReadToken } from '../src/server/read-token.js';
 
 let db: Db;
@@ -93,6 +95,39 @@ describe('site read tokens', () => {
       const foreignVisit = await call('analytics.visits', method, undefined, {}, { range: 'all', sid: 'beta-match' });
       expect(await foreignVisit.json()).toMatchObject({ total: 0, selected: null, stories: [] });
     }
+  });
+  it('reads the metrics module of its own site only, after k-suppression', async () => {
+    const metrics = {
+      orders: { label: 'Orders', grain: 'day', k: 5, dims: { plan: { values: ['basic', 'pro'] } } },
+    };
+    const kinds = { deploy: { label: 'Deploy', title: 'Release {n}', fields: { n: { type: 'number' } } } };
+    await defineMetrics(db, 'alpha', { version: 1, metrics, signal_kinds: kinds });
+    await setBoards(db, 'alpha', { version: 1, boards: [{ id: 'sales', label: 'Sales', panels: [{ type: 'stat', metric: 'orders' }] }] });
+    await defineMetrics(db, 'beta', { version: 1, metrics });
+    const day = new Date(Date.now() - 3_600_000).toISOString();
+    for (const [plan, value] of [['basic', 40], ['pro', 2]] as const) {
+      await db.query(
+        `INSERT INTO metric_points (site_id, metric, bucket, dims_key, source, dims, value, contributors) VALUES ('alpha', 'orders', date_trunc('day', $1::timestamptz), $2, 'default', $3::jsonb, $4::numeric, $4::int)`,
+        [day, `plan=${plan}`, JSON.stringify({ plan }), value],
+      );
+    }
+    await storeSignals(db, 'alpha', [{ at: Date.now() - 60_000, kind: 'deploy', severity: 'info', title: 'Release 7', count: null, link: null, key: null, state: null }]);
+    const params = { metric: 'orders', range: '7d' };
+    for (const method of ['GET', 'POST']) {
+      for (const [route, extra] of [['metrics.registry', {}], ['metrics.series', params], ['metrics.breakdown', { ...params, by: 'plan' }], ['signals.list', { range: '7d' }], ['boards', {}]] as const) {
+        const res = await call(route, method, undefined, {}, extra);
+        expect(res.status, `${method} ${route}`).toBe(200);
+        // The small plan (2 people) never reaches a read-token reader either.
+        if (route === 'metrics.breakdown') expect(await res.json()).toMatchObject({ rows: [], folded: { count: 2, value: 42 }, suppressed: true });
+      }
+      expect((await call('metrics.series', method, 'beta', {}, params)).status).toBe(403);
+    }
+    const series = await (await call('metrics.series', 'GET', undefined, {}, { ...params, by: 'plan' })).json();
+    expect(JSON.stringify(series.series)).not.toMatch(/"pro"|Pro/);
+    // A site without the module answers 404 to its own read token.
+    await setBoards(db, 'alpha', { version: 1, boards: [] });
+    await defineMetrics(db, 'alpha', { version: 1, metrics: {}, signal_kinds: {} });
+    expect((await call('metrics.registry')).status).toBe(404);
   });
   it('rejects all other routes, methods and alternate authentication, and audits the label', async () => {
     const spy = vi.spyOn(console, 'log').mockImplementation(() => {});

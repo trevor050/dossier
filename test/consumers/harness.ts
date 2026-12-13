@@ -31,7 +31,7 @@ export const MODULE_TABLES: Partial<Record<ModuleName, RegExp>> = {
   inbox: /\b(messages|message_threads)\b/i,
   alerts: /\balert_(rules|moments|subjects|deliveries)\b/i,
   replay: /\breplay_events\b/i,
-  metrics: /\b(metric_points|metric_signals|signals)\b/i,
+  metrics: /\b(metric_points|metric_sources|metric_batches|metric_alert_state|signals|signal_transitions)\b/i,
 };
 
 export type Harness = Awaited<ReturnType<typeof startConsumer>>;
