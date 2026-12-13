@@ -1,0 +1,194 @@
+// Real-browser checks of the embed in the host demo (scripts/embed-demo): style isolation in both
+// directions, networking only through the host's fetcher, no writes to the host's URL unless the host
+// owns the route, keyboard focus and accessible names inside the shadow root, and screenshots at
+// 1440 and 390 in light and dark. Fails on any console error.
+// Usage: npm run demo; node scripts/embed-demo/server.mjs; node scripts/embed-check.mjs [outDir]
+//   HOST=http://127.0.0.1:8790 (the embed host demo)
+import { mkdirSync } from 'node:fs';
+import { chromium } from 'playwright-core';
+
+const host = (process.env.HOST ?? 'http://127.0.0.1:8790').replace(/\/+$/, '');
+const out = process.argv[2] ?? 'docs/screenshots/embed';
+mkdirSync(out, { recursive: true });
+const failures = [];
+const check = (ok, what) => {
+  console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`);
+  if (!ok) failures.push(what);
+};
+
+const browser = await chromium.launch();
+
+async function open(query, { width = 1440, height = 1000, scale = 1 } = {}) {
+  const context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: scale, colorScheme: 'light' });
+  const page = await context.newPage();
+  const requests = [];
+  const errors = [];
+  page.on('request', (r) => requests.push(r.url()));
+  page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.goto(`${host}/${query}`, { waitUntil: 'networkidle' });
+  if (!query.includes('noembed')) await ready(page);
+  return { page, context, requests, errors };
+}
+
+/** Waits until the overview has data (KPI values rendered inside the shadow root). */
+async function ready(page) {
+  await page.waitForFunction(() => {
+    const root = document.querySelector('#dossier')?.shadowRoot;
+    return !!root && root.querySelectorAll('dd.num').length >= 5 && !root.querySelector('.skeleton');
+  }, null, { timeout: 20_000 });
+  await page.waitForTimeout(300);
+}
+
+const PROPS = ['color', 'font-family', 'font-size', 'font-weight', 'line-height', 'letter-spacing', 'text-transform', 'box-sizing', 'margin-top', 'padding-top', 'padding-left', 'border-top-width', 'border-top-style', 'text-decoration-line', 'text-decoration-style', 'background-color', 'height'];
+
+/** Computed styles of elements inside the embed, by role in the UI. */
+const embedStyles = (page) =>
+  page.evaluate((props) => {
+    const root = document.querySelector('#dossier').shadowRoot;
+    const pick = {
+      root: root.querySelector('.dossier-embed'),
+      navLink: root.querySelector('nav[aria-label="Site"] a'),
+      segmentButton: root.querySelector('[role="radiogroup"] button, [role="group"] button, button'),
+      kpi: root.querySelector('dd.num'),
+      cell: root.querySelector('td'),
+      heading: root.querySelector('h2'),
+    };
+    return Object.fromEntries(
+      Object.entries(pick).map(([k, el]) => {
+        if (!el) return [k, null];
+        const cs = getComputedStyle(el);
+        return [k, Object.fromEntries(props.map((p) => [p, cs.getPropertyValue(p)]))];
+      }),
+    );
+  }, PROPS);
+
+/** Computed styles of the host's own elements. */
+const hostStyles = (page) =>
+  page.evaluate((props) => {
+    const sel = { body: 'body', h1: '.hq-bar h1', sample: '#sample', button: '#mode', navLink: '.hq-side a', container: '#dossier' };
+    return Object.fromEntries(
+      Object.entries(sel).map(([k, s]) => {
+        const cs = getComputedStyle(document.querySelector(s));
+        return [k, Object.fromEntries(props.filter((p) => p !== 'height').map((p) => [p, cs.getPropertyValue(p)]))];
+      }),
+    );
+  }, PROPS);
+
+const diff = (a, b) => {
+  const out = [];
+  for (const k of Object.keys(a)) for (const p of Object.keys(a[k] ?? {})) if (a[k][p] !== b[k]?.[p]) out.push(`${k}.${p}: ${a[k][p]} -> ${b[k]?.[p]}`);
+  return out;
+};
+
+// 1. Host CSS cannot restyle the embed: the same elements compute the same styles under hostile CSS.
+{
+  const calm = await open('?theme=light');
+  const hostile = await open('?theme=light&hostile=1');
+  const a = await embedStyles(calm.page);
+  const b = await embedStyles(hostile.page);
+  check(Object.values(a).every(Boolean), 'embed elements found for the style comparison');
+  const d = diff(a, b);
+  check(d.length === 0, `hostile host CSS does not change the embed${d.length ? `\n      ${d.join('\n      ')}` : ''}`);
+  check(a.root['font-size'] === '14px', `embed text size is 14px whatever the host root size (${a.root['font-size']})`);
+  check(b.segmentButton['padding-left'] !== '0px', 'button { all: unset } on the host does not reach embed buttons');
+  const hostileHost = await hostile.page.evaluate(() => getComputedStyle(document.querySelector('#sample')).color);
+  check(hostileHost === 'rgb(255, 0, 0)', 'the hostile stylesheet really is active on the host page');
+  for (const r of [calm, hostile]) await r.context.close();
+}
+
+// 2. The embed cannot restyle the host, and adds no stylesheet to the document.
+{
+  const without = await open('?theme=light&noembed=1');
+  const withEmbed = await open('?theme=light');
+  const d = diff(await hostStyles(without.page), await hostStyles(withEmbed.page));
+  check(d.length === 0, `mounting the embed does not change host styles${d.length ? `\n      ${d.join('\n      ')}` : ''}`);
+  const sheets = await withEmbed.page.evaluate(() => [document.styleSheets.length, document.adoptedStyleSheets.length]);
+  const base = await without.page.evaluate(() => [document.styleSheets.length, document.adoptedStyleSheets.length]);
+  check(sheets[0] === base[0] && sheets[1] === 0, `no stylesheet added to the document (${base} -> ${sheets})`);
+  await without.context.close();
+  await withEmbed.context.close();
+}
+
+// 3. Networking only through the host's fetcher; the route stays inside the embed.
+{
+  const r = await open('?theme=light');
+  const before = r.page.url();
+  const root = r.page.locator('#dossier');
+  await root.getByRole('link', { name: 'Pages', exact: true }).click();
+  await r.page.waitForFunction(() => document.querySelector('#dossier').shadowRoot.querySelector('nav[aria-label="Site"] a[aria-current="page"]')?.textContent?.includes('Pages'));
+  await r.page.waitForLoadState('networkidle');
+  check(r.page.url() === before, `in-app navigation leaves the host URL alone (${r.page.url()})`);
+  const foreign = r.requests.filter((u) => {
+    const url = new URL(u);
+    return url.origin !== host || !(url.pathname === '/' || url.pathname.startsWith('/embed/') || url.pathname === '/hq-api/dossier');
+  });
+  check(foreign.length === 0, `every request goes to the host page, its embed files or its proxy${foreign.length ? `: ${foreign.join(', ')}` : ''}`);
+  const routes = await r.page.evaluate(() => window.__fetches);
+  check(routes.length > 0 && routes.every((x) => /^(analytics\.|sites$|deploys$)/.test(x)), `fetcher calls are analytics reads only (${[...new Set(routes)].join(', ')})`);
+  check(r.errors.length === 0, `no console errors${r.errors.length ? `: ${r.errors.join(' | ')}` : ''}`);
+  await r.context.close();
+}
+
+// 4. Host-owned route: navigate() writes the host URL, reload restores it, back moves the embed.
+{
+  const r = await open('?theme=light&hoststate=1');
+  await r.page.locator('#dossier').getByRole('link', { name: 'Problems', exact: true }).click();
+  await r.page.waitForFunction(() => new URL(location.href).searchParams.get('r') === '#/site/problems');
+  check(true, 'navigate() hands the route to the host (?r=#/site/problems)');
+  await r.page.reload({ waitUntil: 'networkidle' });
+  const current = () => r.page.evaluate(() => document.querySelector('#dossier').shadowRoot.querySelector('nav[aria-label="Site"] a[aria-current="page"]')?.textContent?.trim());
+  await r.page.waitForFunction(() => document.querySelector('#dossier').shadowRoot?.querySelector('nav[aria-label="Site"] a[aria-current="page"]'));
+  check((await current()) === 'Problems', 'reload restores the route from the host URL');
+  await r.page.goBack({ waitUntil: 'networkidle' });
+  await r.page.waitForTimeout(300);
+  check((await current()) === 'Overview', 'host back button moves the embed back');
+  await r.context.close();
+}
+
+// 5. Keyboard and accessibility inside the shadow root.
+{
+  const r = await open('?theme=light');
+  await r.page.focus('#mode');
+  await r.page.keyboard.press('Tab');
+  const focus = await r.page.evaluate(() => {
+    const inner = document.querySelector('#dossier').shadowRoot.activeElement;
+    const cs = inner && getComputedStyle(inner);
+    return { outer: document.activeElement?.id, text: inner?.textContent?.trim(), outline: cs && `${cs.outlineStyle} ${cs.outlineWidth} ${cs.outlineColor}` };
+  });
+  check(focus.outer === 'dossier' && focus.text === 'Overview', `Tab moves from the host into the embed's first link (${JSON.stringify(focus)})`);
+  check(/^solid 2px /.test(focus.outline ?? ''), `focus ring visible inside the shadow root (${focus.outline})`);
+  await r.page.screenshot({ path: `${out}/focus-light-1440.png`, clip: { x: 220, y: 100, width: 1220, height: 260 } });
+  await r.page.keyboard.press('Tab');
+  await r.page.keyboard.press('Enter');
+  await r.page.waitForFunction(() => document.querySelector('#dossier').shadowRoot.querySelector('nav[aria-label="Site"] a[aria-current="page"]')?.textContent?.includes('Pages'));
+  check(true, 'Enter on a focused link navigates inside the embed');
+  const aria = await r.page.locator('#dossier').ariaSnapshot();
+  check(/navigation "Site"/.test(aria) && /link "Pages"/.test(aria) && /radiogroup|group|button/.test(aria), 'landmarks and controls are exposed to assistive technology');
+  check(r.errors.length === 0, `no console errors${r.errors.length ? `: ${r.errors.join(' | ')}` : ''}`);
+  await r.context.close();
+}
+
+// 6. Screenshots: light and dark at 1440 and 390, plus the hostile host page.
+for (const theme of ['light', 'dark']) {
+  for (const [label, width, height, scale] of [
+    ['1440', 1440, 1000, 1],
+    ['390', 390, 844, 2],
+  ]) {
+    const r = await open(`?theme=${theme}`, { width, height, scale });
+    const overflow = await r.page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+    check(overflow <= 0, `${theme} ${label}: no horizontal overflow (${overflow}px)`);
+    await r.page.screenshot({ path: `${out}/overview-${theme}-${label}.png` });
+    check(r.errors.length === 0, `${theme} ${label}: no console errors${r.errors.length ? `: ${r.errors.join(' | ')}` : ''}`);
+    await r.context.close();
+  }
+}
+{
+  const r = await open('?theme=dark&hostile=1');
+  await r.page.screenshot({ path: `${out}/hostile-dark-1440.png` });
+  await r.context.close();
+}
+
+await browser.close();
+console.log(failures.length ? `\n${failures.length} check(s) failed` : `\nall checks passed; screenshots in ${out}`);
+process.exitCode = failures.length ? 1 : 0;
