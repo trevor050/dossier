@@ -200,7 +200,8 @@ function Shell({ status }: { status: Status }) {
 
   // Site: the URL wins, then the remembered one, then the first site.
   const remembered = readPref<string>('site', 'default');
-  const siteId = [hash.site, remembered].find((id) => id && status.sites.some((s) => s.id === id)) ?? status.sites[0]?.id ?? 'default';
+  const querySite = new URLSearchParams(location.search).get('site');
+  const siteId = [hash.site, querySite, remembered].find((id) => id && status.sites.some((s) => s.id === id)) ?? status.sites[0]?.id ?? 'default';
   const site: SiteInfo = status.sites.find((s) => s.id === siteId) ?? {
     id: 'default',
     name: 'Default',
