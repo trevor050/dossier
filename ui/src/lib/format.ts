@@ -117,7 +117,7 @@ export function waveLabel(manifest: string): string {
 export function pageLabel(path: string): string {
   if (path === '/') return 'Home';
   const last = path.replace(/\/$/, '').split('/').pop() ?? path;
-  return last.replace(/[-_]+/g, ' ').replace(/^\w/, (c) => c.toUpperCase());
+  return last.split(/%23/i).map(part => part.replace(/[-_]+/g, ' ').replace(/^\w/, c => c.toUpperCase())).join(' › ');
 }
 
 /** The next calendar midnight in the site timezone, including DST transitions. */

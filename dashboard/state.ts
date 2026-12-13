@@ -33,8 +33,9 @@ function parse(hash: string): { state: HashState; legacy: boolean } {
   const raw = hash.replace(/^#/, '');
   if (raw.startsWith('/') || raw === '') {
     const [section, id] = raw.replace(/^\/?/, '').split('/').filter(Boolean).map(safeDecode);
-    const make = section ? LEGACY[section] : undefined;
-    return { state: make ? make(id) : {}, legacy: raw !== '' };
+    const make = section && Object.hasOwn(LEGACY, section) ? LEGACY[section] : undefined;
+    // The classic sign-in bundle is also mounted for signed-out React deep links.
+    return { state: make ? make(id) : {}, legacy: !!make };
   }
   const state: HashState = {};
   for (const [k, v] of new URLSearchParams(raw)) if (v !== '') state[k] = v;

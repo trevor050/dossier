@@ -129,5 +129,7 @@ export function normPath(p: string | null | undefined): string {
     }
   }
   if (raw.length > 1 && raw.endsWith('/')) raw = raw.replace(/\/+$/, '') || '/';
-  return raw.slice(0, 120).toLowerCase();
+  // Lowercase can expand a character. Bound the resulting key and keep it URL-safe
+  // when the cut lands between two UTF-16 code units of the same character.
+  return raw.toLowerCase().slice(0, 120).replace(/[\uD800-\uDBFF]$/, '\uFFFD');
 }

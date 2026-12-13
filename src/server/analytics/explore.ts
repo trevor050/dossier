@@ -2,7 +2,8 @@ import { pageCatalog, pageKey, paths } from '../dashboard/site.js';
 import { resolvedSource } from '../dashboard/source.js';
 import type { Db } from '../db.js';
 import { normPath } from './channel.js';
-import { kpis, loadSegment, pageStats, sectionData, type Kpis, type ReportOpts } from './report.js';
+import { filterQuality, kpis, loadSegment, pageStats, sectionData, type Kpis, type ReportOpts } from './report.js';
+import { pulseCampaignLabel, pulseDeviceLabel, pulseEngaged, pulseLocalTime, pulseNetworkLabel, pulsePlaceLabel, pulseSourceLabel } from './pulse-dimensions.js';
 import { resolveWindow, type Window } from './range.js';
 import { HOW_LABELS, humanize, labeler, lc, segmentCatalog, segmentFacts, targetSegments, WHO_LABELS, whoSegment, type Labeler } from './segments.js';
 import { prospectLens } from './prospects.js';
@@ -176,18 +177,69 @@ async function customTypesFor(db: Db, siteId: string, w: Window, goals: string[]
   return (await actionTypes(db, siteId, w.from, w.to, goals, true)).map((t) => t.type);
 }
 
-export async function visits(
-  db: Db,
-  o: ReportOpts & { q?: string | null; org?: string | null; page?: string | null; channel?: string | null; group?: string | null; offset?: number; sid?: string | null; pageGroup?:string|null; pathId?:string|null; mode?:string|null },
-) {
+type VisitFilters = {
+  q?: string | null;
+  org?: string | null;
+  page?: string | null;
+  channel?: string | null;
+  group?: string | null;
+  offset?: number;
+  sid?: string | null;
+  pageGroup?: string | null;
+  pathId?: string | null;
+  mode?: string | null;
+  bucket?: string | null;
+  weekday?: string | null;
+  hour?: string | null;
+  action?: string | null;
+  subject?: string | null;
+  area?: string | null;
+  sourceLabel?: string | null;
+  campaign?: string | null;
+  place?: string | null;
+  network?: string | null;
+  device?: string | null;
+  tier?: string | null;
+};
+
+function visitPagePath(page: string): string {
+  // A key can end with a slash if normPath clipped a longer path at a separator.
+  return page.endsWith('/') && normPath(`${page}x`) === page ? page : normPath(page);
+}
+
+export async function visits(db: Db, o: ReportOpts & VisitFilters) {
   const { w, first, base, L } = await setup(db, o);
-  const custom = await customTypesFor(db, o.siteId, w, o.config.goals.map((g) => g.name));
-  const { visits: all, truncated } = await loadSegment(db, o, { ...base, from: w.from, to: w.to, eventTypes: [...FORM_TYPES, ...custom], clicks: true });
+  const goals = o.config.goals.map((g) => g.name);
+  // Reserve detail capacity for the selected action, including events attached to a visit
+  // that starts just inside the window. Page, quality and goal facts are loaded separately.
+  const eventTypes = o.action
+    ? [o.action].filter((type) => !NOISE.test(type) || goals.includes(type))
+    : [...FORM_TYPES, ...await customTypesFor(db, o.siteId, w, goals)];
+  const { visits: all, truncated } = await loadSegment(db, o, { ...base, from: w.from, to: w.to, eventTypes, clicks: !o.action });
   let list = all;
   if (o.org) list = list.filter((v) => (v.org ?? '(unknown)') === o.org);
-  if (o.page) {
-    const p = normPath(o.page);
-    list = list.filter((v) => v.views.some((pv) => pv.path === p));
+  const path = o.page ? visitPagePath(o.page) : null;
+  if (o.action) {
+    list = list.filter((v) => v.events.some((e) => e.type === o.action
+      && (!path || e.page === path) && (!o.subject || e.data?.subject === o.subject)));
+  }
+  if (o.area) {
+    list = list.filter((v) => v.views.some((pv) => (!path || pv.path === path) && pv.sections?.some((s) => s.key === o.area)));
+  }
+  if (path && !o.action && !o.area) list = list.filter((v) => v.views.some((pv) => pv.path === path));
+  if (o.sourceLabel) list = list.filter((v) => pulseSourceLabel(v) === o.sourceLabel);
+  if (o.campaign) list = list.filter((v) => pulseCampaignLabel(v) === o.campaign);
+  if (o.place) list = list.filter((v) => pulsePlaceLabel(v) === o.place);
+  if (o.network) list = list.filter((v) => pulseNetworkLabel(v) === o.network);
+  if (o.device) list = list.filter((v) => pulseDeviceLabel(v) === o.device);
+  if (o.tier) list = list.filter((v) => v.tier === o.tier);
+  if (o.bucket || o.weekday || o.hour) {
+    list = list.filter((v) => {
+      const { bucket, weekday, hour } = pulseLocalTime(v.start, w.tz);
+      return (!o.bucket || o.bucket === bucket || o.bucket === bucket.slice(0, 10))
+        && (!o.weekday || o.weekday === String(weekday))
+        && (!o.hour || o.hour === String(hour) || o.hour === bucket.slice(-2));
+    });
   }
   const catalog=pageCatalog(o.site.settings.page_groups);
   if(o.sid)list=list.filter(v=>v.sid===o.sid);
@@ -198,6 +250,12 @@ export async function visits(
   });
   if(o.mode==='deep')list=list.filter(v=>v.views.length>1||(v.engaged??0)>=30);
   if(o.mode==='converted')list=list.filter(v=>v.conversions.size>0);
+  if (o.mode === 'engaged') list = list.filter(pulseEngaged);
+  if (o.mode === 'returning') list = list.filter((v) => v.returning);
+  if (o.mode === 'excluded') {
+    const includedByDefault = new Set(filterQuality(list));
+    list = list.filter((v) => !includedByDefault.has(v));
+  }
   if (o.channel) list = list.filter((v) => v.attribution.channel === o.channel || v.attribution.source === o.channel);
   if (o.q) {
     const q = o.q.toLowerCase();

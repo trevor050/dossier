@@ -84,6 +84,8 @@ Self-hosted person-level analytics. Package `@trevor050/dossier` (not yet on npm
 - Production Site aggregates come from `analytics.site`; story lists load `analytics.visits` lazily (page_group/path_id/sid/mode, 40 per page). Outcome per page view is exclusive: converted > onward > quick (<10 s) > read > untimed. Sections come from `analytics.attention` strips; the Site view never shows scroll % (some beacons report unreliable scroll). Deploy markers come from `?api=deploys`.
 - Wave key = `campaign` when it differs from `arm` (Attio `wave` field after the CRM sync), else `manifest`. Arm kinds (`ARM_KINDS`: partner, buyer; default cold): only cold counts in cold rates. Drafts must never mention site visits.
 
+- 0.5.1: `AdminOptions.dashboard` (`full` by default) supplies presentation defaults for both shells. `analytics` opens React Site → Analytics. Keep `analytics.pulse` and `analytics.visits` aligned via pulse-dimensions.ts, including local time, action subjects and quality exclusions. Filtered drilldowns need `qt=all&bots=1&mode=excluded`. Run test/{pulse,visit-drilldowns,fragment-crawler,dashboard-config}.test.ts after rebuilding assets.
+
 ## Commands
 - `npm run build` (assets → tsc → postbuild version check). `npm test` (vitest, PGlite integration). `npm run typecheck`.
 - `npm run demo` → localhost:8787 (`/api/admin`, sample site at `/`). Demo sets `DOSSIER_GOALS` (seed has goal events and one cookieless visitor).

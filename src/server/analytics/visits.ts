@@ -167,6 +167,32 @@ export function likelyEmailScanner(v: TierFacts): boolean {
   return view.scroll===0 && !(view.sections??[]).slice(1).some((s)=>s.seconds>0);
 }
 
+/**
+ * Two distinct encoded fragment URLs on one page, visited in quick succession, are a
+ * common crawler signature: fragments normally stay in the browser instead of being
+ * requested as part of a path. Require actual timing and no reported input, clicks,
+ * forms, scrolling, or conversions. Missing interaction instrumentation is not proof
+ * of a person, but missing timing is not proof of a crawl either.
+ */
+export function likelyFragmentCrawler(v: TierFacts): boolean {
+  if (v.conversions.size || v.interactions > 0 || (v.signals?.inputs ?? 0) > 0 ||
+      (v.signals?.implausible ?? 0) > 0 || evidenceOf(v) > 0 ||
+      v.clicks?.length || v.events?.some((e) => isInteractionEvent(e.type))) return false;
+  if ((v.engaged ?? 0) >= 10 || v.views.some((p) =>
+    (p.active ?? 0) > 3 || (p.scroll ?? 0) > 0 || (p.sections ?? []).slice(1).some((s) => s.seconds > 0))) return false;
+  for (let i = 1; i < v.views.length; i++) {
+    const a = v.views[i - 1]!;
+    const b = v.views[i]!;
+    const ma = /^(.*?)%23([^/?#]+)$/i.exec(a.path);
+    const mb = /^(.*?)%23([^/?#]+)$/i.exec(b.path);
+    if (!ma || !mb || ma[1] !== mb[1] || ma[2] === mb[2]) continue;
+    if (a.active == null || b.active == null || a.active < 0 || b.active < 0 || a.active > 3 || b.active > 3) continue;
+    if (b.ts < a.ts || b.ts - a.ts > 5000) continue;
+    return true;
+  }
+  return false;
+}
+
 const CURATED_KIND = new Map<number, NetworkKind>(CURATED.flatMap((g) => g.asns.map((asn): [number, NetworkKind] => [asn, g.kind])));
 
 /** The curated seed's entry for an ASN: the fallback before (or without) a `networks refresh`. */
@@ -299,6 +325,7 @@ export function tierOf(v: TierFacts, homeCountries: string[], allow?: ReadonlySe
     return ['datacenter', `${net.label}; ${NO_INPUT}${net.strict ? '' : ' or reading'}${pokes}`];
   }
   if (v.conversions.size) return ['converted', 'reached a goal or clicked a phone or email link'];
+  if (likelyFragmentCrawler(v)) return ['automated', 'distinct encoded-fragment paths visited within 5 seconds, each with at most 3 seconds of activity and no reported interaction'];
   if (likelyEmailScanner(v)) return ['email-scanner', 'email or tracked link; one page, 1920px Windows Chrome, 14–50s, zero scroll and no interaction or section progress beyond the first'];
   const flags = v.signals?.flags ?? automationFlags(v, net);
   if (flags.length >= 2 && !human) return ['automated', `${flags.join(' + ')}; ${NO_INPUT}`];

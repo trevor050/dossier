@@ -169,7 +169,8 @@ export function labeler(settings: SiteSettings, goalLabels: Map<string, string>)
       if (path === '/') return 'Home';
       if (path === '(unknown)') return 'Unknown page';
       const last = path.split('/').filter(Boolean).pop() ?? path;
-      return humanize(last);
+      // Preserve the original path as the visit key, even for crawler URLs.
+      return last.split(/%23/i).map(humanize).join(' › ');
     },
     event(type) {
       return custom[`event:${type}`] ?? goalLabels.get(type) ?? humanize(type);

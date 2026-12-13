@@ -1,9 +1,9 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createAdminHandler } from '../src/server/admin/handler.js';
 import * as analytics from '../src/server/analytics/report.js';
 import * as explore from '../src/server/analytics/explore.js';
 import { attribute, normPath, ownHostMatcher } from '../src/server/analytics/channel.js';
-import { dayKey, dayStart, resolveWindow, wallClock } from '../src/server/analytics/range.js';
+import { buckets, dayKey, dayStart, hourKey, resolveWindow, validTimezone, wallClock } from '../src/server/analytics/range.js';
 import { quantile } from '../src/server/analytics/stats.js';
 import { getConfig } from '../src/server/config.js';
 import { createPgliteDb, type Db } from '../src/server/db.js';
@@ -122,6 +122,34 @@ const opts = (extra: Partial<analytics.ReportOpts> = {}): analytics.ReportOpts =
 });
 
 describe('range', () => {
+  it('reuses one formatter per timezone while keeping each timestamp’s actual offset', () => {
+    const DateTimeFormat = Intl.DateTimeFormat;
+    const format = vi.spyOn(Intl, 'DateTimeFormat').mockImplementation(function (locales, options) {
+      return new DateTimeFormat(locales, options);
+    });
+    try {
+      const london = 'Europe/London';
+      const kathmandu = 'Asia/Kathmandu';
+      const winter = Date.parse('2026-01-01T20:20:00Z');
+      const summer = Date.parse('2026-06-01T20:20:00Z');
+      expect(validTimezone(london)).toBe(london);
+      expect(hourKey(winter, london)).toBe('2026-01-01T20');
+      expect(hourKey(summer, london)).toBe('2026-06-01T21');
+      expect(dayKey(winter, kathmandu)).toBe('2026-01-02');
+      expect(hourKey(summer, kathmandu)).toBe('2026-06-02T02');
+      expect(format).toHaveBeenCalledTimes(2);
+    } finally {
+      format.mockRestore();
+    }
+  });
+
+  it('includes the final partial hour after a half-hour spring shift', () => {
+    const from = new Date('2026-10-02T12:00:00Z');
+    const now = new Date('2026-10-03T16:05:00Z');
+    const w = resolveWindow('today', 'Australia/Lord_Howe', now, from);
+    expect(buckets(w)).toEqual(['2026-10-04T00', '2026-10-04T01', '2026-10-04T02', '2026-10-04T03']);
+  });
+
   it('starts days at local midnight and compares with the prior period of the same length', () => {
     const at = new Date('2026-03-08T15:00:00Z'); // DST starts in New York that day
     expect(dayStart('2026-03-08', 'America/New_York').toISOString()).toBe('2026-03-08T05:00:00.000Z');

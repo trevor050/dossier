@@ -18,6 +18,8 @@ export type Window = {
 };
 
 const DAY_MS = 86_400_000;
+const offsetFormats = new Map<string, Intl.DateTimeFormat>();
+const MAX_OFFSET_FORMATS = 128;
 
 export function parseRange(v: string | null | undefined, days?: number | null): RangeKey {
   if (v && (RANGE_KEYS as string[]).includes(v)) return v as RangeKey;
@@ -31,22 +33,29 @@ export function parseRange(v: string | null | undefined, days?: number | null): 
   return '30d';
 }
 
+function offsetFormat(tz: string): Intl.DateTimeFormat {
+  const cached = offsetFormats.get(tz);
+  if (cached) return cached;
+  const format = new Intl.DateTimeFormat('en-US', {
+    timeZone: tz,
+    hourCycle: 'h23',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  });
+  if (offsetFormats.size >= MAX_OFFSET_FORMATS) {
+    offsetFormats.delete(offsetFormats.keys().next().value!);
+  }
+  offsetFormats.set(tz, format);
+  return format;
+}
+
 /** The UTC offset (ms) of `tz` at instant `at`. */
 function offsetAt(at: number, tz: string): number {
-  const parts = Object.fromEntries(
-    new Intl.DateTimeFormat('en-US', {
-      timeZone: tz,
-      hourCycle: 'h23',
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-    })
-      .formatToParts(new Date(at))
-      .map((p) => [p.type, p.value]),
-  );
+  const parts = Object.fromEntries(offsetFormat(tz).formatToParts(at).map(p => [p.type, p.value]));
   const asUtc = Date.UTC(+parts.year!, +parts.month! - 1, +parts.day!, +parts.hour!, +parts.minute!, +parts.second!);
   return asUtc - Math.floor(at / 1000) * 1000;
 }
@@ -101,7 +110,7 @@ export function addDays(key: string, n: number): string {
 export function validTimezone(tz: string | null | undefined): string {
   if (!tz) return 'UTC';
   try {
-    new Intl.DateTimeFormat('en-US', { timeZone: tz });
+    offsetFormat(tz);
     return tz;
   } catch {
     return 'UTC';
@@ -131,6 +140,8 @@ export function buckets(w: Window): string[] {
   const out: string[] = [];
   if (w.hourly) {
     for (let t = w.from.getTime(); t <= w.to.getTime(); t += 3_600_000) out.push(hourKey(t, w.tz));
+    // After a fractional-hour DST change, the UTC steps can end before the final local hour.
+    if (out.length) out.push(hourKey(w.to, w.tz));
     return [...new Set(out)];
   }
   const last = dayKey(w.to, w.tz);

@@ -36,7 +36,12 @@ export function setSite(id: string): void {
   } catch {
     /* ignore */
   }
-  if (location.search) history.replaceState(null, '', `${BASE}${location.hash}`);
+  // Preserve explicit classic and multi-site entry points across refreshes.
+  const url = new URL(location.href);
+  if (url.searchParams.has('site') && url.searchParams.get('site') !== id) {
+    url.searchParams.set('site', id);
+    history.replaceState(null, '', url.href);
+  }
 }
 
 export class ApiError extends Error {
