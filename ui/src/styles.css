@@ -1,6 +1,9 @@
 /* Dossier UI. Crisp neutrals (zinc-like light, near-black dark), one blue accent, a small status set.
    Chart colors come from the dataviz reference palette and were checked with its validator in both modes:
-   outcome bars magenta / yellow / blue / aqua (adjacent CVD and normal-vision floors pass). */
+   outcome bars magenta / yellow / blue / aqua (adjacent CVD and normal-vision floors pass). The board
+   categorical slots --color-viz-1..8 are the reference palette, validated against --color-paper in both modes
+   (light: contrast WARN, so every multi-series chart carries a legend with values; dark: pass).
+   Every color the UI paints comes from a token here: sites and embeds theme by overriding them. */
 @import 'tailwindcss';
 @import '@fontsource-variable/geist';
 @import '@fontsource-variable/geist-mono';
@@ -36,6 +39,15 @@
   --color-viz-conv: #0f9f6e;
   --color-header: rgb(249 249 251 / 0.8);
   --color-badge: #1b64be;
+  --color-badge-ink: #ffffff;
+  --color-viz-1: #257de0;
+  --color-viz-2: #f47230;
+  --color-viz-3: #00b894;
+  --color-viz-4: #f2a600;
+  --color-viz-5: #ee7fac;
+  --color-viz-6: #008a17;
+  --color-viz-7: #6a4ce2;
+  --color-viz-8: #ec4647;
 
   --font-sans: 'Geist Variable', ui-sans-serif, system-ui, sans-serif;
   --font-mono: 'Geist Mono Variable', ui-monospace, monospace;
@@ -44,6 +56,7 @@
   --radius-input: 7px;
   --shadow-pop: 0 0 0 1px rgb(0 0 0 / 0.04), 0 4px 8px -2px rgb(0 0 0 / 0.06), 0 16px 32px -8px rgb(0 0 0 / 0.14);
   --shadow-seg: 0 0 0 1px rgb(0 0 0 / 0.06), 0 1px 2px rgb(0 0 0 / 0.06);
+  --shadow-input: 0 1px 1px rgb(0 0 0 / 0.03);
   --color-scrim: rgb(9 9 11 / 0.35);
   --dur-micro: 120ms;
   --dur-short: 180ms;
@@ -81,6 +94,14 @@
     --color-viz-conv: #10b981;
     --color-header: rgb(11 11 12 / 0.75);
     --color-badge: #1d6ec9;
+    --color-viz-1: #338ced;
+    --color-viz-2: #e76624;
+    --color-viz-3: #00a888;
+    --color-viz-4: #d28e05;
+    --color-viz-5: #e24d8b;
+    --color-viz-6: #0aac23;
+    --color-viz-7: #9887ef;
+    --color-viz-8: #eb6263;
     --shadow-pop: 0 0 0 1px rgb(255 255 255 / 0.06), 0 16px 32px -8px rgb(0 0 0 / 0.6);
     --shadow-seg: 0 0 0 1px rgb(255 255 255 / 0.06), 0 1px 2px rgb(0 0 0 / 0.4);
     --color-scrim: rgb(0 0 0 / 0.55);
@@ -116,6 +137,14 @@
   --color-viz-conv: #10b981;
   --color-header: rgb(11 11 12 / 0.75);
   --color-badge: #1d6ec9;
+  --color-viz-1: #338ced;
+  --color-viz-2: #e76624;
+  --color-viz-3: #00a888;
+  --color-viz-4: #d28e05;
+  --color-viz-5: #e24d8b;
+  --color-viz-6: #0aac23;
+  --color-viz-7: #9887ef;
+  --color-viz-8: #eb6263;
   --shadow-pop: 0 0 0 1px rgb(255 255 255 / 0.06), 0 16px 32px -8px rgb(0 0 0 / 0.6);
   --shadow-seg: 0 0 0 1px rgb(255 255 255 / 0.06), 0 1px 2px rgb(0 0 0 / 0.4);
   --color-scrim: rgb(0 0 0 / 0.55);
@@ -150,6 +179,15 @@
   --color-viz-conv: var(--color-viz-conv);
   --color-header: var(--color-header);
   --color-badge: var(--color-badge);
+  --color-badge-ink: var(--color-badge-ink);
+  --color-viz-1: var(--color-viz-1);
+  --color-viz-2: var(--color-viz-2);
+  --color-viz-3: var(--color-viz-3);
+  --color-viz-4: var(--color-viz-4);
+  --color-viz-5: var(--color-viz-5);
+  --color-viz-6: var(--color-viz-6);
+  --color-viz-7: var(--color-viz-7);
+  --color-viz-8: var(--color-viz-8);
   --font-sans: var(--font-sans);
   --font-mono: var(--font-mono);
   --text-xs: 0.75rem;

@@ -1,8 +1,10 @@
 import { lookupReadToken, READ_TOKEN_PREFIX } from '../read-token.js';
+import { READ_TOKEN_ROUTES } from '../../routes.js';
 import { log } from '../log.js';
 import { ProspectInputError } from '../outreach/prospect-state.js';
 import { dataVersion } from '../data-version.js';
-import { NEXT_ASSETS, NEXT_HTML } from '../../generated/next-assets.js';
+import { NEXT_ASSETS, NEXT_BUILD, NEXT_HTML } from '../../generated/next-assets.js';
+import { VERSION } from '../../version.js';
 import { graphReport, wavesReport, orgReport } from '../dashboard/graph.js';
 import { listTasks, teammateFor, updateTask } from '../dashboard/tasks.js';
 import { listDeploys } from '../dashboard/deploys.js';
@@ -132,10 +134,12 @@ export function offModuleFor(route: string, modules: Modules): ModuleName | null
   return null;
 }
 
+/** Escapes a value for a double-quoted HTML attribute. */
+const attr = (value: string) => value.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+
 function dashboardMeta(config: DashboardConfig): string {
-  const escape = (value: string) => value.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
-  const title = config.name ? `<meta name="dossier-dashboard-name" content="${escape(config.name)}">` : '';
-  const range = config.defaultRange ? `<meta name="dossier-dashboard-range" content="${escape(config.defaultRange)}">` : '';
+  const title = config.name ? `<meta name="dossier-dashboard-name" content="${attr(config.name)}">` : '';
+  const range = config.defaultRange ? `<meta name="dossier-dashboard-range" content="${attr(config.defaultRange)}">` : '';
   return `${title}${range}<meta name="dossier-dashboard-preset" content="${config.preset}"><meta name="dossier-dashboard-outreach" content="${config.outreach}"><meta name="dossier-dashboard-inbox" content="${config.inbox}">`;
 }
 
@@ -199,16 +203,8 @@ type Auth =
 
 const accessConfigured = (config: DossierConfig) => Boolean(config.access.teamDomain && config.access.audiences.length);
 
-// Explicit allowlist. New analytics routes need to opt in after their read behavior is checked.
-/** Admin API routes a site read token (`dsr_`) may call: analytics reads, `sites` and `deploys`. Hosts proxying the embed allow exactly these. */
-export const READ_TOKEN_ROUTES: ReadonlySet<string> = new Set([
-  'analytics.site', 'analytics.compare', 'analytics.brief', 'analytics.visits', 'analytics.segments',
-  'analytics.flows', 'analytics.attention', 'analytics.actions', 'analytics.overview', 'analytics.acquisition',
-  'analytics.content', 'analytics.page', 'analytics.behavior', 'analytics.funnels', 'analytics.audience',
-  'analytics.quality', 'analytics.live', 'analytics.pulse', 'sites', 'deploys',
-  // Metrics module reads (metrics/read.ts): aggregates after k-suppression, 404 when the site has no module.
-  'metrics.registry', 'metrics.series', 'metrics.breakdown', 'signals.list', 'boards',
-]);
+/** Admin API routes a site read token (`dsr_`) may call. Defined dependency-free in src/routes.ts for host proxies. */
+export { READ_TOKEN_ROUTES };
 
 /**
  * Dashboard authentication. DOSSIER_AUTH picks the methods: `token` (bearer or the signed
@@ -352,6 +348,12 @@ export function createAdminHandler(options: AdminOptions = {}): Handler {
     const assetName = url.searchParams.get('asset');
     if (assetName) return asset(assetName);
     const route = url.searchParams.get('api');
+    // Open dashboard tabs poll this to notice a newer UI build. Public: it reveals the release (as
+    // /health does) and an opaque build id, nothing about sites or data.
+    if (route === 'version') {
+      if (req.method !== 'GET') return text('Method not allowed', 405);
+      return json({ version: VERSION, build: NEXT_BUILD });
+    }
     if (!route) {
       if (req.method !== 'GET') return text('Method not allowed',405);
       // The React dashboard is the default; `?ui=classic` keeps the previous one reachable.
@@ -373,7 +375,12 @@ export function createAdminHandler(options: AdminOptions = {}): Handler {
       }
       const siteDashboard = dashboardConfig(dashboardOptions, pageSite);
       const defaultSite = (process.env.DOSSIER_DEFAULT_SITE??'default').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
-      return new Response(NEXT_HTML.replace('<head>',() => '<head>'+dashboardMeta(siteDashboard)+'<meta name="dossier-default-site" content="'+defaultSite+'">'),{headers:{...PAGE_HEADERS,'content-type':'text/html; charset=utf-8'}});
+      // `dossier-auth` tells the shell which Sign out applies (none in the demo).
+      const authMeta = '<meta name="dossier-auth" content="' + auth.via + '">';
+      // The site's design-token overrides (setting `theme`, validated on write and read).
+      const theme = pageSite?.settings.theme;
+      const themeMeta = theme ? '<meta name="dossier-theme" content="' + attr(JSON.stringify(theme)) + '">' : '';
+      return new Response(NEXT_HTML.replace('<head>',() => '<head>'+dashboardMeta(siteDashboard)+'<meta name="dossier-default-site" content="'+defaultSite+'">'+authMeta+themeMeta),{headers:{...PAGE_HEADERS,'content-type':'text/html; charset=utf-8'}});
     }
 
     const base = getConfig();

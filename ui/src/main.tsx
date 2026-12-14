@@ -6,6 +6,9 @@ import { useTasks } from './lib/data';
 import { dashboard } from './lib/dashboard';
 import { isHidden, useLocal } from './lib/local';
 import { useRoute } from './lib/route';
+import { areas } from './lib/nav';
+import { startFreshness } from './lib/freshness';
+import { applySiteTheme, readSiteTheme } from './lib/theme';
 import { fixtureMode, loadAccessIdentity } from './lib/api';
 import { ACT_NOW } from './lib/model';
 import { Entity } from './views/Entity';
@@ -25,27 +28,31 @@ try {
 
 const client = new QueryClient({ defaultOptions: { queries: { retry: 1, refetchOnWindowFocus: true } } });
 
+/** Task badges come from Today's task list, so only a dashboard with a Today area loads it. */
+const hasToday = areas(dashboard).includes('today');
+
 function App() {
-  return dashboard.preset === 'analytics' ? <DashboardApp counts={{}} /> : <FullApp />;
+  return hasToday ? <AppWithTaskCounts /> : <Routes counts={{}} />;
 }
 
-function FullApp() {
+function AppWithTaskCounts() {
   const { tasks } = useTasks();
   const local = useLocal();
   const openTasks = tasks.filter((t) => !isHidden(local.tasks[t.id]));
   const urgent = openTasks.filter((t) => t.value >= ACT_NOW).length;
   const inboxOpen = openTasks.filter((t) => t.group === 'inbox').length;
-  return <DashboardApp counts={{ today: urgent, inbox: inboxOpen }} />;
+  return <Routes counts={{ today: urgent, inbox: inboxOpen }} />;
 }
 
-function DashboardApp({ counts }: { counts: Partial<Record<string, number>> }) {
+function Routes({ counts }: { counts: Partial<Record<string, number>> }) {
   const route = useRoute();
   const [head, ...rest] = route.path;
+  const home = hasToday ? <Today /> : <Site section="overview" />;
   let view;
   switch (head) {
     case undefined:
     case 'today':
-      view = dashboard.preset === 'analytics' ? <Site section="overview" /> : <Today />;
+      view = home;
       break;
     case 'outreach':
       view = dashboard.outreach ? <Outreach /> : <Site section="overview" />;
@@ -67,7 +74,7 @@ function DashboardApp({ counts }: { counts: Partial<Record<string, number>> }) {
       view = <Site section="board" board={rest[0]} key="site" />;
       break;
     default:
-      view = <p className="text-muted">Nothing here. <a className="link" href="#/">Back to {dashboard.preset === 'analytics' ? 'site' : 'today'}</a></p>;
+      view = <p className="text-muted">Nothing here. <a className="link" href="#/">Back to {hasToday ? 'today' : 'site'}</a></p>;
   }
   return <Shell counts={counts}>{view}</Shell>;
 }
@@ -76,7 +83,9 @@ const legacy = classicDestination(new URL(location.href));
 if (legacy && fixtureMode === 'off') {
   location.replace(legacy.href);
 } else {
+  applySiteTheme(document, readSiteTheme(document));
   if (fixtureMode === 'off' && dashboard.outreach) loadAccessIdentity();
+  if (fixtureMode === 'off') startFreshness();
   createRoot(document.getElementById('root')!).render(
     <StrictMode>
       <QueryClientProvider client={client}>

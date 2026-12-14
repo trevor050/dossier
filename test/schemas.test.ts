@@ -4,7 +4,7 @@ import { createPgliteDb, type Db } from '../src/server/db.js';
 import { migrate } from '../src/server/migrations.js';
 import { createSite, parseSiteSettings, updateSite, validateSetting } from '../src/server/sites.js';
 import { checkSiteConfig, publishedSchemas, siteSettingsSchema } from '../src/schemas/index.js';
-import { checkSetting } from '../src/schemas/site-settings.js';
+import { checkSetting, THEME_TOKENS } from '../src/schemas/site-settings.js';
 import { validate } from '../src/schemas/validator.js';
 
 let db: Db;
@@ -54,6 +54,12 @@ const CASES: Array<[string, unknown]> = [
   ['brand_logo', 'data:image/png;base64,iVBORw0KGgo='],
   ['brand_accent', '#AABBCC'],
   ['brand_accent', 'red'],
+  ['theme', { light: { accent: '#b4532a', 'color-viz-1': 'oklch(0.6 0.15 40)', 'font-sans': '"Inter", sans-serif' }, dark: { accent: '#e07a4f' } }],
+  ['theme', JSON.stringify({ dark: { paper: '#101010' } })],
+  ['theme', { light: { acent: '#b4532a' } }],
+  ['theme', { light: { accent: 'red; } body { display: none' } }],
+  ['theme', { sepia: { accent: '#b4532a' } }],
+  ['theme', {}],
   ['timezone', 'America/New_York'],
   ['timezone', 'Mars/Olympus'],
   ['funnels', [{ name: 'Pricing to contact', steps: [{ page: '/pricing' }, { label: 'Sent', event: 'contact_sent' }] }]],
@@ -109,7 +115,7 @@ describe('CLI and server validate site settings with the same rules', () => {
       let normalizedInput = value;
       // The schema validates JSON values; the CLI's key=value strings are coerced first.
       const r = checkSetting(key, value, 'write');
-      if (typeof value === 'string' && ['team', 'notify_return_hours', 'funnels'].includes(key)) continue;
+      if (typeof value === 'string' && ['team', 'notify_return_hours', 'funnels', 'theme'].includes(key)) continue;
       if (typeof normalizedInput === 'string') normalizedInput = normalizedInput.trim();
       const schemaOk = validate(siteSettingsSchema, { [key]: normalizedInput }).length === 0;
       expect(schemaOk, `${key}=${JSON.stringify(value)}`).toBe(r.ok);
@@ -135,5 +141,32 @@ describe('CLI and server validate site settings with the same rules', () => {
     expect(checkSiteConfig({ version: 1, site: 'Bad Id' }).ok).toBe(false);
     expect(checkSiteConfig({ version: 1, site: 'x', hosts: ['a.example', 'a.example'] }).ok).toBe(false);
     expect(checkSiteConfig({ version: 1, site: 'x', hosts: ['*.example.com', 'localhost:3000'], extra: 1 }).errors.map((e) => e.path)).toEqual(['/extra']);
+  });
+});
+
+describe('theme setting', () => {
+  it('stores token names the way the docs write them', () => {
+    expect(validateSetting('theme', { light: { 'color-accent': '#B4532A', 'viz-2': '#123456' } })[1]).toEqual({ light: { accent: '#B4532A', 'viz-2': '#123456' } });
+  });
+
+  it('refuses unknown tokens and modes, and values that could end the declaration', () => {
+    for (const bad of [{ light: { acent: '#b4532a' } }, { light: { accent: 'red; } body { display: none' } }, { sepia: { accent: '#fff' } }, {}, { light: { accent: 'url(x)\\' } }]) {
+      expect(() => validateSetting('theme', bad), JSON.stringify(bad)).toThrow();
+    }
+  });
+
+  it('names exactly the tokens the UI defines, and both Theming sections list them all', () => {
+    const css = readFileSync(new URL('../ui/src/styles.css', import.meta.url), 'utf8');
+    const root = css.slice(css.indexOf(':root {'), css.indexOf('}', css.indexOf(':root {')));
+    const defined = [...root.matchAll(/--((?:color|font|radius|shadow)-[a-z0-9-]+):/g)].map((m) => m[1]!.replace(/^color-/, ''));
+    expect([...THEME_TOKENS].sort()).toEqual([...defined].sort());
+    for (const doc of ['embed.md', 'setup.md']) {
+      const text = readFileSync(new URL(`../docs/${doc}`, import.meta.url), 'utf8');
+      const section = text.slice(text.indexOf('## Theming'), text.indexOf('\n## ', text.indexOf('## Theming') + 1));
+      for (const token of THEME_TOKENS) {
+        const listed = /^viz-[1-8]$/.test(token) ? section.includes('`viz-1` ... `viz-8`') : section.includes(`\`${token}\``);
+        expect(listed, `${doc} lists ${token}`).toBe(true);
+      }
+    }
   });
 });

@@ -1,45 +1,13 @@
 /*
  * Boards (lazy chunk). Builds on the analytics plot anatomy in analytics.css.
- * Categorical slots: the dataviz reference palette, checked with its validator against
- * --color-paper in both modes (light #f9f9fb: contrast WARN, so every multi-series chart carries a
- * legend with values and a table panel exists; dark #0b0b0c: pass). Do not hand-pick colors here.
+ * Categorical slots are the root tokens --color-viz-1..8 (styles.css). Do not hand-pick colors here.
  * Folded rows ("Other", "Withheld") are neutral gray or hatch, never a categorical slot.
  */
 .boards {
   container-type: inline-size;
-  --viz-1: #257de0;
-  --viz-2: #f47230;
-  --viz-3: #00b894;
-  --viz-4: #f2a600;
-  --viz-5: #ee7fac;
-  --viz-6: #008a17;
-  --viz-7: #6a4ce2;
-  --viz-8: #ec4647;
   --viz-other: var(--color-viz-read);
   --viz-other-wash: color-mix(in srgb, var(--color-viz-read) 30%, transparent);
   --viz-fewer: var(--color-faint);
-}
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme='light']) .boards {
-    --viz-1: #338ced;
-    --viz-2: #e76624;
-    --viz-3: #00a888;
-    --viz-4: #d28e05;
-    --viz-5: #e24d8b;
-    --viz-6: #0aac23;
-    --viz-7: #9887ef;
-    --viz-8: #eb6263;
-  }
-}
-:root[data-theme='dark'] .boards {
-  --viz-1: #338ced;
-  --viz-2: #e76624;
-  --viz-3: #00a888;
-  --viz-4: #d28e05;
-  --viz-5: #e24d8b;
-  --viz-6: #0aac23;
-  --viz-7: #9887ef;
-  --viz-8: #eb6263;
 }
 
 .boards .board-description {

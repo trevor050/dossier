@@ -1,5 +1,5 @@
-import { Users, MousePointer2, ChartNoAxesColumn, Gauge, ShieldCheck, ChevronRight, Eye, FileText, GitCommitHorizontal, LayoutDashboard, Route, TriangleAlert } from 'lucide-react';
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { ChartNoAxesColumn, ChevronLeft, ChevronRight, Gauge, GitCommitHorizontal, ShieldCheck, TriangleAlert } from 'lucide-react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { DailyBars } from '../components/DailyBars';
 import { VisitDetail, visitMeta } from '../components/VisitDetail';
 import { Empty, ErrorNote, ListSkeleton, Segmented, Skeleton, cx } from '../components/ui';
@@ -27,23 +27,17 @@ import {
 } from '../lib/site';
 import type { Range, Story } from '../lib/types';
 import { Explore } from './Explore';
-import { audience } from '../lib/pulse';
 import { boardRoute } from '../lib/board-route';
 import { dashboard } from '../lib/dashboard';
 import { Analytics, VisitorLog } from './Analytics';
 import { SiteOverview } from './SiteOverview';
+import { sectionsInBar, siteSections } from '../lib/nav';
+import { sectionHref } from '../lib/site-href';
+import { SECTION_ICONS } from '../components/nav-icons';
 
 /** Metrics boards are an opt-in module: their code loads only when a board is opened. */
 const Boards = lazy(() => import('./Boards'));
 
-const SECTIONS = [
-  { id: 'overview', label: 'Overview', icon: LayoutDashboard },
-  { id: 'pages', label: 'Pages', icon: FileText },
-  { id: 'paths', label: 'Paths', icon: Route },
-  { id: 'changes', label: 'Changes', icon: GitCommitHorizontal },
-  { id: 'problems', label: 'Problems', icon: TriangleAlert },
-  { id: 'visits', label: 'Visits', icon: Eye },
-] as const;
 
 const OUTCOME_ORDER: Outcome[] = ['quick', 'read', 'untimed', 'onward', 'converted'];
 /** Validated dataviz slots (see styles.css): losses magenta and yellow, progress blue, conversion aqua. */
@@ -54,12 +48,6 @@ const OUTCOME_FILL: Record<Outcome, string> = {
   onward: 'bg-viz-onward',
   converted: 'bg-viz-converted',
 };
-
-const ANALYTICS_SECTIONS = [
-  SECTIONS[0], { id: 'audience', label: 'Audience', icon: Users }, SECTIONS[1],
-  { id: 'signals', label: 'Engagement', icon: MousePointer2 }, SECTIONS[2],
-  SECTIONS[5], SECTIONS[3], SECTIONS[4],
-] as const;
 
 type Lens = 'all' | 'target';
 
@@ -75,7 +63,9 @@ function useSiteData(range: Range, lens: Lens, enabled: boolean) {
 export function Site({ section, board }: { section: string | undefined; board?: string }) {
   const route = useRoute();
   const analytics = dashboard.preset === 'analytics';
-  const sections = analytics ? ANALYTICS_SECTIONS : SECTIONS;
+  const sections = siteSections(dashboard.preset);
+  // When Site is the only area, the phone's bottom bar carries these tabs (standalone app only).
+  const tabsInBar = !__DOSSIER_EMBED__ && sectionsInBar(dashboard);
   const brand = useSiteBrand();
   const boards = brand.data?.boards ?? [];
   // A board link (or an old #/boards bookmark) mounts the boards module only once the site is known
@@ -84,11 +74,6 @@ export function Site({ section, board }: { section: string | undefined; board?: 
   const sec = section === 'page' ? 'page' : section === 'raw' ? 'raw' : boardView !== 'fallback' ? 'board' : (sections.find((s) => s.id === section)?.id ?? 'overview');
   const lens: Lens = !analytics && sec !== 'board' && dashboard.outreach && route.query.get('lens') === 'target' ? 'target' : 'all';
   const boardId = typeof boardView === 'object' ? boardView.id : undefined;
-  const nav = useRef<HTMLElement>(null);
-  // Board tabs follow the built-in sections; on narrow screens keep the open one in view.
-  useEffect(() => {
-    if (boardId) nav.current?.querySelector('[aria-current="page"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-  }, [boardId, boards.length]);
   // Overview answers "how was this week"; page scorecards need more visits, so they default to 90 days.
   const selectedRange = route.query.get('r') as Range | null;
   const chosen = selectedRange && ['today','7d','30d','90d','all'].includes(selectedRange) ? selectedRange : null;
@@ -104,54 +89,51 @@ export function Site({ section, board }: { section: string | undefined; board?: 
     return s ? `?${s}` : '';
   };
 
-  const tabLink = (id:string) => {
-    if (!analytics || !summary) return keep();
-    if (id === 'visits') return keep(audience(route.query));
-    if (['overview','audience','signals'].includes(id) && Object.keys(audience(route.query)).length)
-      return keep({by:route.query.get('by')!, match:route.query.get('match')!});
-    return keep();
-  };
+  const tabLink = (id: string) => sectionHref({ id, current: sec, query: route.query, analytics, lens });
+  // Boards are one tab after the analytics sections; with several, an open board lists them in a row of its own.
+  const boardTabs = sec === 'board' && boards.length > 1;
   return (
     <div className={analytics ? "analytics-site" : undefined}>
-      <div className="mb-6 flex flex-wrap items-center justify-between gap-3 border-b border-rule">
-        <nav ref={nav} aria-label="Site" className="-mx-1 flex max-w-full gap-1 overflow-x-auto px-1 [scrollbar-width:none]">
+      <div className={cx('flex flex-wrap items-center justify-between gap-3 border-b border-rule', boardTabs ? 'mb-3' : 'mb-6')}>
+        <TabStrip className={tabsInBar ? 'hidden md:block' : undefined} label="Site" current={`${sec}:${boards.length}`}>
           {sections.map((s) => {
             const cur = sec === s.id || (sec === 'page' && s.id === 'pages');
+            const Icon = SECTION_ICONS[s.id];
             return (
               <a
                 key={s.id}
-                href={`#/site/${s.id}${tabLink(s.id)}`}
+                href={tabLink(s.id)}
                 aria-current={cur ? 'page' : undefined}
                 className={cx(
                   'relative flex h-9 items-center gap-1.5 px-2 text-sm whitespace-nowrap transition-colors duration-[var(--dur-micro)] sm:px-2.5',
                   cur ? 'font-medium text-ink' : 'text-muted hover:text-ink',
                 )}
               >
-                <s.icon size={16} strokeWidth={1.5} aria-hidden className="hidden shrink-0 sm:block" />
+                <Icon size={16} strokeWidth={1.5} aria-hidden className="hidden shrink-0 sm:block" />
                 {s.label}
                 {cur && <span className="absolute inset-x-2 -bottom-px h-0.5 rounded-full bg-ink" aria-hidden />}
               </a>
             );
           })}
-          {boards.map((b) => {
-            const cur = boardId === b.id;
-            return (
+          {boards[0] && (
+            <>
+              <span aria-hidden className="mx-1 my-2.5 w-px shrink-0 bg-rule-2" />
               <a
-                key={'board:' + b.id}
-                href={`#/site/board/${encodeURIComponent(b.id)}${keep()}`}
-                aria-current={cur ? 'page' : undefined}
+                key="boards"
+                href={`#/site/board/${encodeURIComponent(boardId && boards.some((b) => b.id === boardId) ? boardId : boards[0].id)}${keep()}`}
+                aria-current={sec === 'board' ? 'page' : undefined}
                 className={cx(
                   'relative flex h-9 items-center gap-1.5 px-2 text-sm whitespace-nowrap transition-colors duration-[var(--dur-micro)] sm:px-2.5',
-                  cur ? 'font-medium text-ink' : 'text-muted hover:text-ink',
+                  sec === 'board' ? 'font-medium text-ink' : 'text-muted hover:text-ink',
                 )}
               >
                 <Gauge size={16} strokeWidth={1.5} aria-hidden className="hidden shrink-0 sm:block" />
-                {b.label}
-                {cur && <span className="absolute inset-x-2 -bottom-px h-0.5 rounded-full bg-ink" aria-hidden />}
+                {boards.length === 1 ? boards[0].label : 'Boards'}
+                {sec === 'board' && <span className="absolute inset-x-2 -bottom-px h-0.5 rounded-full bg-ink" aria-hidden />}
               </a>
-            );
-          })}
-        </nav>
+            </>
+          )}
+        </TabStrip>
         <div className="flex flex-wrap items-center gap-2">
           {!analytics && sec !== 'board' && dashboard.outreach && <Segmented<Lens>
             label="Who"
@@ -176,6 +158,27 @@ export function Site({ section, board }: { section: string | undefined; board?: 
           />
         </div>
       </div>
+
+      {boardTabs && (
+        <TabStrip label="Boards" current={boardId ?? ''} className="mb-6">
+          {boards.map((b) => {
+            const cur = boardId === b.id;
+            return (
+              <a
+                key={b.id}
+                href={`#/site/board/${encodeURIComponent(b.id)}${keep()}`}
+                aria-current={cur ? 'page' : undefined}
+                className={cx(
+                  'flex h-8 items-center rounded-[var(--radius-input)] px-2.5 text-sm whitespace-nowrap transition-colors duration-[var(--dur-micro)]',
+                  cur ? 'bg-paper-2 font-medium text-ink' : 'text-muted hover:text-ink',
+                )}
+              >
+                {b.label}
+              </a>
+            );
+          })}
+        </TabStrip>
+      )}
 
       {lens === 'target' && data.visits.data && <TargetNote n={data.visits.data.total} />}
 
@@ -219,6 +222,69 @@ export function Site({ section, board }: { section: string | undefined; board?: 
           </a>{' '}
           (sources, pages, speed).
         </p>
+      )}
+    </div>
+  );
+}
+
+/**
+ * A row of tabs (Site's sections, or the boards) that scrolls sideways when the tabs outgrow it (many
+ * boards, narrow screens). Faded edges show there is more; on mouse devices arrow buttons page through it. The
+ * current tab is kept in view by scrolling the strip itself, never the page (an embed's host included).
+ */
+function TabStrip({ children, label, current, className }: { children: ReactNode; label: string; current: string; className?: string }) {
+  const nav = useRef<HTMLElement>(null);
+  const [edges, setEdges] = useState({ left: false, right: false });
+  const measure = useCallback(() => {
+    const el = nav.current;
+    if (!el) return;
+    const left = el.scrollLeft > 1;
+    const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
+    setEdges((e) => (e.left === left && e.right === right ? e : { left, right }));
+  }, []);
+  useEffect(() => {
+    const el = nav.current;
+    if (!el) return;
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [measure]);
+  useEffect(() => {
+    const el = nav.current;
+    const tab = el?.querySelector<HTMLElement>('[aria-current="page"]');
+    if (!el || !tab) return measure();
+    const pad = 40;
+    if (tab.offsetLeft - pad < el.scrollLeft) el.scrollLeft = Math.max(0, tab.offsetLeft - pad);
+    else if (tab.offsetLeft + tab.offsetWidth + pad > el.scrollLeft + el.clientWidth) el.scrollLeft = tab.offsetLeft + tab.offsetWidth + pad - el.clientWidth;
+    measure();
+  }, [current, measure]);
+  const page = (dir: 1 | -1) => nav.current?.scrollBy({ left: dir * nav.current.clientWidth * 0.75, behavior: 'smooth' });
+  const fade = 32;
+  const mask = edges.left || edges.right
+    ? `linear-gradient(to right, ${edges.left ? `transparent, #000 ${fade}px` : '#000'}, ${edges.right ? `#000 calc(100% - ${fade}px), transparent` : '#000'})`
+    : undefined;
+  const arrow = 'absolute top-1/2 z-10 hidden size-7 -translate-y-1/2 place-items-center rounded-full border border-rule bg-cotton text-muted shadow-[var(--shadow-input)] transition-colors hover:text-ink pointer-fine:grid';
+  return (
+    <div className={cx('relative max-w-full shrink-0', className)}>
+      <nav
+        ref={nav}
+        aria-label={label}
+        onScroll={measure}
+        className="-mx-1 flex gap-1 overflow-x-auto px-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        style={mask ? { maskImage: mask, WebkitMaskImage: mask } : undefined}
+      >
+        {children}
+      </nav>
+      {edges.left && (
+        <button type="button" tabIndex={-1} aria-hidden onClick={() => page(-1)} className={cx(arrow, '-left-2')}>
+          <ChevronLeft size={16} strokeWidth={1.75} />
+        </button>
+      )}
+      {edges.right && (
+        <button type="button" tabIndex={-1} aria-hidden onClick={() => page(1)} className={cx(arrow, '-right-2')}>
+          <ChevronRight size={16} strokeWidth={1.75} />
+        </button>
       )}
     </div>
   );

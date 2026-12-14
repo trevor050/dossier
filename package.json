@@ -1,6 +1,6 @@
 {
   "name": "@trevor050/dossier",
-  "version": "0.6.1",
+  "version": "0.6.2",
   "description": "Self-hosted, first-party web analytics on Postgres with opt-in modules, presets, and server-enforced privacy modes.",
   "keywords": [
     "analytics",
@@ -53,6 +53,10 @@
     "./presets": {
       "types": "./dist/presets.d.ts",
       "default": "./dist/presets.js"
+    },
+    "./routes": {
+      "types": "./dist/routes.d.ts",
+      "default": "./dist/routes.js"
     },
     "./embed": {
       "types": "./dist/embed/index.d.ts",

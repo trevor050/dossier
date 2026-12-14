@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.6.2 (unreleased)
+
+### Dashboard
+
+- **One app shell for every preset.** The analytics workspace (`personal`, `product`, `analytics` presets) now uses the same header, account menu and phone bottom bar as the full dashboard. Presets and modules only decide which destinations appear. When Site is the only area, its main sections (Overview, Pages, Visits, Problems) fill the phone bar and the rest (Audience, Engagement, Paths, Changes and any boards) open from **More**. With more than one area, the bar lists the areas as before and Site's sections stay as one scrollable row of tabs. The two-row section grid on narrow screens is gone, in the standalone dashboard and in the embed.
+- **Open tabs update themselves.** A dashboard tab resumed from the background or the back/forward cache checks the server's UI build when it becomes visible, on focus, and every 5 minutes while visible. When a newer build is live, it reloads in place and keeps the route and scroll position. It waits while you are typing, have a dialog or menu open, or have unsaved text, and it never reloads twice for the same build. Embeds never reload their host page.
+- **Sign out in the account menu** for token and Cloudflare Access sign-ins, in every preset (previously only the analytics workspace had a Sign out button).
+- **Section tabs never clip.** Site's section and board tabs stay one row and scroll sideways when they outgrow it (many boards, narrow screens). A faded edge shows more tabs exist; on mouse devices arrow buttons page through them, and the open tab is scrolled into view without moving the page. At wide sizes the tab row no longer shrinks to share a line with the range control: the controls wrap below instead. This fixes the embed clipping its last tabs at 1440 px.
+- **Boards are grouped apart from the analytics sections.** The section row ends with one **Boards** tab after a divider (named after the board when a site has only one). An open board lists the site's boards in a row of its own, which scrolls when they outgrow it. The phone's More sheet lists boards under their own heading.
+- **Fully themeable.** Every color the dashboard paints comes from a design token, including the board series palette, now the root tokens `viz-1` to `viz-8` (same validated colors as before). The new site setting `theme` (`{ "light": {...}, "dark": {...} }`) overrides any token in the standalone dashboard; embeds keep taking `theme.tokens` from the host. Token names are checked on write. Full token list in docs/setup.md#theming and docs/embed.md#theming. `brand_accent` and `brand_accent_2` still color only the classic dashboard.
+
+### Fixes
+
+- **Embed: board styles.** Boards opened inside `mountDossier` were unstyled (a stat's value and caption ran together, series had no colors) because the board stylesheet was added to the host page instead of the embed's shadow root. It now ships in the embed's own stylesheet and nothing is added to the host document.
+
+### CLI
+
+- `dossier site add` for a relay site (`ingest=relay`) prints the relay setup (server key, `createRelay`, `initDossier({ transport })`, read token, `docs/relay.md`) instead of a `<script>` tracker tag the collector would refuse.
+
+### API
+
+- **`@trevor050/dossier/routes`**: `READ_TOKEN_ROUTES` from a dependency-free subpath, so a host proxy can allow the read-token routes without loading the server. The docs previously imported it from the package root, which does not resolve; `@trevor050/dossier/server` still exports it too.
+- `GET <admin>?api=version` returns `{ "version", "build" }` without authentication: the release (also public on `/health`) and an opaque id of the bundled dashboard UI. The React dashboard page carries the same id in `<meta name="dossier-build">`.
+
 ## 0.6.1 (2026-12-14)
 
 ### Fixes

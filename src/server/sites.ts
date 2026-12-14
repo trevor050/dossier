@@ -58,6 +58,8 @@ export type SiteSettings = {
   /** Dashboard accent colors, `#rrggbb`. The second one colors secondary chart series. */
   brand_accent?: string;
   brand_accent_2?: string;
+  /** React dashboard design-token overrides per mode (`paper`, `accent`, `viz-1`, `font-sans`, ...). */
+  theme?: { light?: Record<string, string>; dark?: Record<string, string> };
   /** IANA time zone for day boundaries and times in the dashboard (default: UTC). */
   timezone?: string;
   /** Suggested task assignee by task kind or group. */

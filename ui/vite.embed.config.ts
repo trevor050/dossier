@@ -23,19 +23,27 @@ function shadowCss(): Plugin {
 }
 
 /**
- * Plain stylesheets that views import from JS (analytics.css) would be injected into the host document.
- * embed.css @imports them into the shadow stylesheet instead, so their JS imports become empty modules.
+ * Plain stylesheets that views import from JS (analytics.css, boards.css?inline) would be injected into the
+ * host document. embed.css @imports them into the shadow stylesheet instead, so their JS imports become
+ * empty modules.
  */
 function viewCssInShadow(): Plugin {
   const stub = '\0dossier-view-css';
+  const inlineStub = '\0dossier-view-css-inline';
   return {
     name: 'dossier-view-css',
     enforce: 'pre',
     resolveId(source, importer) {
-      return importer && /\.[jt]sx?$/.test(importer) && /(^|\/)analytics\.css$/.test(source) ? stub : null;
+      if (!importer || !/\.[jt]sx?$/.test(importer)) return null;
+      if (/(^|\/)analytics\.css$/.test(source)) return stub;
+      // A stylesheet a lazy view adds to the document itself (boards.css): in the embed it would land in
+      // the host page, unscoped. embed.css @imports it into the shadow stylesheet instead. embed.css is
+      // the shadow stylesheet itself.
+      return /\.css\?inline$/.test(source) && !/(^|\/)embed\.css\?inline$/.test(source) ? inlineStub : null;
     },
     load(id) {
-      return id === stub ? 'export {};' : null;
+      if (id === stub) return 'export {};';
+      return id === inlineStub ? "export default '';" : null;
     },
     generateBundle(_, bundle) {
       // Any CSS file in the output would be a stylesheet the shadow root never sees.

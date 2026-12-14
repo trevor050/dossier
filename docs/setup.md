@@ -285,7 +285,9 @@ Dashboard and analytics settings (no environment fallback; JSON values are passe
 | Setting | |
 | --- | --- |
 | `timezone` | IANA time zone for day boundaries (default UTC). |
-| `brand_logo`, `brand_accent`, `brand_accent_2` | Logo URL and `#rrggbb` accent colors in the dashboard. |
+| `brand_logo` | Logo in the dashboard header: an https URL or a `data:image` URL. |
+| `theme` | Dashboard colors, fonts and shapes; see [Theming](#theming). |
+| `brand_accent`, `brand_accent_2` | `#rrggbb` accent colors of the classic dashboard (`?ui=classic`). The current dashboard takes its colors from `theme`. |
 | `funnels`, `page_groups`, `labels` | Funnel definitions, content groups (`[{label, match}]`) and display labels (`page:/path`, `event:type`, `source:<code>` ...). |
 | `acronyms` | Extra words written in capitals in generated labels (`faq,crm`). |
 | `target_segments`, `home_countries`, `network_allow` | Which network segments count as target buyers (e.g. `k12,gov`; default none, so only outreach prospects), the countries the site serves, and ASNs never excluded as hosting. |
@@ -298,6 +300,38 @@ Dashboard and analytics settings (no environment fallback; JSON values are passe
 Outreach settings (`sender_check_page`, `intent_pages`, `campaign_pages`, `own_domains`, `home_region`, `non_cold_arms`, `arm_segments`, `k12_networks`, `target_words`, `conversion_events`) are described in [outreach.md](outreach.md).
 
 The dashboard shows a site switcher when there is more than one site, and every admin API route takes `?site=<id>` (default `default`). Cookieless visitors get per-site ids, and a site with several hosts keeps one id per visitor across them.
+
+## Theming
+
+The dashboard paints every color from a design token, and the site setting `theme` overrides them per mode. `light` applies in light mode, `dark` in dark mode (the system setting or the theme switch in the account menu). Font, radius and shadow tokens set under `light` apply in both modes unless `dark` sets them too. Unset tokens keep Dossier's defaults.
+
+```sh
+dossier site set my-site theme='{"light":{"accent":"#b4532a","accent-2":"#8f3f1d","accent-wash":"#f8ebe4","viz-1":"#b4532a"},"dark":{"accent":"#e07a4f","accent-2":"#eda07e","accent-wash":"rgb(224 122 79 / 0.14)","viz-1":"#e07a4f"}}'
+```
+
+Values are CSS values (`#rrggbb`, `rgb(...)`, `oklch(...)`, a font stack, a length); names are the tokens below, and color tokens may also be written with their `color-` prefix. Unknown names are refused, so a typo fails at `site set` instead of doing nothing. The theme applies to the page as it loads; open tabs pick it up on their next load.
+
+| Token | Used for |
+|---|---|
+| `paper`, `paper-2`, `paper-3` | Page background, subtle fills, skeletons |
+| `cotton` | Raised surfaces (selected segment, cards, menus, sheets) |
+| `ink`, `ink-2` | Primary and secondary text |
+| `muted`, `faint` | Labels, metadata, chevrons |
+| `rule`, `rule-2` | Dividers and borders |
+| `accent`, `accent-2`, `accent-wash` | Conversions, highlighted text, section shading |
+| `focus` | Keyboard focus ring |
+| `primary`, `primary-ink` | Solid buttons |
+| `good`, `warn`, `bad` | Better, attention, worse |
+| `bar`, `bar-soft` | Daily bars and their track |
+| `viz-quick`, `viz-read`, `viz-onward`, `viz-converted`, `viz-conv` | Page outcome and conversion marks |
+| `viz-1` ... `viz-8` | Board series, in order (categorical) |
+| `header`, `scrim` | Translucent header and the backdrop behind sheets and dialogs |
+| `badge`, `badge-ink` | Count badges on the navigation and their text |
+| `font-sans`, `font-mono` | Text and numbers |
+| `radius-card`, `radius-input` | Corner radii |
+| `shadow-pop`, `shadow-seg`, `shadow-input` | Menus and popovers, the selected segment, inputs and small buttons |
+
+The chart colors (`viz-*`, `bar`) were checked for color-vision deficiencies and contrast against `paper` in both modes. Replace them only with a palette you have validated the same way, and check text tokens for 4.5:1 contrast against your `paper` and `cotton`. An embedded dashboard takes its theme from the host page instead (`theme` in [embed.md](embed.md#theming)).
 
 ## Server events
 

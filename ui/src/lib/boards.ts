@@ -177,5 +177,5 @@ export function slotFor(metric: MetricInfo, by: string | null, value: string, ra
   if (value === FEWER) return 'var(--viz-fewer)';
   const values = metric.dims.find((d) => d.id === by)?.values;
   const i = values && values.length <= 8 ? values.findIndex((v) => v.value === value) : -1;
-  return `var(--viz-${(i >= 0 ? i : rank % 8) + 1})`;
+  return `var(--color-viz-${(i >= 0 ? i : rank % 8) + 1})`;
 }

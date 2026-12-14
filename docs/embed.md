@@ -72,7 +72,7 @@ The embed renders its content in a labeled `<section>` (`aria-label="Site analyt
 | `site` | `string` | The Dossier site id. Sent as `params.site` on every fetcher call. |
 | `views` | `('site' \| 'analytics')[]` | The view to show; see [Views](#views). Outreach, Inbox, CRM and Today are not part of the embed bundle. |
 | `fetcher` | `(route, params) => Promise<unknown>` | Called for every data request; see below. |
-| `theme` | `{ mode: 'light' \| 'dark', tokens?: Record<string, string> }` | See [Theme](#theme). |
+| `theme` | `{ mode: 'light' \| 'dark', tokens?: Record<string, string> }` | See [Theming](#theming). |
 | `navigate` | `(hash, { replace }) => void` | Optional. Called after each in-app navigation with the embed's route (`#/site/pages?r=30d`). `replace` is true for refinements (date range, filters) that should not add a history entry. |
 | `route` | `string` | Optional initial route, for example one you restored from your URL. Defaults to the first view. |
 | `dashboard` | `DossierDashboard` | Optional presentation options; see below. |
@@ -123,7 +123,7 @@ Store it as a secret on your backend. The browser never sees it, and the browser
 An Express handler:
 
 ```js
-import { READ_TOKEN_ROUTES } from '@trevor050/dossier'; // the exact set a read token reaches
+import { READ_TOKEN_ROUTES } from '@trevor050/dossier/routes'; // the exact set a read token reaches (no server code loaded)
 
 const DOSSIER = 'https://dossier.example.internal';
 
@@ -149,16 +149,16 @@ The same shape works as a Next.js route handler, a Cloud Function or a Worker. K
 
 `scripts/embed-demo/server.mjs` in this repository is a complete, dependency-free example.
 
-## Theme
+## Theming
 
-`mode` picks Dossier's light or dark palette. `tokens` overrides individual design tokens on top of it. Pass the tokens for the current mode; when your app switches mode, call `update({ theme })` with the other set.
+Every color the embed paints comes from a design token, so a theme can restyle all of it. `mode` picks Dossier's light or dark palette. `tokens` overrides individual tokens on top of it. Pass the tokens for the current mode; when your app switches mode, call `update({ theme })` with the other set.
 
 Token names are the UI's CSS custom properties without the leading `--`. Color tokens can drop the `color-` prefix (`paper` is `--color-paper`).
 
 | Token | Used for |
 |---|---|
 | `paper`, `paper-2`, `paper-3` | Page background, subtle fills, skeletons |
-| `cotton` | Raised surfaces (selected segment, cards) |
+| `cotton` | Raised surfaces (selected segment, cards, arrow buttons) |
 | `ink`, `ink-2` | Primary and secondary text |
 | `muted`, `faint` | Labels, metadata, chevrons |
 | `rule`, `rule-2` | Dividers and borders |
@@ -168,10 +168,14 @@ Token names are the UI's CSS custom properties without the leading `--`. Color t
 | `good`, `warn`, `bad` | Better, attention, worse |
 | `bar`, `bar-soft` | Daily bars and their track |
 | `viz-quick`, `viz-read`, `viz-onward`, `viz-converted`, `viz-conv` | Page outcome and conversion marks |
+| `viz-1` ... `viz-8` | Board series, in order (categorical) |
+| `header`, `scrim` | Translucent header and the backdrop behind sheets (standalone dashboard) |
+| `badge`, `badge-ink` | Count badges and their text |
 | `font-sans`, `font-mono` | Text and numbers |
-| `radius-card`, `radius-input`, `shadow-pop`, `shadow-seg` | Shape |
+| `radius-card`, `radius-input` | Corner radii |
+| `shadow-pop`, `shadow-seg`, `shadow-input` | Menus and popovers, the selected segment, inputs and small buttons |
 
-The chart colors (`viz-*`, `bar`) were checked for color-vision deficiencies and contrast in both modes. Leave them alone unless you validate your replacements the same way. Check text tokens for contrast against your `paper` and `cotton` (4.5:1 for `muted` and `faint` text).
+The chart colors (`viz-*`, `bar`) were checked for color-vision deficiencies and contrast in both modes: `viz-1` to `viz-8` against `paper` (light mode passes with a contrast warning, which is why every multi-series board has a legend with values). Leave them alone unless you validate your replacements the same way. Check text tokens for contrast against your `paper` and `cotton` (4.5:1 for `muted` and `faint` text).
 
 **Following your own palette.** Token values can be `var(--your-token)`. Custom properties inherit into the shadow root (the embed's `all: initial` reset does not touch them), so one map such as `{ paper: 'var(--app-bg)', ink: 'var(--app-fg)', accent: 'var(--app-accent)' }` follows your light and dark themes without an `update` on every switch; still pass the matching `mode`, which picks the chart palette.
 

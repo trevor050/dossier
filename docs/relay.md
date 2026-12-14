@@ -130,7 +130,7 @@ Set `paths` on the Dossier site as well as the SDK. Paths are matched case-insen
 
 Relay sites accept `kind=server` and `kind=message` with the site’s server key. Omit raw IPs. Metadata-only messages can carry a topic or delivery state. Contact fields and free-text message content require `relay_messages=true`.
 
-Send the dashboard backend’s `dsr_` token as a bearer on `GET` or `POST` to `/api/admin?api=<route>`. Put query parameters in the URL. A read token reaches exactly these routes (exported as `READ_TOKEN_ROUTES` from `@trevor050/dossier`, so a host proxy can allow the same set; a test keeps this list, the export and the routes the embed calls in step):
+Send the dashboard backend’s `dsr_` token as a bearer on `GET` or `POST` to `/api/admin?api=<route>`. Put query parameters in the URL. A read token reaches exactly these routes (exported as `READ_TOKEN_ROUTES` from `@trevor050/dossier/routes`, a dependency-free subpath, so a host proxy can allow the same set without loading the server; a test keeps this list, the export and the routes the embed calls in step):
 
 `analytics.site`, `analytics.compare`, `analytics.brief`, `analytics.visits`, `analytics.segments`, `analytics.flows`, `analytics.attention`, `analytics.actions`, `analytics.overview`, `analytics.acquisition`, `analytics.content`, `analytics.page`, `analytics.behavior`, `analytics.funnels`, `analytics.audience`, `analytics.quality`, `analytics.live`, `analytics.pulse`, `sites`, `deploys`, and the metrics module reads `metrics.registry`, `metrics.series`, `metrics.breakdown`, `signals.list` and `boards` (404 while the site's metrics module is off).
 

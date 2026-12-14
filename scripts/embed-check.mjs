@@ -2,7 +2,8 @@
 // directions, networking only through the host's fetcher, no writes to the host's URL unless the host
 // owns the route, keyboard focus and accessible names inside the shadow root, the analytics view and
 // dashboard options (never the host's meta tags), and screenshots of both views at 1440 and 390 in light
-// and dark. Fails on any console error.
+// and dark, and boards (grouped after the sections; their row scrolls instead of clipping). Fails on any console
+// error in the main views.
 // Usage: npm run demo; node scripts/embed-demo/server.mjs; node scripts/embed-check.mjs [outDir]
 //   HOST=http://127.0.0.1:8790 (the embed host demo)
 import { mkdirSync } from 'node:fs';
@@ -61,7 +62,8 @@ const embedStyles = (page) =>
     const pick = {
       root: root.querySelector('.dossier-embed'),
       navLink: root.querySelector('nav[aria-label="Site"] a'),
-      segmentButton: root.querySelector('[role="radiogroup"] button, [role="group"] button, button'),
+      // The range control's button (a selector list would return whichever button comes first in the DOM).
+      segmentButton: root.querySelector('[role="radiogroup"] button') ?? root.querySelector('[role="group"] button') ?? root.querySelector('button'),
       kpi: root.querySelector('dd.num'),
       cell: root.querySelector('td'),
       heading: root.querySelector('h2'),
@@ -273,6 +275,101 @@ for (const theme of ['light', 'dark']) {
   const r = await open('?theme=dark&hostile=1');
   await r.page.screenshot({ path: `${out}/hostile-dark-1440.png` });
   await r.context.close();
+}
+
+// 8. Boards: the section strip ends with one "Boards" tab after a divider, and an open board lists the
+// boards in a row of their own (scrolls when they outgrow it; current board kept in view). Board styles
+// live in the shadow root, never in the host document. The host's `sites` answer is padded with extra
+// boards (only the demo's real ones are opened).
+const padBoards = (page, labels) =>
+  page.route('**/hq-api/dossier?*api=sites*', async (route) => {
+    const res = await route.fetch();
+    const body = await res.json();
+    const site = new URL(route.request().url()).searchParams.get('site');
+    for (const s of body.sites ?? []) if (s.id === site) s.boards = [...(s.boards ?? []), ...labels.map((label, i) => ({ id: `extra-${i}`, label }))];
+    await route.fulfill({ response: res, json: body });
+  });
+const boardsState = (page) =>
+  page.evaluate(() => {
+    const root = document.querySelector('#dossier').shadowRoot;
+    const box = (el) => el?.getBoundingClientRect();
+    const site = root.querySelector('nav[aria-label="Site"]');
+    const boards = root.querySelector('nav[aria-label="Boards"]');
+    const cur = box(boards?.querySelector('[aria-current="page"]'));
+    const b = box(boards);
+    const num = box(root.querySelector('.boards .stat-number'));
+    const sub = box(root.querySelector('.boards .stat .subline'));
+    return {
+      siteOverflow: site.scrollWidth > site.clientWidth,
+      gaugeTabs: site.querySelectorAll('a:has(svg.lucide-gauge)').length,
+      boardsTab: [...site.querySelectorAll('a')].at(-1)?.textContent,
+      boardLinks: boards ? boards.querySelectorAll('a').length : 0,
+      boardsOverflow: !!boards && boards.scrollWidth > boards.clientWidth,
+      curInView: !!cur && cur.left >= b.left - 1 && cur.right <= b.right + 1,
+      statStacked: !!num && !!sub && sub.top >= num.bottom - 1,
+      hostLeak:
+        !!document.getElementById('dossier-boards-css') ||
+        [...document.styleSheets].some((sheet) => {
+          try {
+            return [...sheet.cssRules].some((r) => r.selectorText?.includes('.boards'));
+          } catch {
+            return false;
+          }
+        }),
+      hostY: scrollY,
+      hostOverflow: document.documentElement.scrollWidth - innerWidth,
+    };
+  });
+const boardsReady = (page) =>
+  page.waitForFunction(() => {
+    const root = document.querySelector('#dossier')?.shadowRoot;
+    return !!root?.querySelector('nav[aria-label="Boards"]') && !!root.querySelector('.boards .stat-number') && !root.querySelector('.boards .skeleton');
+  }, null, { timeout: 20_000 });
+
+for (const width of [1440, 390]) {
+  const context = await browser.newContext({ viewport: { width, height: width > 600 ? 1000 : 844 }, deviceScaleFactor: width > 600 ? 1 : 2, colorScheme: 'light' });
+  const page = await context.newPage();
+  await padBoards(page, ['Activation', 'Support load']);
+  await page.goto(`${host}/?site=quillmark&theme=light`, { waitUntil: 'networkidle' });
+  await page.locator('#dossier nav[aria-label="Site"] a:has-text("Boards")').click();
+  await boardsReady(page);
+  await page.waitForTimeout(400);
+  const s = await boardsState(page);
+  if (width > 600) check(!s.siteOverflow, 'boards 1440: the section strip fits in one row with five boards');
+  check(s.gaugeTabs === 1 && s.boardsTab === 'Boards', `boards ${width}: one "Boards" tab ends the section strip`);
+  check(s.boardLinks === 5 && s.curInView, `boards ${width}: an open board lists all five boards, current one in view`);
+  check(s.statStacked, `boards ${width}: a stat's caption sits under its value`);
+  check(!s.hostLeak, `boards ${width}: board styles stay out of the host document`);
+  await page.screenshot({ path: `${out}/boards-5-${width}.png`, fullPage: width < 600 });
+  await context.close();
+}
+
+// Many boards at 1440: the board row scrolls (arrow buttons) and keeps the last board in view.
+for (const [name, query] of [['overview', ''], ['analytics', 'view=analytics&']]) {
+  const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, colorScheme: 'light' });
+  const page = await context.newPage();
+  await padBoards(page, ['Activation funnel', 'Retention cohorts', 'Billing health', 'Support load', 'Search quality', 'Onboarding', 'Accounts', 'Usage by plan', 'Invoices', 'Latency budget']);
+  await page.goto(`${host}/?${query}site=quillmark&theme=light`, { waitUntil: 'networkidle' });
+  await page.locator('#dossier nav[aria-label="Site"] a:has-text("Boards")').click();
+  await boardsReady(page);
+  const strip = '#dossier div:has(> nav[aria-label="Boards"])';
+  const next = page.locator(`${strip} > button:has(svg.lucide-chevron-right)`);
+  const before = await boardsState(page);
+  check(!before.siteOverflow, `many boards ${name} 1440: the section strip still fits in one row`);
+  check(before.boardsOverflow, `many boards ${name} 1440: the boards outgrow their row (test setup)`);
+  check(await next.isVisible(), `many boards ${name} 1440: a next arrow shows the hidden boards`);
+  await page.screenshot({ path: `${out}/tabs-many-boards-${name}-1440.png`, clip: { x: 0, y: 0, width: 1440, height: 320 } });
+  for (let i = 0; i < 6 && (await next.isVisible()); i++) {
+    await next.click();
+    await page.waitForTimeout(450);
+  }
+  await page.locator('#dossier nav[aria-label="Boards"] a').last().click();
+  await page.waitForTimeout(800);
+  const after = await boardsState(page);
+  check(after.curInView, `many boards ${name} 1440: the last board opens fully in view`);
+  check(after.hostY === 0 && after.hostOverflow <= 0, `many boards ${name} 1440: the host page neither scrolls nor overflows`);
+  await page.screenshot({ path: `${out}/tabs-many-boards-${name}-1440-end.png`, clip: { x: 0, y: 0, width: 1440, height: 320 } });
+  await context.close();
 }
 
 await browser.close();
