@@ -204,3 +204,6 @@ Self-hosted person-level analytics. Package `@trevor050/dossier` (not yet on npm
   ```
   API actor = verified Access email, else `token`; request bodies cannot choose source/actor. Demo writes are blocked. Responses contain IDs/changed field names, never echo private notes/emails.
 - Attio coexistence: native field events newer than an attribute's `active_from` win (ties/unknown source clock protect native edits); stale stage cannot add its implied flags. Drift logs contain IDs/field names only; `diff-attio --out` writes full values to mode600 JSON, stdout contains counts/IDs/field names. `DOSSIER_ATTIO=off` on the **CLI service/cron environment** stops sync/push/diff before credentials/network; set it on every process that invokes Attio, not just the web container. One-off: `DOSSIER_ATTIO=off dossier crm sync attio --site my-site --list outreach_wave_1`. Existing Today/Outreach read sends; native rows participate without Attio IDs.
+
+## After a release
+- Every deployment running Dossier gets an upgrade notice. The consumer registry and checklist are private (consumer names never enter this repo): `../dossier-private/RELEASING.md` and `consumers.json` next to it, if that directory exists on this machine; otherwise ask the maintainer.
