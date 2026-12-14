@@ -7,7 +7,7 @@ Preset `business`: `persist: none`, `ip_storage: truncated`, a server key for th
 ## 1. Install and write the config
 
 ```sh
-npm install @trevor050/dossier
+npm install https://github.com/trevor050/dossier/releases/download/v0.6.1/trevor050-dossier-0.6.1.tgz
 npx dossier init --preset business --site acme --host www.example.com,example.com --timezone Europe/London --json
 ```
 

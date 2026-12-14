@@ -31,17 +31,13 @@ The short version is in the [README](../README.md). This page has a guide per pl
 
 ## Installing
 
-```bash
-npm install @trevor050/dossier
-```
-
-Until the package is published to npm, install a release tarball from GitHub instead. Each release has the `npm pack` output attached:
+`@trevor050/dossier` is not published to npm yet. Install the prebuilt release tarball from GitHub (each release attaches the `npm pack` output):
 
 ```bash
-npm install https://github.com/trevor050/dossier/releases/download/v0.6.0/trevor050-dossier-0.6.0.tgz
+npm install https://github.com/trevor050/dossier/releases/download/v0.6.1/trevor050-dossier-0.6.1.tgz
 ```
 
-npm records the URL in `package.json` and the lockfile, so deploys (Vercel included) install the same file. To upgrade, install the next release's URL. Installing straight from the repository (`npm install github:trevor050/dossier#v0.6.0`) also works but builds the package during install, which needs its dev dependencies and takes longer.
+npm records the URL in `package.json` and the lockfile, so deploys (Vercel included) install the same file. To upgrade, install the next release's URL from [GitHub Releases](https://github.com/trevor050/dossier/releases). Installing straight from the repository (`npm install github:trevor050/dossier#v0.6.1`) also works but builds the package during install, which needs its dev dependencies and takes longer.
 
 ## Database
 
@@ -80,7 +76,7 @@ Set `DATABASE_URL` in the deployment and in a local `.env`, then `npx dossier mi
 ## Vercel: plain HTML
 
 ```bash
-npm install @trevor050/dossier     # or github:trevor050/dossier until it's on npm
+npm install https://github.com/trevor050/dossier/releases/download/v0.6.1/trevor050-dossier-0.6.1.tgz
 npx dossier init                   # writes api/collect.ts and api/admin.ts
 ```
 

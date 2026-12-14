@@ -70,9 +70,10 @@ The skill is a step-by-step decision procedure: inspect the stack, pick a preset
 
 The agent-facing CLI commands (`init`, `migrate`, `validate`, `schema`, `site`, `doctor`, `verify`, `retention`) are non-interactive, idempotent, accept `--json`, and return stable exit codes (`0` ok, `1` failed, `2` invalid input, `3` environment not ready) with a `fix` field on failure. `llms.txt` indexes the docs, and [docs/recipes/](docs/recipes/) has a complete walkthrough for each preset.
 
-By hand, the same flow is:
+By hand, the same path is:
 
 ```bash
+npm install https://github.com/trevor050/dossier/releases/download/v0.6.1/trevor050-dossier-0.6.1.tgz
 npx dossier init --preset business --site my-site --host www.example.com
 npx dossier validate dossier/*.json
 npx dossier migrate && npx dossier site apply --file dossier/site.json

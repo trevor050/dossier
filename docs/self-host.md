@@ -43,7 +43,7 @@ The image runs as the unprivileged `node` user and writes nothing to disk, so `-
 ## Without Docker
 
 ```bash
-npm install @trevor050/dossier          # or a release tarball, see setup.md#installing
+npm install https://github.com/trevor050/dossier/releases/download/v0.6.1/trevor050-dossier-0.6.1.tgz   # see setup.md#installing
 npx dossier migrate
 npx dossier serve --port 8787 --trust-proxy x-forwarded-for
 ```

@@ -7,7 +7,7 @@ Preset `personal`: `persist: link` (nothing is stored in the browser until a lin
 ## 1. Install and write the config
 
 ```sh
-npm install @trevor050/dossier
+npm install https://github.com/trevor050/dossier/releases/download/v0.6.1/trevor050-dossier-0.6.1.tgz
 npx dossier init --preset personal --site me --host www.example.com --timezone America/New_York --vercel --json
 ```
 
