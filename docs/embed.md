@@ -112,7 +112,7 @@ The embed never calls `fetch`, `XMLHttpRequest` or `sendBeacon` itself, never re
 
 ## On your backend
 
-Your backend holds a **read token** for the site and forwards the embed's calls. A read token (`dsr_...`, Dossier 0.6) authenticates read-only analytics routes for one site and nothing else:
+Your backend holds a **read token** for the site and forwards the embed's calls. Read tokens require the `embed` module (enabled by the `product` preset or `modules={"embed":true}`; see [presets.md](presets.md)). A read token (`dsr_...`) authenticates read-only analytics and metrics routes for one site and nothing else (see [relay.md](relay.md#path-policy-and-dashboard-access) and [privacy.md](privacy.md#metrics-signals-and-read-tokens)):
 
 ```sh
 dossier site token my-site --read --label workspace

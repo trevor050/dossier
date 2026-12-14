@@ -90,6 +90,8 @@ function read(route: string, params: Record<string, string> = {}, opts: { site?:
 }
 
 const iso = (t: number) => new Date(t).toISOString();
+/** Half an hour ago, but never before the start of the current UTC day, so `range: 'today'` reads it back at any time of day. */
+const recent = () => { const now = Date.now(); const dayStart = now - (now % 86_400_000); return Math.max(now - 30 * 60_000, dayStart); };
 
 describe('registry and boards', () => {
   test('rejects bad metric definitions with the path of the problem', () => {
@@ -230,7 +232,7 @@ describe('ingest over HTTP', () => {
   });
 
   test('set is idempotent, add increments, and set replaces again', async () => {
-    const at = iso(Date.now() - 30 * 60_000);
+    const at = iso(recent());
     const p = (value: number) => ({ metric: 'api_cost_usd', at, value, dims: { model: 'm1', feature: 'chat' } });
     const value = async () => (await db.query<{ value: string }>(`SELECT value::text AS value FROM metric_points WHERE metric = 'api_cost_usd'`)).rows.map((r) => Number(r.value));
     expect((await post('metrics', { points: [p(1.25)] })).status).toBe(200);
@@ -244,7 +246,7 @@ describe('ingest over HTTP', () => {
   });
 
   test('add needs an Idempotency-Key: a retried batch is a no-op, a reused key with another body is refused', async () => {
-    const at = iso(Date.now() - 30 * 60_000);
+    const at = iso(recent());
     const body = (value: number) => ({ mode: 'add', points: [{ metric: 'errors', at, value }] });
     const stored = async () => (await db.query<{ value: string }>(`SELECT sum(value)::text AS value FROM metric_points WHERE metric = 'errors'`)).rows[0]!.value;
     const missing = await post('metrics', body(2));
@@ -264,7 +266,7 @@ describe('ingest over HTTP', () => {
   });
 
   test('values are exact decimals: repeated cents do not drift', async () => {
-    const at = iso(Date.now() - 30 * 60_000);
+    const at = iso(recent());
     for (let i = 0; i < 10; i++) {
       await post('metrics', { mode: 'add', points: [{ metric: 'api_cost_usd', at, value: 0.1, dims: { model: 'm1', feature: 'chat' } }] }, key, '', { 'idempotency-key': `cents-${i}` });
     }
@@ -275,7 +277,7 @@ describe('ingest over HTTP', () => {
   });
 
   test('each producer source owns its partial; reads add sources up', async () => {
-    const at = iso(Date.now() - 30 * 60_000);
+    const at = iso(recent());
     const send = (source: string, value: number) => post('metrics', { source, points: [{ metric: 'errors', at, value }] });
     await send('web-1', 4);
     await send('web-2', 6);
@@ -1060,7 +1062,7 @@ describe('review: identifiers in open fields', () => {
 
 describe('review: exact money', () => {
   test('an add batch keeps micro-units through the merge, storage and reads', async () => {
-    const at = iso(Date.now() - 30 * 60_000);
+    const at = iso(recent());
     const p = (value: number | string) => ({ metric: 'api_cost_usd', at, value, dims: { model: 'm1', feature: 'chat' } });
     const res = await post('metrics', { mode: 'add', points: [p(1e14), p('0.000001'), p(-1e14)] }, key, '', { 'idempotency-key': 'exact-1' });
     expect(res.status).toBe(200);
@@ -1078,7 +1080,7 @@ describe('review: exact money', () => {
   });
 
   test('an add past NUMERIC(24,6) is a clear 422 and stores nothing, not even the key', async () => {
-    const at = iso(Date.now() - 30 * 60_000);
+    const at = iso(recent());
     const points = Array.from({ length: 1000 }, () => ({ metric: 'errors', at, value: 1e15 }));
     const res = await post('metrics', { mode: 'add', points }, key, '', { 'idempotency-key': 'huge-1' });
     expect(res.status).toBe(422);

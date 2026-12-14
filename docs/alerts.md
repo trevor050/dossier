@@ -1,6 +1,6 @@
 # Alerts
 
-Dossier can ping Discord, ntfy or any webhook when something worth a human's attention happens on a site: a form submission, a chat, a prospect opening their email link, someone checking that your cold email is real, a school district reading your pricing page.
+Dossier can ping Discord, ntfy or any webhook when something worth a human's attention happens on a site: a form submission, a chat, a prospect opening their email link, someone checking that your cold email is real, a target organization reading your pricing page, or a backend metric breaching a threshold.
 
 Alerts are **rules** per site. A rule says which moments it cares about (triggers), which of those count (conditions), where the message goes (actions), and how often it may speak (dedupe, throttle, aggregation). Every message a rule composes is written to a delivery log, including the ones it does not send.
 
@@ -49,6 +49,7 @@ npx dossier alerts set leads --live --site my-site
 | `server_event` | Any event of the listed types (`quote_*`) with the listed fields (`tier=enterprise`) | `event:<type>:<ts>:<sid>` |
 | `target_first_visit` | First visit from a target organization's network | `target:<org>` |
 | `account_return` | A target organization comes back on a new day | `account:<org>:<day>` |
+| `metric`, `metric_stale`, `signal` | A registered metric crosses a threshold, a producer goes silent, or a signal fires (requires the `metrics` module; see [metrics.md](metrics.md)) | per rule and episode/signal |
 
 Moments are grouped by **subject**: a prospect (`p:`), a target organization (`org:`), one visit (`sess:`), a network without a visit (`net:`), one form, one chat conversation. One message per subject per pass. Prospects are recognized by their link, by the network their link was used from that day, or by a match; target organizations by the site's `target_words` and `target_segments`. Mail security scanners (three links opened from one network within ten minutes, cloud networks, sub-second single-page visits) never count.
 

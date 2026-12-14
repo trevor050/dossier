@@ -6,13 +6,13 @@ Dossier serves very different sites: a personal portfolio that sends named links
 
 | Module | What it covers | When it is off |
 | --- | --- | --- |
-| `outreach` | Outreach sends, CRM import and sync, prospects, campaigns, accounts, the Today task list | Outreach tabs hidden (Today too, when the inbox is off as well); outreach admin routes answer 404; site analytics never reads outreach tables |
-| `inbox` | Form messages (`?kind=message`), captured chat lines (`?kind=chat`), the Inbox tab | Inbox tab hidden; inbox routes and both ingest kinds answer 404 |
-| `alerts` | Alert rules and deliveries | Rules stay stored but are never evaluated; alert routes answer 404 |
-| `replay` | Session replay chunks (`?kind=replay`) and the recorder script | Replay route, replay ingest and the recorder asset answer 404; session lists do not look for replays |
-| `relay` | Collection through the host backend (`?kind=relay`). Follows the site setting `ingest` | Browser collection as usual |
-| `embed` | Read tokens (`dsr_`) for embedding hosts | Read-token requests for the site answer 404 |
-| `metrics` | Host metrics, signals and boards. On with the `product` preset or `modules`; a site with no preset and no `modules` (0.5.1) gets it once it defines metrics, signal kinds or boards | Metric and signal ingest, the metric routes and `dossier metrics define` / `signals define` / `boards set` answer 404 or refuse; no Boards tab |
+| `outreach` | Outreach sends, CRM import and sync, prospects, campaigns, accounts, the Today task list ([outreach.md](outreach.md)) | Outreach tabs hidden (Today too, when the inbox is off as well); outreach admin routes answer 404; site analytics never reads outreach tables |
+| `inbox` | Form messages (`?kind=message`), captured chat lines (`?kind=chat`), the Inbox tab ([inbox.md](inbox.md)) | Inbox tab hidden; inbox routes and both ingest kinds answer 404 |
+| `alerts` | Alert rules and deliveries ([alerts.md](alerts.md)) | Rules stay stored but are never evaluated; alert routes answer 404 |
+| `replay` | Session replay chunks (`?kind=replay`) and the recorder script ([privacy.md](privacy.md)) | Replay route, replay ingest and the recorder asset answer 404; session lists do not look for replays |
+| `relay` | Collection through the host backend (`?kind=relay`). Follows the site setting `ingest` ([relay.md](relay.md)) | Browser collection as usual |
+| `embed` | Read tokens (`dsr_`) for embedding hosts ([embed.md](embed.md)) | Read-token requests for the site answer 404 |
+| `metrics` | Host metrics, signals and boards ([metrics.md](metrics.md)). On with the `product` preset or `modules`; a site with no preset and no `modules` (0.5.1) gets it once it defines metrics, signal kinds or boards | Metric and signal ingest, the metric routes and `dossier metrics define` / `signals define` / `boards set` answer 404 or refuse; no Boards tab |
 
 "Off" means invisible: no dashboard tab, no setup step, no tracker bytes, no queries on the module's tables on hot paths, and its routes answer 404 rather than empty data. Database tables are shared and still created by `dossier migrate`. Background retention skips a module's tables when no site of the instance has it on; an explicit `dossier prune` still clears rows left from when it was on.
 
@@ -82,4 +82,4 @@ A site with neither `preset` nor `modules` behaves exactly as in 0.5.1: every mo
 | `ON_DEMAND_CHUNKS` | Chunks requested only when first needed (`errors`), left out of the first-load figure |
 | `trackerSnippet(name, endpoint?)` | The install snippet for a preset |
 
-`dossier init --preset <name>` builds on these definitions.
+`dossier init --preset <name>` builds on these definitions. For end-to-end walkthroughs, see [docs/recipes/](recipes/) (`personal-site.md`, `business-site.md`, `product.md`) and [privacy.md](privacy.md) for what each mode stores.

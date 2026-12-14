@@ -1,60 +1,53 @@
 # Changelog
 
-## Unreleased
+## 0.6.0 (2026-12-13)
 
-### Relay and privacy
+### Highlights
 
-- Added tracker `transport` and the `@trevor050/dossier/relay` SDK for cookieless collection through a host backend. Relay sites keep raw IPs and prefixes out of storage and disable browser collection, link persistence, replay, fingerprinting and chat capture.
-- Added relay header and fetch hooks for IAM-protected collectors, `X-Dossier-Key` authentication for keyed ingest, and machine-readable relay validation errors.
-- Added site path allow and deny rules for every ingest kind.
-- Added hashed, site-scoped `dsr_` read tokens for embedded analytics. Run `dossier migrate` to add the read-token table.
-- Enforced native sites' cookieless and linked privacy modes at the collector and honored GPC and DNT headers for analytics and replay by default. Opted-in chat messages still reach the inbox. Migration commands report these changes per affected site.
-- Continued cookieless sessions across UTC midnight when yesterday's salt is available and the session was active less than 30 minutes ago. A later visit gets the new day's visitor ID. Relay salt providers now support a read for yesterday.
-- Scrubbed common personal addresses, tokens and URL parameters from error messages in the tracker and at ingest.
+- **Presets and opt-in modules**: configure a site in one setting (`personal`, `business`, `product`, `analytics`) and toggle individual modules (`outreach`, `inbox`, `alerts`, `replay`, `relay`, `embed`, `metrics`) with `modules`. Modules that are off are invisible: no dashboard tabs, no extra tracker bytes, no hot-path queries, and `404` on their routes. Consumer contract tests (`test/consumers/`) verify every preset in CI. See `docs/presets.md`.
+- **Lazy tracker chunks**: optional tracker features (`errors`, `forms`, `vitals`, `chat`) now load on demand as separate chunks (`?asset=<name>.js` for script tags, dynamic `import()` for bundlers), buffering early events with their original timestamps and order. First load is 8.8 KB gzipped (`personal`/`analytics`) to 10.2 KB (`business`), down from 10.3 KB inline in 0.5.1, enforced by `npm run size`.
+- **Relay sites, embed kit and metrics**: new opt-in modules for relaying anonymous public-page analytics through a host backend, embedding the analytics UI inside another app with site-scoped read tokens, and charting host-pushed aggregate metrics and signals on custom boards.
+- **Agent-first install kit**: shipped integration skill (`skills/dossier/SKILL.md`), `llms.txt`, published JSON Schemas (`schemas/`), preset recipes (`docs/recipes/`), and non-interactive `--json` CLI commands (`init`, `validate`, `site apply`, `doctor`, `verify`, `retention`).
 
-### Modules and presets
+### New modules
 
-- Added presets (`personal`, `business`, `product`, `analytics`) and modules (`outreach`, `inbox`, `alerts`, `replay`, `relay`, `embed`, `metrics`). Site setting `preset` applies a bundle of modules, site-setting defaults, dashboard flags and tracker options; `modules` overrides single modules; stored settings and explicit instance dashboard options always win. Sites without either behave exactly as in 0.5.1. `dossier presets [--json]` lists them and `dossier site list` shows each site's modules. Definitions are importable from `@trevor050/dossier/presets`. See `docs/presets.md`.
-- A module that is off for a site is invisible: its dashboard tabs are hidden in both dashboards, its admin routes and ingest kinds answer 404, read tokens need the embed module, alerts skip the site, and site analytics no longer reads outreach or replay tables for it. Background retention skips a module's tables when no site has the module on; `dossier prune` (and the admin prune action) still clears rows left from when it was on.
-- Added consumer contract tests (`test/consumers/`) for a personal site, a business site and a product, run in CI.
-- The tracker's optional features (error capture, form tracking, Web Vitals, chat hooks) are now lazy chunks, fetched from the collector (`?asset=<name>.js`) or through dynamic `import()` in bundler installs, only when their option is on. Error capture is requested on the first error. Events from before a chunk loads are buffered and reported with their original time and order. A page load now fetches 8.8 KB gzipped (`personal`) to 10.2 KB (`business`), against 10.3 KB for the single 0.5.1 script; `npm run size` checks the per-preset budget in CI.
+- **Relay (`@trevor050/dossier/relay`, `ingest=relay`)**: added tracker `transport` hook (`initDossier({ transport })`) and a dependency-free relay SDK (`createRelay`) for forwarding cookieless public-page visits through a host backend with host-owned daily salts. Relay sites keep raw IPs and prefixes out of storage, disable browser collection, link persistence, replay, fingerprinting and chat capture, support custom `headers`/`fetch` hooks (including Cloud Run IAM with `X-Dossier-Key`), return machine-readable validation errors, and enforce site path allow/deny rules across every ingest kind. See `docs/relay.md`.
+- **Embed (`@trevor050/dossier/embed`) and read tokens (`dsr_`)**: `mountDossier(element, { site, views, fetcher, theme, navigate?, route?, dashboard? })` mounts the `site` or `analytics` view inside another app in a shadow root with two-way style isolation, host-proxied data fetching, theme token overrides and bundled React (~126 KB gzipped). `dossier site token <site> --read` issues hashed, site-scoped `dsr_` tokens restricted to read-only analytics and metrics routes (`READ_TOKEN_ROUTES`). See `docs/embed.md`.
+- **Metrics, signals and boards (`metrics` module)**: backends push fixed-point decimal aggregates (`?kind=metrics`, hour or day buckets pinned to a time zone, per-source `set` and idempotent `add` with `Idempotency-Key`) and dated markers or open/resolved conditions (`?kind=signals`, append-only transition log) against versioned JSON configs (`dossier metrics define`, `dossier signals define`, `dossier boards set`). Boards render as dashboard tabs with stat, line, bar, stacked, table, breakdown, signals and built-in analytics panels; missing buckets stay gaps, not zeros. Supports minimum contributor `k`-suppression (with complementary suppression and template-enforced signal titles on `k` sites) and per-rule alert triggers (`metric`, `metric_stale`, `signal`) with episode tracking. `dossier demo` includes a metrics site (`?site=quillmark`). See `docs/metrics.md` and `examples/metrics/`.
 
+### Privacy
 
-- **`@trevor050/dossier/embed`**: `mountDossier(element, { site, views, fetcher, theme, navigate?, route?, dashboard? })` mounts the Site surface (`views: ['site']`) or the 0.5.1 analytics preset (`views: ['analytics']`) inside another app, in a shadow root (style isolation in both directions). Every data call goes through the host's `fetcher`, which the host's backend proxies to the admin API with a read token. Theme mode and token overrides map onto the UI's design tokens; the route stays inside the embed or in the host's URL through `navigate`. `dashboard` takes the admin handler's presentation options (`outreach`, `inbox`, `name`, `defaultRange`) from the host instead of page meta tags; outreach UI is off by default. React is bundled; about 126 KB gzipped. See `docs/embed.md`.
-- The UI build no longer fails on Windows (npm is spawned through `npm_execpath`).
+- **Server-side privacy ceiling**: the collector now enforces each native site's `persist` mode regardless of what a client sends. `persist=none` forces cookieless IDs and drops replay; `persist=link` permits persistent native visits only through a registered link or an already linked session.
+- **GPC and DNT at the collector**: `Sec-GPC` and `DNT` headers now drop native analytics and replay at the collector by default (`respect_privacy_signals !== false`). Opted-in chat capture still accepts messages for the inbox.
+- **Active-session UTC midnight continuity**: cookieless sessions (native and relay) can continue across UTC midnight under yesterday's visitor ID only while yesterday's salt is available and the session was active less than 30 minutes ago. Once that session expires, the next visit gets today's visitor ID; network hashes always rotate at midnight. Relay salt providers now receive requests for yesterday's UTC day.
+- **Error scrubbing**: common email addresses, JWTs, long tokens, IP literals and URL query/fragment values are scrubbed from `js_error` messages in both the tracker and ingest (browser, relay and server).
 
-### Metrics, signals and boards
+### Upgrading
 
-- Metrics, signals and boards, the `metrics` module (on with the `product` preset or `modules`; a site configured before 0.6 gets it once it defines metrics, signal kinds or boards). Backends push aggregate numbers (`?kind=metrics`, per hour or day bucket) and signals (`?kind=signals`) with the site's server key, against a registry defined with `dossier metrics define`. Boards (`dossier boards set`) appear as tabs after the analytics sections with stat, line, bar, stacked, table, breakdown, signals and built-in analytics panels, previous-period comparison, thresholds, signal markers and condition bands. Read routes: `metrics.registry`, `metrics.series`, `metrics.breakdown`, `signals.list`, `boards`. See docs/metrics.md.
-  - The registry, signal kinds and boards are versioned documents (`"version": 1`): strict on write (unknown fields are refused with their path), preserved on read so a newer Dossier's fields survive.
-  - Values are fixed-point decimals (six places) from parsing to alert thresholds and may be sent as decimal strings; an overflowing cell is a 422 and stores nothing. Writes need a database adapter with transactions. Each producer `source` owns its part of a cell under `set`; `add` requires an `Idempotency-Key` per batch (a retry is a no-op, a reused key with another body is refused).
-  - Buckets without data read as gaps, not zeros; every metric reports `last_received_at`.
-  - Each metric pins the time zone its days are cut in, so changing the site's time zone does not shift stored days. Buckets start at the first instant of their local day or hour across skipped midnights, 30-minute offset changes and repeated hours. Every settings write path applies the pinning and leaves untouched documents as stored.
-  - Metrics can set `k`, a minimum number of contributors behind a published figure; points then carry `contributors`, every dimension lists its values, and small groups are folded with complementary suppression applied to the whole response. The threat model is documented: it protects one response against casual exposure, not against an operator differencing many queries.
-  - On sites with k metrics, signal titles come from registered templates with typed fields, never free text; stored titles the registry could not have written are shown as the kind's label in lists and alerts.
-  - Signals with a `key` and `state` (`open`, `resolved`) are conditions with one record per key, re-open counts, and bands on charts. Every transition is kept in an append-only log.
-  - Alert rules gain `metric` (threshold; never fires on missing data; `avg`/`max` reduce over real buckets), `metric_stale` and `signal` (every transition within the rule window) triggers.
-  - Site read tokens can read the metrics routes (`metrics.registry`, `metrics.series`, `metrics.breakdown`, `signals.list`, `boards`). Series and breakdown figures also come as exact decimal strings (`*_exact`).
-  - Metric breaches and silences are tracked per rule while they last: dated when the rule first observed them, sent once per rule however long they hold (evaluator downtime and `dedupe_days` included), and sent by a rule added while they hold. Thresholds are validated when a rule is saved, and one failing trigger or rule no longer stops a site's evaluation.
-  - Signal keys are identifiers, never display text; signal alerts already handled under an earlier build's key form are not sent again. Keyed markers need `at` so retries are idempotent, and a delayed older occurrence never replaces a newer one.
-  - Board ids and labels that equal a built-in dashboard tab are refused.
-  - With the module off, ingest and read routes answer 404, the CLI refuses to define metrics, signal kinds or boards, and no query touches the metric tables; background retention removes expired idempotency keys only while some site has the module on.
-  - `dossier metrics|signals|boards` accept `--flag=value` and refuse unknown flags.
-- `dossier demo` includes a site with three boards (`?site=quillmark`).
-
-Migration 21 adds `metric_points`, `metric_sources`, `metric_batches` and `signals`; migration 22 adds `signal_transitions` (backfilled from existing signals) and `metric_alert_seen`; migration 23 replaces `metric_alert_seen` with `metric_alert_state` (per rule). Run `dossier migrate` before deploying.
+- **Run `dossier migrate` before deploying** (adds migrations 20 to 23: `site_read_tokens`, `metric_points`, `metric_sources`, `metric_batches`, `signals`, `signal_transitions`, `metric_alert_state`).
+- **Pre-release 0.6 metrics databases**: databases created from pre-release 0.6 branches that applied earlier versions of the metrics migrations are unsupported and must be recreated before running 0.6.0.
+- **Existing 0.5.x sites**: sites with neither `preset` nor `modules` keep 0.5.1 behavior (all modules available; `metrics` activates automatically if the site defines metrics, signal kinds or boards).
+- **Native privacy behavior changes**: `dossier migrate` and `dossier doctor` (`site.<id>.upgrade.privacy`) report which of the 0.6 privacy enforcements apply to each native site:
+  - `persist=none` now forces native analytics to be cookieless and disables replay.
+  - `persist=link` now permits persistent native visits only through a registered link.
+  - GPC and DNT now drop native analytics and replay at the collector by default (opted-in chat still accepts messages). Set `respect_privacy_signals=false` per site only if you need the previous behavior.
 
 ### Agent kit
 
-- **JSON Schemas** in `schemas/` (published in the package, printed by `dossier schema <name>`): `site-config`, `site-settings`, `metrics`, `signal-kinds`, `boards`, `metric-points`, `signals`. Site settings are generated from the same table the server validates writes with; the metric documents' schemas are generated from the registry's constants and held to the server's parsers by parity tests.
-- **Agent-grade CLI.** `init --preset personal|business|product|analytics` writes `dossier/site.json` (and, for `product`, starter `metrics.json` and `boards.json`) and prints the remaining steps, each with the check that proves it. `site apply --file [--dry-run]` creates or updates a site idempotently; `site show`, `site key` and `site token --read` print the snippet, collect URL and credentials. `validate` checks config files offline (boards against the sibling registry). `doctor` checks the database, migrations, auth, sites, keys, CORS and CSP, the relay path policy, metric freshness and boards. `verify` sends a synthetic visit (through `createRelay` on relay sites) and, with `DOSSIER_SERVER_KEY`, a metric point, checks them against the privacy mode and deletes them. `retention` shows or sets retention. All of them take `--json`: one object on stdout, exit 0 ok, 1 failed, 2 invalid input, 3 environment not ready, and a `fix` on every failure.
-- `doctor --page-url <url>` (or `DOSSIER_PAGE_URL`) probes CORS and CSP for exact pages, including another port; hosts keep their port. Doctor lists the 0.6 privacy behavior changes that apply to each native site (`site.<id>.upgrade.privacy`).
-- `DATABASE_URL=pglite:<dir>` runs every command on an embedded database, for local trials and tests (one process at a time).
-- **Docs for agents.** `skills/dossier/SKILL.md` (install decision procedure), `llms.txt`, and recipes for the three presets in `docs/recipes/`. The docs now ship in the package.
-- Metrics and signals ingest accept the server key in `X-Dossier-Key`, like relay ingest. Metric documents accept a `$schema` key (never stored).
-- The tracker picks up a `dossier:status` 404 meta that a lazily rendered route adds after init.
-- Embed: `supportedViews` export, and the embed renders a labelled `<section>` instead of a second `<main>` landmark. `READ_TOKEN_ROUTES` is exported from the package for host proxies.
-- docs/design/friction-0.6.md records the 0.6 integration friction and what was done about each entry.
+- **Published JSON Schemas** in `schemas/` (`dossier schema <name>`): `site-config`, `site-settings`, `metrics`, `signal-kinds`, `boards`, `metric-points`, `signals`, generated from the same definitions the server validates writes with.
+- **Agent-grade CLI**: `init --preset`, `validate`, `site apply --file [--dry-run]`, `site show`, `site key`, `site token --read`, `doctor [--offline] [--page-url]`, `verify [--in-process]`, `retention`, `presets` and `migrate --json`. Agent commands return one JSON object on stdout, stable exit codes (`0` ok, `1` failed, `2` invalid input, `3` environment not ready), and a `fix` on failure.
+- **Embedded local database**: `DATABASE_URL=pglite:<dir>` works across every CLI command for local trials and tests (one process at a time; `verify` runs in-process on PGlite).
+- **Docs in the package**: `skills/dossier/SKILL.md`, `llms.txt`, `docs/*.md`, `docs/recipes/` (one walkthrough per preset) and `examples/` ship in the npm package. `docs/design/friction-0.6.md` logs the 0.6 integration friction and resolutions.
+
+### Fixes
+
+- Fixed the UI build on Windows by spawning npm through `npm_execpath`.
+- Metrics and signals ingest now accept the server key in `X-Dossier-Key` alongside `Authorization: Bearer`, matching relay, server events and messages.
+- The tracker now detects a `<meta name="dossier:status" content="404">` tag added by a lazily rendered route after init.
+- Embed: exported `supportedViews` for feature detection, exported `READ_TOKEN_ROUTES` from the package for host proxies, and rendered a labeled `<section>` instead of a second `<main>` landmark.
+- `serve`, `demo`, `migrate`, `prune`, `token` and `notify-test` now print usage on `--help` instead of running.
+- `doctor` preserves ports on site hosts and accepts `--page-url` (`DOSSIER_PAGE_URL`) to probe exact page URLs for CORS and CSP.
+- `dossier metrics|signals|boards` now accept `--flag=value` and reject unknown flags before touching the database; metric documents accept `$schema` (not stored); board ids and labels colliding with built-in tabs are refused.
 
 ## 0.5.1
 

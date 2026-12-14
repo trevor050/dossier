@@ -1,6 +1,6 @@
 # Setup and configuration
 
-The short version is in the [README](../README.md#set-it-up-for-real-about-ten-minutes). This page has a guide per platform, every option, and what to check when something does not show up.
+The short version is in the [README](../README.md). This page has a guide per platform, every option, and what to check when something does not show up.
 
 - [Installing](#installing)
 - [Database](#database)
@@ -38,10 +38,10 @@ npm install @trevor050/dossier
 Until the package is published to npm, install a release tarball from GitHub instead. Each release has the `npm pack` output attached:
 
 ```bash
-npm install https://github.com/trevor050/dossier/releases/download/v0.4.0/trevor050-dossier-0.4.0.tgz
+npm install https://github.com/trevor050/dossier/releases/download/v0.6.0/trevor050-dossier-0.6.0.tgz
 ```
 
-npm records the URL in `package.json` and the lockfile, so deploys (Vercel included) install the same file. To upgrade, install the next release's URL. Installing straight from the repository (`npm install github:trevor050/dossier#v0.4.0`) also works but builds the package during install, which needs its dev dependencies and takes longer.
+npm records the URL in `package.json` and the lockfile, so deploys (Vercel included) install the same file. To upgrade, install the next release's URL. Installing straight from the repository (`npm install github:trevor050/dossier#v0.6.0`) also works but builds the package during install, which needs its dev dependencies and takes longer.
 
 ## Database
 

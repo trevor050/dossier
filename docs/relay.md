@@ -7,7 +7,7 @@ Use a relay site when anonymous marketing pages share an origin with a signed-in
 ```sh
 npx dossier migrate
 npx dossier site add marketing --hosts www.example.com ingest=relay \
-  'paths={"allow":["/","/pilot","/blog/**"],"deny":["/blog/internal/**"]}'
+  'paths={"allow":["/","/pricing","/blog/**"],"deny":["/blog/internal/**"]}'
 npx dossier site key marketing
 npx dossier site token marketing --read --label host-dashboard
 ```
@@ -35,7 +35,7 @@ async function getRelay() {
       serverKey: process.env.DOSSIER_SERVER_KEY,
       site: 'marketing',
       dailySalt: getDailyRelaySalt,
-      paths: { allow: ['/', '/pilot', '/blog/**'], deny: ['/blog/internal/**'] },
+      paths: { allow: ['/', '/pricing', '/blog/**'], deny: ['/blog/internal/**'] },
       timeoutMs: 1500,
     });
   }
@@ -101,7 +101,7 @@ relay = createRelay({
   serverKey: process.env.DOSSIER_SERVER_KEY,
   site: 'marketing',
   dailySalt: getDailyRelaySalt,
-  paths: { allow: ['/', '/pilot', '/blog/**'], deny: ['/blog/internal/**'] },
+  paths: { allow: ['/', '/pricing', '/blog/**'], deny: ['/blog/internal/**'] },
   headers: async () => {
     const authorization = (await idClient.getRequestHeaders()).get('authorization');
     if (!authorization) throw new Error('Missing Cloud Run ID token');
@@ -136,4 +136,4 @@ Send the dashboard backend’s `dsr_` token as a bearer on `GET` or `POST` to `/
 
 Every other route, any `asset`, and any request naming another site answer 403. The token’s site is implicit. Dossier audits the label as `read-token:<label>`. Each site has one read token. Use `--rotate` to replace it or `--revoke` to remove it. Cloudflare Access can continue to authenticate human dashboard users.
 
-See [isolated instances](self-host.md#isolated-instances-for-relay-sites) for network access and [what Dossier collects](privacy.md) for stored fields.
+See [isolated instances](self-host.md#isolated-instances-for-relay-sites) for network access, [what Dossier collects](privacy.md) for stored fields per privacy mode, [presets](presets.md) for the `product` preset, [embedding](embed.md) for mounting analytics with a read token, and [metrics](metrics.md) for backend aggregates.

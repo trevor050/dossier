@@ -1,6 +1,6 @@
 # Dossier
 
-> Self-hosted, person-level website analytics on your own Postgres: who opened your named links, what each visitor read and for how long, form submissions joined to the visit, outreach and CRM matching, aggregate product metrics and boards, and an embeddable dashboard. Every module is opt-in per site. Package: `@trevor050/dossier`.
+> Self-hosted, first-party website analytics on your own Postgres, with opt-in modules, presets, and server-enforced privacy modes: cookieless or relayed visit analytics, aggregate product metrics and boards, an embeddable dashboard, named links, form inbox, and outreach/CRM. Package: `@trevor050/dossier`.
 
 Install with an agent: follow `skills/dossier/SKILL.md`. It walks stack → preset → ingest → hosting → mapping → config → deploy → doctor → verify, and every step names the command and the check that proves it. The CLI is the interface: `npx dossier <command> --json` prints one JSON object, and the exit code is 0 ok, 1 failed, 2 invalid input, 3 environment not ready. Errors carry `fix`, saying what to change. `npx dossier <command> --help` is always current.
 
@@ -13,6 +13,7 @@ Install with an agent: follow `skills/dossier/SKILL.md`. It walks stack → pres
 
 ## Reference
 
+- [Presets and modules](docs/presets.md): `personal`, `business`, `product`, `analytics`, module switches, tracker size budgets
 - [Setup](docs/setup.md): the tracker, frameworks, privacy modes, goals, server events, notifications
 - [Self-hosting](docs/self-host.md): Docker, client IPs behind a proxy, Cloudflare Access, retention, operations
 - [Privacy](docs/privacy.md): what is stored in each mode

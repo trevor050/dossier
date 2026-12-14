@@ -16,7 +16,7 @@ Three things make up the module:
 | **Signals** | Dated markers such as a deploy or a campaign, and conditions that open and resolve, such as an incident or a tripped cost guard. Drawn on charts and listed in panels. | `dossier signals define` (or the `signal_kinds` key of the metrics file) |
 | **Boards** | Named layouts of panels, shown as tabs after the analytics sections. | `dossier boards set` |
 
-Metrics are aggregates, not events about people. Do not push values keyed by a user, email or IP address. Dimension values are short identifiers (`plan=team`, `endpoint=sync`), and counts of people can be protected with a minimum group size (`k`, below).
+Metrics are aggregates, not events about people: the module stores no visitor IDs, session IDs or IPs, regardless of the site's visit privacy mode (see [privacy.md](privacy.md#metrics-signals-and-read-tokens)). Do not push values keyed by a user, email or IP address. Dimension values are short identifiers (`plan=team`, `endpoint=sync`), and counts of people can be protected with a minimum group size (`k`, below). For relay sites and read-token access, see [relay.md](relay.md) and [embed.md](embed.md); for alert delivery channels, see [alerts.md](alerts.md).
 
 Complete example configurations: [examples/metrics/saas-app](../examples/metrics/saas-app) and [examples/metrics/content-site](../examples/metrics/content-site). `npm run demo` includes a site with three boards (`?site=quillmark`).
 
