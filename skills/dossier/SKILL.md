@@ -44,7 +44,7 @@ Docs: `setup.md` (Vercel), `self-host.md` (Docker, Cloud Run as an isolated rela
 ## 4. Install and write the config
 
 ```sh
-npm install @trevor050/dossier        # until it is on npm: the release tarball URL (setup.md#installing)
+npm install https://github.com/trevor050/dossier/releases/download/v0.6.1/trevor050-dossier-0.6.1.tgz   # latest release URL: setup.md#installing
 npx dossier init --preset <preset> --site <id> --host <www.example.com> [--timezone <IANA zone>] [--public-paths "/,/pricing,/blog/**"] [--vercel] --json
 ```
 

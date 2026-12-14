@@ -7,7 +7,7 @@ Preset `product`: `ingest: relay`, `persist: none`, `ip_storage: none`, path all
 ## 1. Install and write the config
 
 ```sh
-npm install @trevor050/dossier
+npm install https://github.com/trevor050/dossier/releases/download/v0.6.1/trevor050-dossier-0.6.1.tgz
 npx dossier init --preset product --site app --host www.example.com --public-paths "/,/pricing,/blog/**" --timezone UTC --json
 ```
 
