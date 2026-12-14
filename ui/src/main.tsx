@@ -8,6 +8,7 @@ import { isHidden, useLocal } from './lib/local';
 import { useRoute } from './lib/route';
 import { areas } from './lib/nav';
 import { startFreshness } from './lib/freshness';
+import { applySiteTheme, readSiteTheme } from './lib/theme';
 import { fixtureMode, loadAccessIdentity } from './lib/api';
 import { ACT_NOW } from './lib/model';
 import { Entity } from './views/Entity';
@@ -82,6 +83,7 @@ const legacy = classicDestination(new URL(location.href));
 if (legacy && fixtureMode === 'off') {
   location.replace(legacy.href);
 } else {
+  applySiteTheme(document, readSiteTheme(document));
   if (fixtureMode === 'off' && dashboard.outreach) loadAccessIdentity();
   if (fixtureMode === 'off') startFreshness();
   createRoot(document.getElementById('root')!).render(

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PRESETS } from '../src/presets.js';
 import { activeArea, activeSection, areas, BAR_MAX, phoneBar, sectionsInBar, siteSections } from '../ui/src/lib/nav.js';
 import { decide, IDLE_MS, isBusy, RETRY_MS, startFreshness, type FreshnessDeps } from '../ui/src/lib/freshness.js';
+import { applySiteTheme, readSiteTheme, tokenProperty } from '../ui/src/lib/theme.js';
 
 const config = (preset: 'full' | 'analytics', outreach: boolean, inbox: boolean) => ({ preset, outreach, inbox });
 
@@ -193,5 +194,49 @@ describe('self-updating UI: runtime', () => {
     pageshow();
     await vi.advanceTimersByTimeAsync(0);
     expect(d.fetchBuild).not.toHaveBeenCalled();
+  });
+});
+
+describe('site theme in the standalone page', () => {
+  afterEach(() => {
+    document.head.innerHTML = '';
+    document.documentElement.removeAttribute('data-theme');
+  });
+
+  it('maps token names the way the embed does', () => {
+    expect(tokenProperty('paper')).toBe('--color-paper');
+    expect(tokenProperty('color-viz-3')).toBe('--color-viz-3');
+    expect(tokenProperty('--font-sans')).toBe('--font-sans');
+    expect(tokenProperty('Paper; x')).toBeNull();
+  });
+
+  it('reads the meta and adds light and dark rules after the defaults', () => {
+    const meta = document.createElement('meta');
+    meta.name = 'dossier-theme';
+    meta.content = JSON.stringify({ light: { accent: '#b4532a', 'viz-1': '#b4532a' }, dark: { accent: '#e07a4f' } });
+    document.head.append(meta);
+    applySiteTheme(document, readSiteTheme(document));
+    const sheet = document.querySelector<HTMLStyleElement>('style[data-dossier-theme]')!.sheet!;
+    const light = sheet.cssRules[0] as CSSStyleRule;
+    expect(light.selectorText).toBe(':root');
+    expect(light.style.getPropertyValue('--color-accent')).toBe('#b4532a');
+    expect(light.style.getPropertyValue('--color-viz-1')).toBe('#b4532a');
+    const dark = sheet.cssRules[2] as CSSStyleRule;
+    expect(dark.selectorText.replace(/"/g, "'")).toBe(":root[data-theme='dark']");
+    const media = sheet.cssRules[1] as CSSMediaRule;
+    expect(media.media.mediaText).toContain('prefers-color-scheme: dark');
+    expect((media.cssRules[0] as CSSStyleRule).style.getPropertyValue('--color-accent')).toBe('#e07a4f');
+    expect(dark.style.getPropertyValue('--color-accent')).toBe('#e07a4f');
+    expect(sheet.cssRules.length).toBe(3);
+  });
+
+  it('does nothing without a theme, or with a meta that is not one', () => {
+    applySiteTheme(document, readSiteTheme(document));
+    const meta = document.createElement('meta');
+    meta.name = 'dossier-theme';
+    meta.content = '[1,2';
+    document.head.append(meta);
+    applySiteTheme(document, readSiteTheme(document));
+    expect(document.querySelector('style[data-dossier-theme]')).toBeNull();
   });
 });

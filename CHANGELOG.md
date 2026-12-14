@@ -8,6 +8,12 @@
 - **Open tabs update themselves.** A dashboard tab resumed from the background or the back/forward cache checks the server's UI build when it becomes visible, on focus, and every 5 minutes while visible. When a newer build is live, it reloads in place and keeps the route and scroll position. It waits while you are typing, have a dialog or menu open, or have unsaved text, and it never reloads twice for the same build. Embeds never reload their host page.
 - **Sign out in the account menu** for token and Cloudflare Access sign-ins, in every preset (previously only the analytics workspace had a Sign out button).
 - **Section tabs never clip.** Site's section and board tabs stay one row and scroll sideways when they outgrow it (many boards, narrow screens). A faded edge shows more tabs exist; on mouse devices arrow buttons page through them, and the open tab is scrolled into view without moving the page. At wide sizes the tab row no longer shrinks to share a line with the range control: the controls wrap below instead. This fixes the embed clipping its last tabs at 1440 px.
+- **Boards are grouped apart from the analytics sections.** The section row ends with one **Boards** tab after a divider (named after the board when a site has only one). An open board lists the site's boards in a row of its own, which scrolls when they outgrow it. The phone's More sheet lists boards under their own heading.
+- **Fully themeable.** Every color the dashboard paints comes from a design token, including the board series palette, now the root tokens `viz-1` to `viz-8` (same validated colors as before). The new site setting `theme` (`{ "light": {...}, "dark": {...} }`) overrides any token in the standalone dashboard; embeds keep taking `theme.tokens` from the host. Token names are checked on write. Full token list in docs/setup.md#theming and docs/embed.md#theming. `brand_accent` and `brand_accent_2` still color only the classic dashboard.
+
+### Fixes
+
+- **Embed: board styles.** Boards opened inside `mountDossier` were unstyled (a stat's value and caption ran together, series had no colors) because the board stylesheet was added to the host page instead of the embed's shadow root. It now ships in the embed's own stylesheet and nothing is added to the host document.
 
 ### CLI
 

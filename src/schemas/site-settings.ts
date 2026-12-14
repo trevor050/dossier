@@ -74,6 +74,37 @@ const funnelStep: JsonSchema = {
   'x-oneof-hint': 'a step needs exactly one of "page" or "event"',
 };
 
+/**
+ * The React dashboard's design tokens (ui/src/styles.css `:root`; a test keeps the two in sync).
+ * Color tokens are named without their `color-` prefix, as the embed's `theme.tokens` takes them.
+ */
+export const THEME_COLOR_TOKENS = [
+  'paper', 'paper-2', 'paper-3', 'cotton', 'ink', 'ink-2', 'muted', 'faint', 'rule', 'rule-2',
+  'accent', 'accent-2', 'accent-wash', 'focus', 'primary', 'primary-ink', 'good', 'warn', 'bad',
+  'bar', 'bar-soft', 'viz-quick', 'viz-read', 'viz-onward', 'viz-converted', 'viz-conv',
+  'viz-1', 'viz-2', 'viz-3', 'viz-4', 'viz-5', 'viz-6', 'viz-7', 'viz-8',
+  'header', 'badge', 'badge-ink', 'scrim',
+] as const;
+export const THEME_OTHER_TOKENS = ['font-sans', 'font-mono', 'radius-card', 'radius-input', 'shadow-pop', 'shadow-seg', 'shadow-input'] as const;
+export const THEME_TOKENS: readonly string[] = [...THEME_COLOR_TOKENS, ...THEME_OTHER_TOKENS];
+
+const themeTokens = (description: string): JsonSchema => ({
+  type: 'object',
+  minProperties: 1,
+  propertyNames: { enum: [...THEME_TOKENS, ...THEME_COLOR_TOKENS.map((t) => `color-${t}`)] },
+  additionalProperties: {
+    type: 'string',
+    minLength: 1,
+    maxLength: 200,
+    pattern: '^[^;{}<>\\\\]+$',
+    'x-pattern-hint': 'a CSS value without ; { } < > or backslashes',
+  },
+  description,
+});
+const themeName = (key: string) => key.replace(/^color-/, '');
+const normalizeTheme = (v: Record<string, Record<string, string>>) =>
+  Object.fromEntries(Object.entries(v).map(([mode, tokens]) => [mode, Object.fromEntries(Object.entries(tokens).map(([k, value]) => [themeName(k), value]))]));
+
 export const SETTING_DEFS: { [K in keyof SiteSettings]-?: SettingDef } = {
   preset: {
     schema: {
@@ -164,6 +195,20 @@ export const SETTING_DEFS: { [K in keyof SiteSettings]-?: SettingDef } = {
   },
   brand_accent: { schema: { type: 'string', pattern: '^#[0-9A-Fa-f]{6}$', description: 'Dashboard accent color, `#rrggbb`.' }, normalize: lower },
   brand_accent_2: { schema: { type: 'string', pattern: '^#[0-9A-Fa-f]{6}$', description: 'Secondary chart color, `#rrggbb`.' }, normalize: lower },
+  theme: {
+    schema: {
+      type: 'object',
+      minProperties: 1,
+      additionalProperties: false,
+      properties: {
+        light: themeTokens('Token overrides in light mode. Font, radius and shadow tokens set here apply in dark mode too unless `dark` sets them.'),
+        dark: themeTokens('Token overrides in dark mode.'),
+      },
+      description: 'React dashboard colors, fonts and shapes: design-token overrides per mode (docs/setup.md#theming).',
+      examples: [{ light: { accent: '#b4532a', 'viz-1': '#b4532a' }, dark: { accent: '#e07a4f' } }],
+    },
+    normalize: normalizeTheme,
+  },
   timezone: {
     schema: {
       type: 'string',

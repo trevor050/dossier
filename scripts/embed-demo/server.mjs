@@ -6,25 +6,28 @@
 //   DOSSIER_URL    Dossier instance (default http://127.0.0.1:8787, `npm run demo`)
 //   DOSSIER_TOKEN  read token for the site (`dsr_...`); not needed against `dossier demo`
 //   PORT           host page port (default 8790)
+//   SITES          sites the host may show, comma separated (default northfield,quillmark; `?site=` picks one)
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { extname, join, normalize, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+// In an app: import { READ_TOKEN_ROUTES } from '@trevor050/dossier/routes';
+import { READ_TOKEN_ROUTES } from '../../dist/routes.js';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
 const dist = join(here, '../../dist/embed');
 const dossier = (process.env.DOSSIER_URL ?? 'http://127.0.0.1:8787').replace(/\/+$/, '');
 const token = process.env.DOSSIER_TOKEN ?? '';
 const port = Number(process.env.PORT ?? 8790);
-// The host decides what the embed may read: analytics only, never writes or other sites.
-const ALLOWED = /^(analytics\.[a-z_]+|sites|deploys)$/;
-const SITE = process.env.SITE ?? 'northfield';
+// The host decides what the embed may read: the read-only routes a read token allows, never writes or other sites.
+const ALLOWED = READ_TOKEN_ROUTES;
+const SITES = new Set((process.env.SITES ?? process.env.SITE ?? 'northfield,quillmark').split(',').map((s) => s.trim()));
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8' };
 
 async function proxy(url, res) {
   const params = new URLSearchParams(url.search);
   const route = params.get('api') ?? '';
-  if (!ALLOWED.test(route) || params.get('site') !== SITE) {
+  if (!ALLOWED.has(route) || !SITES.has(params.get('site') ?? '')) {
     res.writeHead(403, { 'content-type': 'application/json' }).end('{"error":"forbidden"}');
     return;
   }
@@ -56,4 +59,4 @@ createServer((req, res) => {
   }
   if (url.pathname === '/' || url.pathname === '/analytics') return void file(join(here, 'index.html'), res);
   res.writeHead(404).end('not found');
-}).listen(port, '127.0.0.1', () => console.log(`embed host demo on http://127.0.0.1:${port}/ (Dossier ${dossier}, site ${SITE})`));
+}).listen(port, '127.0.0.1', () => console.log(`embed host demo on http://127.0.0.1:${port}/ (Dossier ${dossier}, sites ${[...SITES].join(', ')})`));

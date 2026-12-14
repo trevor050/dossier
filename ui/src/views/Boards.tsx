@@ -33,8 +33,9 @@ import boardsCss from '../boards.css?inline';
 
 // Embedded assets are all served from the admin path with a `next_asset` query, so Vite's preload
 // helper cannot tell a split CSS file from a module (it checks the pathname). The board styles
-// travel inside this lazy chunk instead and are added once.
-if (typeof document !== 'undefined' && !document.getElementById('dossier-boards-css')) {
+// travel inside this lazy chunk instead and are added once. The embed has them in its shadow
+// stylesheet (embed.css), never in the host's document.
+if (!__DOSSIER_EMBED__ && typeof document !== 'undefined' && !document.getElementById('dossier-boards-css')) {
   const style = document.createElement('style');
   style.id = 'dossier-boards-css';
   style.textContent = boardsCss;

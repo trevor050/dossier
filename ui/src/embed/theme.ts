@@ -1,15 +1,8 @@
 import type { DossierTheme } from './public';
+import { tokenProperty } from '../lib/theme';
 
 /** The UI's own sans stack when the host has no font of its own (Geist is not bundled in the embed). */
 const UI_SANS = 'ui-sans-serif, system-ui, sans-serif';
-const TOKEN = /^(color|font|radius|shadow)-[a-z0-9-]+$/;
-
-/** `paper` / `color-paper` / `--color-paper` -> `--color-paper`; null for anything that is not a token name. */
-export function tokenProperty(key: string): string | null {
-  const k = key.trim().replace(/^--/, '').toLowerCase();
-  const name = /^(color|font|radius|shadow)-/.test(k) ? k : `color-${k}`;
-  return TOKEN.test(name) ? `--${name}` : null;
-}
 
 /** The host's font family, unless it is only the browser default (serif), which the UI never uses. */
 export function hostFont(family: string): string {

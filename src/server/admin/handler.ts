@@ -134,10 +134,12 @@ export function offModuleFor(route: string, modules: Modules): ModuleName | null
   return null;
 }
 
+/** Escapes a value for a double-quoted HTML attribute. */
+const attr = (value: string) => value.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+
 function dashboardMeta(config: DashboardConfig): string {
-  const escape = (value: string) => value.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
-  const title = config.name ? `<meta name="dossier-dashboard-name" content="${escape(config.name)}">` : '';
-  const range = config.defaultRange ? `<meta name="dossier-dashboard-range" content="${escape(config.defaultRange)}">` : '';
+  const title = config.name ? `<meta name="dossier-dashboard-name" content="${attr(config.name)}">` : '';
+  const range = config.defaultRange ? `<meta name="dossier-dashboard-range" content="${attr(config.defaultRange)}">` : '';
   return `${title}${range}<meta name="dossier-dashboard-preset" content="${config.preset}"><meta name="dossier-dashboard-outreach" content="${config.outreach}"><meta name="dossier-dashboard-inbox" content="${config.inbox}">`;
 }
 
@@ -375,7 +377,10 @@ export function createAdminHandler(options: AdminOptions = {}): Handler {
       const defaultSite = (process.env.DOSSIER_DEFAULT_SITE??'default').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
       // `dossier-auth` tells the shell which Sign out applies (none in the demo).
       const authMeta = '<meta name="dossier-auth" content="' + auth.via + '">';
-      return new Response(NEXT_HTML.replace('<head>',() => '<head>'+dashboardMeta(siteDashboard)+'<meta name="dossier-default-site" content="'+defaultSite+'">'+authMeta),{headers:{...PAGE_HEADERS,'content-type':'text/html; charset=utf-8'}});
+      // The site's design-token overrides (setting `theme`, validated on write and read).
+      const theme = pageSite?.settings.theme;
+      const themeMeta = theme ? '<meta name="dossier-theme" content="' + attr(JSON.stringify(theme)) + '">' : '';
+      return new Response(NEXT_HTML.replace('<head>',() => '<head>'+dashboardMeta(siteDashboard)+'<meta name="dossier-default-site" content="'+defaultSite+'">'+authMeta+themeMeta),{headers:{...PAGE_HEADERS,'content-type':'text/html; charset=utf-8'}});
     }
 
     const base = getConfig();

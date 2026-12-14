@@ -90,10 +90,12 @@ export function Site({ section, board }: { section: string | undefined; board?: 
   };
 
   const tabLink = (id: string) => sectionHref({ id, current: sec, query: route.query, analytics, lens });
+  // Boards are one tab after the analytics sections; with several, an open board lists them in a row of its own.
+  const boardTabs = sec === 'board' && boards.length > 1;
   return (
     <div className={analytics ? "analytics-site" : undefined}>
-      <div className="mb-6 flex flex-wrap items-center justify-between gap-3 border-b border-rule">
-        <TabStrip className={tabsInBar ? 'hidden md:block' : undefined} current={`${sec}:${boardId ?? ''}:${boards.length}`}>
+      <div className={cx('flex flex-wrap items-center justify-between gap-3 border-b border-rule', boardTabs ? 'mb-3' : 'mb-6')}>
+        <TabStrip className={tabsInBar ? 'hidden md:block' : undefined} label="Site" current={`${sec}:${boards.length}`}>
           {sections.map((s) => {
             const cur = sec === s.id || (sec === 'page' && s.id === 'pages');
             const Icon = SECTION_ICONS[s.id];
@@ -113,24 +115,24 @@ export function Site({ section, board }: { section: string | undefined; board?: 
               </a>
             );
           })}
-          {boards.map((b) => {
-            const cur = boardId === b.id;
-            return (
+          {boards[0] && (
+            <>
+              <span aria-hidden className="mx-1 my-2.5 w-px shrink-0 bg-rule-2" />
               <a
-                key={'board:' + b.id}
-                href={`#/site/board/${encodeURIComponent(b.id)}${keep()}`}
-                aria-current={cur ? 'page' : undefined}
+                key="boards"
+                href={`#/site/board/${encodeURIComponent(boardId && boards.some((b) => b.id === boardId) ? boardId : boards[0].id)}${keep()}`}
+                aria-current={sec === 'board' ? 'page' : undefined}
                 className={cx(
                   'relative flex h-9 items-center gap-1.5 px-2 text-sm whitespace-nowrap transition-colors duration-[var(--dur-micro)] sm:px-2.5',
-                  cur ? 'font-medium text-ink' : 'text-muted hover:text-ink',
+                  sec === 'board' ? 'font-medium text-ink' : 'text-muted hover:text-ink',
                 )}
               >
                 <Gauge size={16} strokeWidth={1.5} aria-hidden className="hidden shrink-0 sm:block" />
-                {b.label}
-                {cur && <span className="absolute inset-x-2 -bottom-px h-0.5 rounded-full bg-ink" aria-hidden />}
+                {boards.length === 1 ? boards[0].label : 'Boards'}
+                {sec === 'board' && <span className="absolute inset-x-2 -bottom-px h-0.5 rounded-full bg-ink" aria-hidden />}
               </a>
-            );
-          })}
+            </>
+          )}
         </TabStrip>
         <div className="flex flex-wrap items-center gap-2">
           {!analytics && sec !== 'board' && dashboard.outreach && <Segmented<Lens>
@@ -156,6 +158,27 @@ export function Site({ section, board }: { section: string | undefined; board?: 
           />
         </div>
       </div>
+
+      {boardTabs && (
+        <TabStrip label="Boards" current={boardId ?? ''} className="mb-6">
+          {boards.map((b) => {
+            const cur = boardId === b.id;
+            return (
+              <a
+                key={b.id}
+                href={`#/site/board/${encodeURIComponent(b.id)}${keep()}`}
+                aria-current={cur ? 'page' : undefined}
+                className={cx(
+                  'flex h-8 items-center rounded-[var(--radius-input)] px-2.5 text-sm whitespace-nowrap transition-colors duration-[var(--dur-micro)]',
+                  cur ? 'bg-paper-2 font-medium text-ink' : 'text-muted hover:text-ink',
+                )}
+              >
+                {b.label}
+              </a>
+            );
+          })}
+        </TabStrip>
+      )}
 
       {lens === 'target' && data.visits.data && <TargetNote n={data.visits.data.total} />}
 
@@ -205,11 +228,11 @@ export function Site({ section, board }: { section: string | undefined; board?: 
 }
 
 /**
- * Site's section and board tabs: one row that scrolls sideways when the tabs outgrow it (many boards,
- * narrow screens). Faded edges show there is more; on mouse devices arrow buttons page through it. The
+ * A row of tabs (Site's sections, or the boards) that scrolls sideways when the tabs outgrow it (many
+ * boards, narrow screens). Faded edges show there is more; on mouse devices arrow buttons page through it. The
  * current tab is kept in view by scrolling the strip itself, never the page (an embed's host included).
  */
-function TabStrip({ children, current, className }: { children: ReactNode; current: string; className?: string }) {
+function TabStrip({ children, label, current, className }: { children: ReactNode; label: string; current: string; className?: string }) {
   const nav = useRef<HTMLElement>(null);
   const [edges, setEdges] = useState({ left: false, right: false });
   const measure = useCallback(() => {
@@ -241,12 +264,12 @@ function TabStrip({ children, current, className }: { children: ReactNode; curre
   const mask = edges.left || edges.right
     ? `linear-gradient(to right, ${edges.left ? `transparent, #000 ${fade}px` : '#000'}, ${edges.right ? `#000 calc(100% - ${fade}px), transparent` : '#000'})`
     : undefined;
-  const arrow = 'absolute top-1/2 z-10 hidden size-7 -translate-y-1/2 place-items-center rounded-full border border-rule bg-cotton text-muted shadow-[0_1px_2px_rgb(0_0_0/0.06)] transition-colors hover:text-ink pointer-fine:grid';
+  const arrow = 'absolute top-1/2 z-10 hidden size-7 -translate-y-1/2 place-items-center rounded-full border border-rule bg-cotton text-muted shadow-[var(--shadow-input)] transition-colors hover:text-ink pointer-fine:grid';
   return (
     <div className={cx('relative max-w-full shrink-0', className)}>
       <nav
         ref={nav}
-        aria-label="Site"
+        aria-label={label}
         onScroll={measure}
         className="-mx-1 flex gap-1 overflow-x-auto px-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         style={mask ? { maskImage: mask, WebkitMaskImage: mask } : undefined}

@@ -104,7 +104,7 @@ export function Shell({ children, counts }: { children: ReactNode; counts: Parti
             {dashboard.outreach && <button
               type="button"
               onClick={() => setSearching(true)}
-              className="flex h-8 items-center gap-2 rounded-[var(--radius-input)] border border-rule bg-cotton px-2.5 text-sm text-muted shadow-[0_1px_1px_rgb(0_0_0/0.03)] transition-[border-color,color] duration-[var(--dur-micro)] hover:border-rule-2 hover:text-ink md:w-60"
+              className="flex h-8 items-center gap-2 rounded-[var(--radius-input)] border border-rule bg-cotton px-2.5 text-sm text-muted shadow-[var(--shadow-input)] transition-[border-color,color] duration-[var(--dur-micro)] hover:border-rule-2 hover:text-ink md:w-60"
               aria-label="Search organizations and people"
             >
               <Search size={15} strokeWidth={1.5} aria-hidden />
@@ -180,7 +180,7 @@ function PhoneBar({ bar, active, counts }: { bar: ReturnType<typeof phoneBar>; a
                   <BarMark current={current} />
                   <span className="relative">
                     <Icon size={22} strokeWidth={current ? 1.9 : 1.5} aria-hidden />
-                    {!!counts[id] && <span className="num absolute -top-1.5 -right-3 min-w-[18px] rounded-full bg-badge px-1 text-center text-[10px] leading-[18px] font-medium text-white ring-2 ring-paper">{counts[id]}</span>}
+                    {!!counts[id] && <span className="num absolute -top-1.5 -right-3 min-w-[18px] rounded-full bg-badge px-1 text-center text-[10px] leading-[18px] font-medium text-badge-ink ring-2 ring-paper">{counts[id]}</span>}
                   </span>
                   {AREA_LABELS[id]}
                 </a>
@@ -211,22 +211,33 @@ function PhoneBar({ bar, active, counts }: { bar: ReturnType<typeof phoneBar>; a
       </div>
       {more && bar.kind === 'sections' && (
         <MoreSheet onClose={() => setMore(false)}>
-          {bar.more.map((item) => {
-            const Icon = item.kind === 'board' ? Gauge : SECTION_ICONS[item.id];
-            const current = moreCurrent(item);
+          {(['section', 'board'] as const).map((kind) => {
+            const items = bar.more.filter((item) => item.kind === kind);
+            if (!items.length) return null;
             return (
-              <li key={`${item.kind}:${item.id}`}>
-                <a
-                  href={moreHref(item)}
-                  onClick={() => setMore(false)}
-                  aria-current={current ? 'page' : undefined}
-                  className={cx('flex h-12 items-center gap-3 rounded-[var(--radius-input)] px-3 text-md active:bg-paper-2', current ? 'font-medium text-ink' : 'text-ink-2')}
-                >
-                  <Icon size={20} strokeWidth={1.5} aria-hidden className="shrink-0 text-muted" />
-                  <span className="min-w-0 flex-1 truncate">{item.label}</span>
-                  {current && <Check size={16} aria-hidden className="shrink-0 text-accent-2" />}
-                </a>
-              </li>
+              <section key={kind} aria-label={kind === 'board' ? 'Boards' : 'Sections'} className={kind === 'board' ? 'mt-1 border-t border-rule pt-1' : undefined}>
+                {kind === 'board' && <h2 className="px-3 pt-2 pb-1 text-xs font-medium text-muted">Boards</h2>}
+                <ul>
+                  {items.map((item) => {
+                    const Icon = item.kind === 'board' ? Gauge : SECTION_ICONS[item.id];
+                    const current = moreCurrent(item);
+                    return (
+                      <li key={`${item.kind}:${item.id}`}>
+                        <a
+                          href={moreHref(item)}
+                          onClick={() => setMore(false)}
+                          aria-current={current ? 'page' : undefined}
+                          className={cx('flex h-12 items-center gap-3 rounded-[var(--radius-input)] px-3 text-md active:bg-paper-2', current ? 'font-medium text-ink' : 'text-ink-2')}
+                        >
+                          <Icon size={20} strokeWidth={1.5} aria-hidden className="shrink-0 text-muted" />
+                          <span className="min-w-0 flex-1 truncate">{item.label}</span>
+                          {current && <Check size={16} aria-hidden className="shrink-0 text-accent-2" />}
+                        </a>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </section>
             );
           })}
         </MoreSheet>
@@ -250,7 +261,7 @@ function MoreSheet({ children, onClose }: { children: ReactNode; onClose: () => 
       className="inset-x-0 top-auto bottom-0 m-0 max-h-[80dvh] w-full max-w-none overflow-y-auto rounded-t-[14px] border-t border-rule bg-cotton p-0 pb-[env(safe-area-inset-bottom)] text-ink shadow-[var(--shadow-pop)] backdrop:bg-[var(--color-scrim)] motion-safe:transition-[translate] motion-safe:duration-[var(--dur-short)] motion-safe:ease-[var(--ease-out)] motion-safe:starting:open:translate-y-full"
     >
       <div className="mx-auto mt-2 h-1 w-9 rounded-full bg-rule-2" aria-hidden />
-      <ul className="p-2 pb-3">{children}</ul>
+      <div className="p-2 pb-3">{children}</div>
     </dialog>
   );
 }
