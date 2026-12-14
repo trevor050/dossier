@@ -1,6 +1,6 @@
 {
   "name": "@trevor050/dossier",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "Self-hosted, first-party web analytics on Postgres with opt-in modules, presets, and server-enforced privacy modes.",
   "keywords": [
     "analytics",

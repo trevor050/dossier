@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.1 (2026-12-14)
+
+### Fixes
+
+- **Embed: board tabs open their own board.** Inside `mountDossier`, every board tab rendered the first board, because the embedded Site view did not receive the board id from the route. The standalone dashboard was not affected.
+
 ## 0.6.0 (2026-12-13)
 
 ### Highlights

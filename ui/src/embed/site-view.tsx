@@ -9,7 +9,7 @@ export default function SiteView({ route }: { route: Route }) {
   const section = route.path[1];
   return (
     <section className="dossier-main" aria-label="Site analytics">
-      <Site section={section} key={section === 'page' ? 'page' : 'site'} />
+      <Site section={section} board={route.path[2]} key={section === 'page' ? 'page' : 'site'} />
     </section>
   );
 }
