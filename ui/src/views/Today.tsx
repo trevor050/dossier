@@ -289,7 +289,7 @@ export function TaskRow({ task: t, rank, state, me }: { task: Task; rank: number
         </div>
 
         {draft && t.draft && (
-          <div className="mt-3 rounded-[var(--radius-card)] border border-rule bg-cotton">
+          <div data-hold-reload className="mt-3 rounded-[var(--radius-card)] border border-rule bg-cotton">
             <div className="border-b border-rule px-3 py-2 text-sm">
               <span className="text-muted">To</span> {t.draft.to ?? 'no email on file'}
               <span className="ml-4 text-muted">Subject</span> {t.draft.subject}

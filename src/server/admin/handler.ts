@@ -2,7 +2,8 @@ import { lookupReadToken, READ_TOKEN_PREFIX } from '../read-token.js';
 import { log } from '../log.js';
 import { ProspectInputError } from '../outreach/prospect-state.js';
 import { dataVersion } from '../data-version.js';
-import { NEXT_ASSETS, NEXT_HTML } from '../../generated/next-assets.js';
+import { NEXT_ASSETS, NEXT_BUILD, NEXT_HTML } from '../../generated/next-assets.js';
+import { VERSION } from '../../version.js';
 import { graphReport, wavesReport, orgReport } from '../dashboard/graph.js';
 import { listTasks, teammateFor, updateTask } from '../dashboard/tasks.js';
 import { listDeploys } from '../dashboard/deploys.js';
@@ -352,6 +353,12 @@ export function createAdminHandler(options: AdminOptions = {}): Handler {
     const assetName = url.searchParams.get('asset');
     if (assetName) return asset(assetName);
     const route = url.searchParams.get('api');
+    // Open dashboard tabs poll this to notice a newer UI build. Public: it reveals the release (as
+    // /health does) and an opaque build id, nothing about sites or data.
+    if (route === 'version') {
+      if (req.method !== 'GET') return text('Method not allowed', 405);
+      return json({ version: VERSION, build: NEXT_BUILD });
+    }
     if (!route) {
       if (req.method !== 'GET') return text('Method not allowed',405);
       // The React dashboard is the default; `?ui=classic` keeps the previous one reachable.
@@ -373,7 +380,9 @@ export function createAdminHandler(options: AdminOptions = {}): Handler {
       }
       const siteDashboard = dashboardConfig(dashboardOptions, pageSite);
       const defaultSite = (process.env.DOSSIER_DEFAULT_SITE??'default').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
-      return new Response(NEXT_HTML.replace('<head>',() => '<head>'+dashboardMeta(siteDashboard)+'<meta name="dossier-default-site" content="'+defaultSite+'">'),{headers:{...PAGE_HEADERS,'content-type':'text/html; charset=utf-8'}});
+      // `dossier-auth` tells the shell which Sign out applies (none in the demo).
+      const authMeta = '<meta name="dossier-auth" content="' + auth.via + '">';
+      return new Response(NEXT_HTML.replace('<head>',() => '<head>'+dashboardMeta(siteDashboard)+'<meta name="dossier-default-site" content="'+defaultSite+'">'+authMeta),{headers:{...PAGE_HEADERS,'content-type':'text/html; charset=utf-8'}});
     }
 
     const base = getConfig();

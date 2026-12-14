@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.6.2 (unreleased)
+
+### Dashboard
+
+- **One app shell for every preset.** The analytics workspace (`personal`, `product`, `analytics` presets) now uses the same header, account menu and phone bottom bar as the full dashboard. Presets and modules only decide which destinations appear. When Site is the only area, its main sections (Overview, Pages, Visits, Problems) fill the phone bar and the rest (Audience, Engagement, Paths, Changes and any boards) open from **More**. With more than one area, the bar lists the areas as before and Site's sections stay as one scrollable row of tabs. The two-row section grid on narrow screens is gone, in the standalone dashboard and in the embed.
+- **Open tabs update themselves.** A dashboard tab resumed from the background or the back/forward cache checks the server's UI build when it becomes visible, on focus, and every 5 minutes while visible. When a newer build is live, it reloads in place and keeps the route and scroll position. It waits while you are typing, have a dialog or menu open, or have unsaved text, and it never reloads twice for the same build. Embeds never reload their host page.
+- **Sign out in the account menu** for token and Cloudflare Access sign-ins, in every preset (previously only the analytics workspace had a Sign out button).
+
+### API
+
+- `GET <admin>?api=version` returns `{ "version", "build" }` without authentication: the release (also public on `/health`) and an opaque id of the bundled dashboard UI. The React dashboard page carries the same id in `<meta name="dossier-build">`.
+
 ## 0.6.1 (2026-12-14)
 
 ### Fixes

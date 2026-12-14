@@ -589,20 +589,6 @@
   flex: none;
 }
 @container (max-width:540px) {
-  .analytics-site > div:first-child nav {
-    display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 0;
-  }
-  .analytics-site > div:first-child nav a {
-    font-size: clamp(11px, 3.6cqi, 13px);
-    justify-content: center;
-    padding: 0;
-    letter-spacing: -0.02em;
-  }
-  .analytics-site > div:first-child nav a > span {
-    bottom: 0;
-  }
   .pulse .period select {
     font-size: 12px;
     width: 88px;

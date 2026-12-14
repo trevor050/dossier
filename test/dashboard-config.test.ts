@@ -38,6 +38,25 @@ describe('dashboard presentation configuration', () => {
   });
 });
 
+describe('UI build version', () => {
+  it('answers ?api=version without auth, uncached, with only the release and the page build', async () => {
+    const { NEXT_BUILD } = await import('../src/generated/next-assets.js');
+    const { VERSION } = await import('../src/version.js');
+    const res = await createAdminHandler()(new Request('https://example.test/admin?api=version'));
+    expect(res.status).toBe(200);
+    expect(res.headers.get('cache-control')).toBe('no-store');
+    expect(await res.json()).toEqual({ version: VERSION, build: NEXT_BUILD });
+    expect((await createAdminHandler()(new Request('https://example.test/admin?api=version', { method: 'POST' }))).status).toBe(405);
+  });
+
+  it('stamps the React page with its build and how the viewer signed in', async () => {
+    const { NEXT_BUILD } = await import('../src/generated/next-assets.js');
+    const html = await (await createAdminHandler({ demo: true })(new Request('https://example.test/admin'))).text();
+    expect(html).toContain(`<meta name="dossier-build" content="${NEXT_BUILD}">`);
+    expect(html).toContain('<meta name="dossier-auth" content="demo">');
+  });
+});
+
 describe('sign-in destinations', () => {
   const url = 'https://example.test/private/dashboard?site=docs';
   it('leaves React routes, including their filters, with the default app', () => {

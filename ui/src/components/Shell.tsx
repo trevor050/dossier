@@ -1,73 +1,33 @@
-import { ChartNoAxesColumn, ChevronDown, Inbox, ListTodo, Moon, ScanEye, Search, Send, Sun, UserRound } from 'lucide-react';
+import { Check, ChevronDown, Ellipsis, Gauge, Moon, ScanEye, Search, Sun, UserRound } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { fixtureMode, useSiteBrand } from '../lib/api';
 import { useGraph } from '../lib/data';
 import { dashboard } from '../lib/dashboard';
 import { clearLast, undoLast, useLocal } from '../lib/local';
 import { STAGES, SITE_NAME } from '../lib/model';
+import { AREA_LABELS, activeArea, activeSection, areas, phoneBar, type MoreItem } from '../lib/nav';
 import { useRoute } from '../lib/route';
+import { keepQuery, sectionHref } from '../lib/site-href';
+import { AREA_HREFS, AREA_ICONS, SECTION_ICONS } from './nav-icons';
 import { Menu, cx } from './ui';
 
-const NAV = [
-  { id: 'today', label: 'Today', href: '#/', icon: ListTodo },
-  { id: 'outreach', label: 'Outreach', href: '#/outreach', icon: Send },
-  { id: 'site', label: 'Site', href: '#/site', icon: ChartNoAxesColumn },
-  { id: 'inbox', label: 'Inbox', href: '#/inbox', icon: Inbox },
-] as const;
+/** How this page was signed in, as the admin handler stamped it: decides the Sign out action. */
+const signedInVia = () => document.querySelector<HTMLMetaElement>('meta[name="dossier-auth"]')?.content;
 
-export function Shell(props: { children: ReactNode; counts: Partial<Record<string, number>> }) {
-  return dashboard.preset === 'analytics' ? <AnalyticsShell {...props} /> : <FullShell {...props} />;
-}
-
-function AnalyticsShell({ children }: { children: ReactNode }) {
-  const route = useRoute();
-  useEffect(() => {
-    window.scrollTo({top:0});
-  }, [route.path.join('/'), route.query.get('offset')]);
-  const theme = useTheme();
-  const brand = useSiteBrand();
-  const [access, setAccess] = useState(false);
-  const [demo, setDemo] = useState(false);
-  useEffect(() => {
-    if (fixtureMode !== 'off') return;
-    fetch(`${location.pathname}?api=status`, { credentials: 'same-origin' })
-      .then((r) => r.json()).then((status) => { setAccess(status.auth_via === 'access'); setDemo(status.demo === true); }).catch(() => {});
-  }, []);
-  const signOut = async () => {
-    if (access) { location.href = '/cdn-cgi/access/logout'; return; }
-    await fetch(`${location.pathname}?api=logout`, { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: '{}' });
-    location.reload();
-  };
-  return (
-    <div className="min-h-dvh">
-      <header className="sticky top-0 z-30 border-b border-rule bg-header backdrop-blur-xl">
-        <div className="mx-auto flex h-14 max-w-[1200px] items-center gap-3 px-4 md:px-6">
-          <a href="#/" aria-label="Dossier home" className="flex items-center gap-2 text-md font-semibold">
-            {brand.data?.logo ? <img src={brand.data.logo} alt="" width={28} height={28} className="size-7 rounded-[7px] object-contain" /> : <span className="grid size-7 place-items-center rounded-[7px] bg-primary text-primary-ink"><ScanEye size={16} aria-hidden /></span>}
-            Dossier
-          </a>
-          <span className="text-rule-2" aria-hidden>/</span>
-          <span className="truncate text-sm text-muted">{brand.data?.name ?? SITE_NAME}</span>
-          {(dashboard.outreach || dashboard.inbox) && <nav aria-label="Additional features" className="ml-2 flex gap-3 text-sm text-muted">{dashboard.outreach && <a href="#/outreach">Outreach</a>}{dashboard.inbox && <a href="#/inbox">Inbox</a>}</nav>}
-          <div className="ml-auto flex items-center gap-3">
-            <button type="button" onClick={() => theme.set(theme.effective === 'dark' ? 'light' : 'dark')} className="grid size-8 place-items-center text-muted" aria-label={theme.effective === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}>{theme.effective === 'dark' ? <Sun size={16} /> : <Moon size={16} />}</button>
-            {fixtureMode === 'off' && !demo && <button type="button" onClick={() => void signOut()} className="text-sm text-muted hover:text-ink">Sign out</button>}
-          </div>
-        </div>
-      </header>
-      <main className="mx-auto max-w-[1200px] px-4 pt-6 pb-16 md:px-6 md:pt-8">{children}</main>
-    </div>
-  );
-}
-
-function FullShell({ children, counts }: { children: ReactNode; counts: Partial<Record<string, number>> }) {
+/**
+ * The one app shell. Every preset gets the same header, the same desktop nav and the same phone bottom
+ * bar; the preset and the site's modules only decide which destinations they list (see lib/nav.ts).
+ */
+export function Shell({ children, counts }: { children: ReactNode; counts: Partial<Record<string, number>> }) {
   const route = useRoute();
   const local = useLocal();
   const [searching, setSearching] = useState(false);
   const theme = useTheme();
   const brand = useSiteBrand();
-  const nav = NAV.filter((n) => (n.id !== 'today' || dashboard.preset !== 'analytics') && (n.id !== 'outreach' || dashboard.outreach) && (n.id !== 'inbox' || dashboard.inbox));
-  const active = route.path[0] === 'org' || route.path[0] === 'person' ? 'outreach' : (route.path[0] ?? (dashboard.preset === 'analytics' ? 'site' : 'today'));
+  const nav = areas(dashboard);
+  const active = activeArea(route.path, nav);
+  const bar = phoneBar(dashboard, brand.data?.boards ?? []);
+  const via = signedInVia();
 
   useEffect(() => {
     if (!dashboard.outreach) return;
@@ -87,7 +47,16 @@ function FullShell({ children, counts }: { children: ReactNode; counts: Partial<
 
   useEffect(() => {
     window.scrollTo({ top: 0 });
-  }, [route.path.join('/')]);
+  }, [route.path.join('/'), route.query.get('offset')]);
+
+  const signOut = async () => {
+    if (via === 'access') {
+      location.href = '/cdn-cgi/access/logout';
+      return;
+    }
+    await fetch(`${location.pathname}?api=logout`, { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: '{}' });
+    location.reload();
+  };
 
   return (
     <div className="min-h-dvh pb-[calc(64px+env(safe-area-inset-bottom))] md:pb-0">
@@ -109,23 +78,27 @@ function FullShell({ children, counts }: { children: ReactNode; counts: Partial<
           <span className="max-w-[96px] truncate text-sm text-muted sm:max-w-none" title="Site">
             {brand.data?.name ?? SITE_NAME}
           </span>
-          <nav aria-label="Main" className="ml-2 hidden items-center gap-0.5 md:flex">
-            {nav.map((n) => (
-              <a
-                key={n.id}
-                href={n.href}
-                aria-current={active === n.id ? 'page' : undefined}
-                className={cx(
-                  'flex h-8 items-center gap-1.5 rounded-[var(--radius-input)] px-2.5 text-sm transition-[background-color,color] duration-[var(--dur-micro)]',
-                  active === n.id ? 'bg-paper-2 font-medium text-ink shadow-[inset_0_0_0_1px_var(--color-rule)]' : 'text-muted hover:bg-paper-2/70 hover:text-ink',
-                )}
-              >
-                <n.icon size={16} strokeWidth={1.5} aria-hidden className={active === n.id ? 'text-ink' : 'text-muted'} />
-                {n.label}
-                {!!counts[n.id] && <span className={cx('num ml-0.5 rounded-full px-1.5 text-[11px] leading-[18px] font-medium', n.id === 'today' ? 'bg-accent-wash text-accent-2' : 'bg-paper-3 text-ink-2')}>{counts[n.id]}</span>}
-              </a>
-            ))}
-          </nav>
+          {/* A nav with one destination says nothing: Site's own tabs are the navigation then. */}
+          {nav.length > 1 && <nav aria-label="Main" className="ml-2 hidden items-center gap-0.5 md:flex">
+            {nav.map((id) => {
+              const Icon = AREA_ICONS[id];
+              return (
+                <a
+                  key={id}
+                  href={AREA_HREFS[id]}
+                  aria-current={active === id ? 'page' : undefined}
+                  className={cx(
+                    'flex h-8 items-center gap-1.5 rounded-[var(--radius-input)] px-2.5 text-sm transition-[background-color,color] duration-[var(--dur-micro)]',
+                    active === id ? 'bg-paper-2 font-medium text-ink shadow-[inset_0_0_0_1px_var(--color-rule)]' : 'text-muted hover:bg-paper-2/70 hover:text-ink',
+                  )}
+                >
+                  <Icon size={16} strokeWidth={1.5} aria-hidden className={active === id ? 'text-ink' : 'text-muted'} />
+                  {AREA_LABELS[id]}
+                  {!!counts[id] && <span className={cx('num ml-0.5 rounded-full px-1.5 text-[11px] leading-[18px] font-medium', id === 'today' ? 'bg-accent-wash text-accent-2' : 'bg-paper-3 text-ink-2')}>{counts[id]}</span>}
+                </a>
+              );
+            })}
+          </nav>}
           <div className="ml-auto flex items-center gap-2">
             {fixtureMode !== 'off' && <span className="hidden text-xs text-warn sm:inline">Synthetic data</span>}
             {dashboard.outreach && <button
@@ -161,6 +134,7 @@ function FullShell({ children, counts }: { children: ReactNode; counts: Partial<
                 { label: 'Light', checked: theme.choice === 'light', onSelect: () => theme.set('light') },
                 { label: 'Dark', checked: theme.choice === 'dark', onSelect: () => theme.set('dark') },
                 { label: 'Match system', checked: theme.choice === null, onSelect: () => theme.set(null) },
+                ...(via === 'token' || via === 'access' ? ['sep' as const, { label: 'Sign out', onSelect: () => void signOut() }] : []),
               ]}
             />
           </div>
@@ -169,29 +143,115 @@ function FullShell({ children, counts }: { children: ReactNode; counts: Partial<
 
       <main className="mx-auto max-w-[1200px] px-4 pt-6 pb-16 md:px-6 md:pt-8">{children}</main>
 
-      <nav aria-label="Main" className="fixed inset-x-0 bottom-0 z-30 border-t border-rule bg-header pb-[env(safe-area-inset-bottom)] backdrop-blur-xl backdrop-saturate-150 md:hidden">
-        <div className="flex">
-          {nav.map((n) => (
-            <a
-              key={n.id}
-              href={n.href}
-              aria-current={active === n.id ? 'page' : undefined}
-              className={cx('relative flex h-16 flex-1 flex-col items-center justify-center gap-1 text-[11px] transition-colors duration-[var(--dur-micro)] active:scale-[0.97]', active === n.id ? 'font-medium text-ink' : 'text-muted')}
-            >
-              {active === n.id && <span className="absolute top-0 h-0.5 w-8 rounded-full bg-ink" aria-hidden />}
-              <span className="relative">
-                <n.icon size={22} strokeWidth={active === n.id ? 1.9 : 1.5} aria-hidden />
-                {!!counts[n.id] && <span className="num absolute -top-1.5 -right-3 min-w-[18px] rounded-full bg-badge px-1 text-center text-[10px] leading-[18px] font-medium text-white ring-2 ring-paper">{counts[n.id]}</span>}
-              </span>
-              {n.label}
-            </a>
-          ))}
-        </div>
-      </nav>
+      <PhoneBar bar={bar} active={active} counts={counts} />
 
       {searching && <SearchDialog onClose={() => setSearching(false)} />}
       <UndoBar />
     </div>
+  );
+}
+
+const barItem = (current: boolean) =>
+  cx('relative flex h-16 flex-1 flex-col items-center justify-center gap-1 text-[11px] transition-colors duration-[var(--dur-micro)] active:scale-[0.97]', current ? 'font-medium text-ink' : 'text-muted');
+
+function BarMark({ current }: { current: boolean }) {
+  return current ? <span className="absolute top-0 h-0.5 w-8 rounded-full bg-ink" aria-hidden /> : null;
+}
+
+/** Phone navigation: the areas, or (when Site is the only area) Site's main sections plus More. */
+function PhoneBar({ bar, active, counts }: { bar: ReturnType<typeof phoneBar>; active: string; counts: Partial<Record<string, number>> }) {
+  const route = useRoute();
+  const [more, setMore] = useState(false);
+  const section = activeSection(route.path, dashboard.preset);
+  const boardId = section === 'board' ? (route.path[0] === 'boards' ? route.path[1] : route.path[2]) : undefined;
+  const href = (id: string) => sectionHref({ id, current: section, query: route.query, analytics: dashboard.preset === 'analytics' });
+  const moreHref = (item: MoreItem) => (item.kind === 'board' ? `#/site/board/${encodeURIComponent(item.id)}${keepQuery(route.query)}` : href(item.id));
+  const moreCurrent = (item: MoreItem) => (item.kind === 'board' ? boardId === item.id : section === item.id);
+  const inMore = bar.kind === 'sections' && bar.more.some(moreCurrent);
+  return (
+    <nav aria-label="Main" className="fixed inset-x-0 bottom-0 z-30 border-t border-rule bg-header pb-[env(safe-area-inset-bottom)] backdrop-blur-xl backdrop-saturate-150 md:hidden">
+      <div className="flex">
+        {bar.kind === 'areas'
+          ? bar.items.map((id) => {
+              const Icon = AREA_ICONS[id];
+              const current = active === id;
+              return (
+                <a key={id} href={AREA_HREFS[id]} aria-current={current ? 'page' : undefined} className={barItem(current)}>
+                  <BarMark current={current} />
+                  <span className="relative">
+                    <Icon size={22} strokeWidth={current ? 1.9 : 1.5} aria-hidden />
+                    {!!counts[id] && <span className="num absolute -top-1.5 -right-3 min-w-[18px] rounded-full bg-badge px-1 text-center text-[10px] leading-[18px] font-medium text-white ring-2 ring-paper">{counts[id]}</span>}
+                  </span>
+                  {AREA_LABELS[id]}
+                </a>
+              );
+            })
+          : (
+            <>
+              {bar.items.map((s) => {
+                const Icon = SECTION_ICONS[s.id];
+                const current = section === s.id;
+                return (
+                  <a key={s.id} href={href(s.id)} aria-current={current ? 'page' : undefined} className={barItem(current)}>
+                    <BarMark current={current} />
+                    <Icon size={22} strokeWidth={current ? 1.9 : 1.5} aria-hidden />
+                    {s.label}
+                  </a>
+                );
+              })}
+              {bar.more.length > 0 && (
+                <button type="button" aria-haspopup="dialog" aria-expanded={more} onClick={() => setMore(true)} className={barItem(inMore)}>
+                  <BarMark current={inMore} />
+                  <Ellipsis size={22} strokeWidth={inMore ? 1.9 : 1.5} aria-hidden />
+                  More
+                </button>
+              )}
+            </>
+          )}
+      </div>
+      {more && bar.kind === 'sections' && (
+        <MoreSheet onClose={() => setMore(false)}>
+          {bar.more.map((item) => {
+            const Icon = item.kind === 'board' ? Gauge : SECTION_ICONS[item.id];
+            const current = moreCurrent(item);
+            return (
+              <li key={`${item.kind}:${item.id}`}>
+                <a
+                  href={moreHref(item)}
+                  onClick={() => setMore(false)}
+                  aria-current={current ? 'page' : undefined}
+                  className={cx('flex h-12 items-center gap-3 rounded-[var(--radius-input)] px-3 text-md active:bg-paper-2', current ? 'font-medium text-ink' : 'text-ink-2')}
+                >
+                  <Icon size={20} strokeWidth={1.5} aria-hidden className="shrink-0 text-muted" />
+                  <span className="min-w-0 flex-1 truncate">{item.label}</span>
+                  {current && <Check size={16} aria-hidden className="shrink-0 text-accent-2" />}
+                </a>
+              </li>
+            );
+          })}
+        </MoreSheet>
+      )}
+    </nav>
+  );
+}
+
+/** The rest of Site's sections, as a sheet rising from the bottom bar. */
+function MoreSheet({ children, onClose }: { children: ReactNode; onClose: () => void }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    ref.current?.showModal();
+  }, []);
+  return (
+    <dialog
+      ref={ref}
+      aria-label="More sections"
+      onClose={onClose}
+      onClick={(e) => e.target === ref.current && ref.current.close()}
+      className="inset-x-0 top-auto bottom-0 m-0 max-h-[80dvh] w-full max-w-none overflow-y-auto rounded-t-[14px] border-t border-rule bg-cotton p-0 pb-[env(safe-area-inset-bottom)] text-ink shadow-[var(--shadow-pop)] backdrop:bg-[var(--color-scrim)] motion-safe:transition-[translate] motion-safe:duration-[var(--dur-short)] motion-safe:ease-[var(--ease-out)] motion-safe:starting:open:translate-y-full"
+    >
+      <div className="mx-auto mt-2 h-1 w-9 rounded-full bg-rule-2" aria-hidden />
+      <ul className="p-2 pb-3">{children}</ul>
+    </dialog>
   );
 }
 

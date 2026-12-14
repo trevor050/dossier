@@ -1,4 +1,4 @@
-import { Users, MousePointer2, ChartNoAxesColumn, Gauge, ShieldCheck, ChevronRight, Eye, FileText, GitCommitHorizontal, LayoutDashboard, Route, TriangleAlert } from 'lucide-react';
+import { ChartNoAxesColumn, ChevronRight, Gauge, GitCommitHorizontal, ShieldCheck, TriangleAlert } from 'lucide-react';
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { DailyBars } from '../components/DailyBars';
 import { VisitDetail, visitMeta } from '../components/VisitDetail';
@@ -27,23 +27,17 @@ import {
 } from '../lib/site';
 import type { Range, Story } from '../lib/types';
 import { Explore } from './Explore';
-import { audience } from '../lib/pulse';
 import { boardRoute } from '../lib/board-route';
 import { dashboard } from '../lib/dashboard';
 import { Analytics, VisitorLog } from './Analytics';
 import { SiteOverview } from './SiteOverview';
+import { sectionsInBar, siteSections } from '../lib/nav';
+import { sectionHref } from '../lib/site-href';
+import { SECTION_ICONS } from '../components/nav-icons';
 
 /** Metrics boards are an opt-in module: their code loads only when a board is opened. */
 const Boards = lazy(() => import('./Boards'));
 
-const SECTIONS = [
-  { id: 'overview', label: 'Overview', icon: LayoutDashboard },
-  { id: 'pages', label: 'Pages', icon: FileText },
-  { id: 'paths', label: 'Paths', icon: Route },
-  { id: 'changes', label: 'Changes', icon: GitCommitHorizontal },
-  { id: 'problems', label: 'Problems', icon: TriangleAlert },
-  { id: 'visits', label: 'Visits', icon: Eye },
-] as const;
 
 const OUTCOME_ORDER: Outcome[] = ['quick', 'read', 'untimed', 'onward', 'converted'];
 /** Validated dataviz slots (see styles.css): losses magenta and yellow, progress blue, conversion aqua. */
@@ -54,12 +48,6 @@ const OUTCOME_FILL: Record<Outcome, string> = {
   onward: 'bg-viz-onward',
   converted: 'bg-viz-converted',
 };
-
-const ANALYTICS_SECTIONS = [
-  SECTIONS[0], { id: 'audience', label: 'Audience', icon: Users }, SECTIONS[1],
-  { id: 'signals', label: 'Engagement', icon: MousePointer2 }, SECTIONS[2],
-  SECTIONS[5], SECTIONS[3], SECTIONS[4],
-] as const;
 
 type Lens = 'all' | 'target';
 
@@ -75,7 +63,9 @@ function useSiteData(range: Range, lens: Lens, enabled: boolean) {
 export function Site({ section, board }: { section: string | undefined; board?: string }) {
   const route = useRoute();
   const analytics = dashboard.preset === 'analytics';
-  const sections = analytics ? ANALYTICS_SECTIONS : SECTIONS;
+  const sections = siteSections(dashboard.preset);
+  // When Site is the only area, the phone's bottom bar carries these tabs (standalone app only).
+  const tabsInBar = !__DOSSIER_EMBED__ && sectionsInBar(dashboard);
   const brand = useSiteBrand();
   const boards = brand.data?.boards ?? [];
   // A board link (or an old #/boards bookmark) mounts the boards module only once the site is known
@@ -104,30 +94,25 @@ export function Site({ section, board }: { section: string | undefined; board?: 
     return s ? `?${s}` : '';
   };
 
-  const tabLink = (id:string) => {
-    if (!analytics || !summary) return keep();
-    if (id === 'visits') return keep(audience(route.query));
-    if (['overview','audience','signals'].includes(id) && Object.keys(audience(route.query)).length)
-      return keep({by:route.query.get('by')!, match:route.query.get('match')!});
-    return keep();
-  };
+  const tabLink = (id: string) => sectionHref({ id, current: sec, query: route.query, analytics, lens });
   return (
     <div className={analytics ? "analytics-site" : undefined}>
       <div className="mb-6 flex flex-wrap items-center justify-between gap-3 border-b border-rule">
-        <nav ref={nav} aria-label="Site" className="-mx-1 flex max-w-full gap-1 overflow-x-auto px-1 [scrollbar-width:none]">
+        <nav ref={nav} aria-label="Site" className={cx('-mx-1 max-w-full gap-1 overflow-x-auto px-1 [scrollbar-width:none]', tabsInBar ? 'hidden md:flex' : 'flex')}>
           {sections.map((s) => {
             const cur = sec === s.id || (sec === 'page' && s.id === 'pages');
+            const Icon = SECTION_ICONS[s.id];
             return (
               <a
                 key={s.id}
-                href={`#/site/${s.id}${tabLink(s.id)}`}
+                href={tabLink(s.id)}
                 aria-current={cur ? 'page' : undefined}
                 className={cx(
                   'relative flex h-9 items-center gap-1.5 px-2 text-sm whitespace-nowrap transition-colors duration-[var(--dur-micro)] sm:px-2.5',
                   cur ? 'font-medium text-ink' : 'text-muted hover:text-ink',
                 )}
               >
-                <s.icon size={16} strokeWidth={1.5} aria-hidden className="hidden shrink-0 sm:block" />
+                <Icon size={16} strokeWidth={1.5} aria-hidden className="hidden shrink-0 sm:block" />
                 {s.label}
                 {cur && <span className="absolute inset-x-2 -bottom-px h-0.5 rounded-full bg-ink" aria-hidden />}
               </a>
