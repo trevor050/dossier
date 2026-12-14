@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "metrics": {
+    "newsletter_subscribers": { "label": "Newsletter subscribers", "unit": "count", "kind": "gauge", "grain": "day" },
+    "newsletter_signups": {
+      "label": "Newsletter signups",
+      "unit": "count",
+      "kind": "sum",
+      "grain": "day",
+      "k": 5,
+      "dims": { "source": { "label": "Signup form", "values": ["footer", "article", "popup", "landing"] } }
+    },
+    "newsletter_unsubscribes": { "label": "Unsubscribes", "unit": "count", "kind": "sum", "grain": "day", "k": 5 },
+    "email_open_rate": { "label": "Open rate", "unit": "percent", "kind": "gauge", "grain": "day", "description": "Of the latest issue, as reported by the mail provider." },
+    "podcast_downloads": {
+      "label": "Podcast downloads",
+      "unit": "count",
+      "kind": "sum",
+      "grain": "day",
+      "dims": { "show": { "label": "Show" } }
+    },
+    "member_revenue_usd": { "label": "Membership revenue", "unit": "usd", "kind": "sum", "grain": "day" },
+    "cdn_egress_bytes": { "label": "CDN egress", "unit": "bytes", "kind": "sum", "grain": "day" },
+    "build_time_ms": { "label": "Site build time", "unit": "ms", "kind": "gauge", "grain": "hour" }
+  },
+  "signal_kinds": {
+    "publish": {
+      "label": "Article published",
+      "title": "New {section} article",
+      "fields": { "section": { "values": ["news", "guides", "reviews"], "labels": { "news": "news", "guides": "guide", "reviews": "review" } } }
+    },
+    "issue": { "label": "Newsletter issue", "title": "Newsletter issue {number}", "fields": { "number": { "type": "number" } } },
+    "deploy": { "label": "Site deploy", "title": "Site deployed" }
+  }
+}

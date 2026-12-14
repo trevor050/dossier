@@ -1,10 +1,11 @@
+import { openDb } from './common.js';
 import { deleteMessages, inboxItem, inboxList, type DeleteResult, type DeleteTarget, type InboxDetail, type InboxFilter, type InboxList } from '../server/admin/inbox.js';
 import { getConfig } from '../server/config.js';
-import { createPgDb, databaseUrl, type Db } from '../server/db.js';
+import { databaseUrl, type Db } from '../server/db.js';
 import { assertSchemaReady } from '../server/migrations.js';
 import { dashboardBase } from '../server/notify.js';
 import { isUnverifiedReply } from '../server/messages.js';
-import { getSite } from '../server/sites.js';
+import { getSite, moduleOffMessage } from '../server/sites.js';
 
 export const INBOX_HELP = `Usage: dossier inbox <command> [--site <id>]
 
@@ -220,11 +221,13 @@ export async function inboxCommand(argv: string[]): Promise<void> {
   const url = databaseUrl();
   let backend: InboxBackend;
   if (url) {
-    const db = createPgDb(url);
+    const db = await openDb(url);
     await assertSchemaReady(db);
-    if (!(await getSite(db, siteId))) {
+    const site = await getSite(db, siteId);
+    const problem = !site ? `no site "${siteId}"` : moduleOffMessage(site, 'inbox');
+    if (problem) {
       await db.close();
-      console.error(`no site "${siteId}"`);
+      console.error(problem);
       process.exit(1);
     }
     backend = dbInboxBackend(db, siteId);

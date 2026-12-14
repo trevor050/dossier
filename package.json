@@ -1,7 +1,7 @@
 {
   "name": "@trevor050/dossier",
-  "version": "0.5.1",
-  "description": "Self-hosted, person-level analytics for small sites: see who opened the link you sent, what they looked at, and whether they came back.",
+  "version": "0.6.0",
+  "description": "Self-hosted, first-party web analytics on Postgres with opt-in modules, presets, and server-enforced privacy modes.",
   "keywords": [
     "analytics",
     "self-hosted",
@@ -34,6 +34,10 @@
       "types": "./dist/server/index.d.ts",
       "default": "./dist/server/index.js"
     },
+    "./relay": {
+      "types": "./dist/relay.d.ts",
+      "default": "./dist/relay.js"
+    },
     "./vercel/collect": {
       "types": "./dist/vercel/collect.d.ts",
       "default": "./dist/vercel/collect.js"
@@ -46,20 +50,37 @@
       "types": "./dist/vercel/admin.d.ts",
       "default": "./dist/vercel/admin.js"
     },
-    "./package.json": "./package.json"
+    "./presets": {
+      "types": "./dist/presets.d.ts",
+      "default": "./dist/presets.js"
+    },
+    "./embed": {
+      "types": "./dist/embed/index.d.ts",
+      "default": "./dist/embed/index.js"
+    },
+    "./package.json": "./package.json",
+    "./schemas/*": "./schemas/*"
   },
   "files": [
     "dist",
-    "!dist/**/*.map"
+    "!dist/**/*.map",
+    "schemas",
+    "skills",
+    "llms.txt",
+    "docs/*.md",
+    "docs/recipes",
+    "examples"
   ],
   "scripts": {
-    "build": "node scripts/build-assets.mjs && tsc -p tsconfig.build.json && node scripts/postbuild.mjs",
+    "build": "node scripts/build-assets.mjs && tsc -p tsconfig.build.json && node scripts/postbuild.mjs && node scripts/build-schemas.mjs",
     "build:assets": "node scripts/build-assets.mjs",
+    "size": "node scripts/build-assets.mjs --if-missing && node scripts/tracker-size.mjs",
     "typecheck": "node scripts/build-assets.mjs --if-missing && tsc -p tsconfig.json --noEmit",
     "test": "node scripts/build-assets.mjs --if-missing && vitest run",
     "demo": "npm run build && node dist/cli/index.js demo",
     "prepare": "npm run build",
-    "prepack": "npm run build"
+    "prepack": "npm run build",
+    "build:schemas": "tsc -p tsconfig.build.json && node scripts/build-schemas.mjs"
   },
   "dependencies": {
     "isbot": "^5.2.5",

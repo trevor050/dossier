@@ -1,6 +1,9 @@
+import { openDb } from './common.js';
+import { issueReadToken, revokeReadToken } from '../server/read-token.js';
+import { MODULE_NAMES, PRESET_NAMES, PRESETS, trackerChunks, trackerSnippet } from '../presets.js';
 import { links as listLinks, publicSiteSettings } from '../server/admin/api.js';
 import { getConfig } from '../server/config.js';
-import { createPgDb, databaseUrl, type Db } from '../server/db.js';
+import { databaseUrl, type Db } from '../server/db.js';
 import { createLink, deleteLink, findLink } from '../server/links.js';
 import { assertSchemaReady } from '../server/migrations.js';
 import { dashboardBase } from '../server/notify.js';
@@ -11,6 +14,7 @@ import {
   loadSites,
   serverKeyInfo,
   SITE_SETTING_KEYS,
+  siteModules,
   updateSite,
   type Site,
 } from '../server/sites.js';
@@ -43,7 +47,7 @@ function fail(message: string): never {
 async function withDb<T>(fn: (db: Db) => Promise<T>): Promise<T> {
   const url = databaseUrl();
   if (!url) fail('DATABASE_URL is not set. Put it in .env or export it.');
-  const db = createPgDb(url);
+  const db = await openDb(url);
   try {
     await assertSchemaReady(db);
     return await fn(db);
@@ -59,6 +63,7 @@ const SITE_HELP = `Usage: dossier site <command>
                                         Create a site. Ids: lowercase letters, digits, dashes
   set <id> [--name N] [--hosts a,b] [--add-host h] [--remove-host h] [--team true|false] [key=value ...]
                                         Change a site; key= (empty) removes a setting
+  token <id> --read [--label N] [--rotate|--revoke]  Manage the site read token
   key <id> [--rotate]                   Create the site's server key (shown once), or replace it
 
 The 'default' site always exists; DOSSIER_ALLOWED_HOSTS stays its host list.
@@ -73,6 +78,36 @@ function settingArgs(positional: string[]): Record<string, unknown> {
     out[p.slice(0, i)] = p.slice(i + 1);
   }
   return out;
+}
+
+function modulesLine(s: Site): string {
+  const on = siteModules(s);
+  return MODULE_NAMES.map((m) => `${m}=${on[m] ? 'on' : 'off'}`).join(' ');
+}
+
+const PRESETS_HELP = `Usage: dossier presets [<name>] [--json]
+
+Lists the presets (bundles of modules, site-setting defaults, dashboard flags and tracker options).
+Apply one with: dossier site set <site> preset=<name>. Override a module with modules='{"replay":true}'.`;
+
+/** \`dossier presets [name] [--json]\`: the preset definitions, for people and agents. */
+export function presetsCommand(argv: string[]): void {
+  if (argv.includes('--help') || argv.includes('help')) {
+    console.log(PRESETS_HELP);
+    return;
+  }
+  const name = argv.find((a) => !a.startsWith('--'));
+  if (name && !(PRESET_NAMES as readonly string[]).includes(name)) fail(`unknown preset "${name}". Known: ${PRESET_NAMES.join(', ')}`);
+  const names = name ? [name as (typeof PRESET_NAMES)[number]] : [...PRESET_NAMES];
+  const rows = names.map((n) => ({ ...PRESETS[n], tracker_chunks: trackerChunks(PRESETS[n].tracker), snippet: trackerSnippet(n) }));
+  if (argv.includes('--json')) {
+    console.log(JSON.stringify(name ? rows[0] : { presets: rows }, null, 2));
+    return;
+  }
+  for (const p of rows) {
+    const on = MODULE_NAMES.filter((m) => p.modules[m]);
+    console.log(`${p.name}\n  ${p.description}\n  modules   ${on.length ? on.join(', ') : '(none)'}\n  settings  ${JSON.stringify(p.settings)}\n  dashboard ${p.dashboard.preset}\n  tracker   ${JSON.stringify(p.tracker)}\n`);
+  }
 }
 
 function describeSite(s: Site): string {
@@ -90,6 +125,8 @@ function describeSite(s: Site): string {
     `  name      ${s.name}`,
     `  hosts     ${hosts}`,
     `  key       ${s.hasServerKey ? 'set' : 'none'}`,
+    `  preset    ${s.settings.preset ?? '(none: 0.5.1 behavior)'}`,
+    `  modules   ${modulesLine(s)}`,
     ...(settings ? [`  settings  ${settings}`] : []),
   ].join('\n');
 }
@@ -101,7 +138,7 @@ export async function siteCommand(argv: string[]): Promise<void> {
     return;
   }
   // `--team` is a plain flag for add; set takes `--team true|false`.
-  const { opts, positional, str } = parse(rest, cmd === 'add' ? ['rotate', 'team'] : ['rotate']);
+  const { opts, positional, str } = parse(rest, cmd === 'add' ? ['rotate', 'team'] : ['rotate', 'read', 'revoke']);
   await withDb(async (db) => {
     switch (cmd) {
       case 'list': {
@@ -141,6 +178,20 @@ export async function siteCommand(argv: string[]): Promise<void> {
         } catch (err) {
           fail(err instanceof Error ? err.message : String(err));
         }
+        return;
+      }
+      case 'token': {
+        const [id] = positional;
+        if (!id || positional.length !== 1 || !opts.read || opts.label === true || (opts.rotate && opts.revoke)) fail('Usage: dossier site token <id> --read [--label N] [--rotate|--revoke]');
+        if (opts.revoke) {
+          if (!(await getSite(db, id))) fail(`no site "${id}"`);
+          console.log(await revokeReadToken(db, id) ? `Read token for "${id}" revoked.` : `No read token for "${id}".`);
+          return;
+        }
+        try {
+          const token = await issueReadToken(db, id, str('label') ?? 'default', Boolean(opts.rotate));
+          console.log(`Read token for "${id}" (shown once; store it as a secret):\n\n  ${token}\n`);
+        } catch (err) { fail(err instanceof Error ? err.message : String(err)); }
         return;
       }
       case 'key': {
@@ -271,7 +322,7 @@ export async function linksCommand(argv: string[]): Promise<void> {
   let backend: LinkBackend;
   const url = databaseUrl();
   if (url) {
-    const db = createPgDb(url);
+    const db = await openDb(url);
     await assertSchemaReady(db);
     if (!(await getSite(db, siteId))) {
       await db.close();

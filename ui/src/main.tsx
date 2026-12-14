@@ -61,7 +61,10 @@ function DashboardApp({ counts }: { counts: Partial<Record<string, number>> }) {
       break;
     case 'site':
     case 'explore':
-      view = <Site section={rest[0]} key={rest[0] === 'page' ? 'page' : 'site'} />;
+      view = <Site section={rest[0]} board={rest[1]} key={rest[0] === 'page' ? 'page' : 'site'} />;
+      break;
+    case 'boards':
+      view = <Site section="board" board={rest[0]} key="site" />;
       break;
     default:
       view = <p className="text-muted">Nothing here. <a className="link" href="#/">Back to {dashboard.preset === 'analytics' ? 'site' : 'today'}</a></p>;

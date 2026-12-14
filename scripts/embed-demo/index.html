@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Example HQ: Website analytics</title>
+    <link rel="icon" href="data:," />
+    <style>
+      /* The host app's own styles: a warm paper and terracotta workspace with light and dark modes. */
+      :root {
+        --paper: #f7f3ec;
+        --card: #fffdf9;
+        --ink: #2a2420;
+        --muted: #6e6258;
+        --rule: #e6ddd0;
+        --accent: #b4532a;
+        color-scheme: light;
+      }
+      :root[data-mode='dark'] {
+        --paper: #1b1714;
+        --card: #241f1b;
+        --ink: #f1e9df;
+        --muted: #a89a8b;
+        --rule: #352e28;
+        --accent: #e07a4f;
+        color-scheme: dark;
+      }
+      body {
+        margin: 0;
+        background: var(--paper);
+        color: var(--ink);
+        font-family: 'Avenir Next', 'Segoe UI', system-ui, sans-serif;
+        font-size: 15px;
+      }
+      .hq {
+        display: grid;
+        grid-template-columns: 220px minmax(0, 1fr);
+        min-height: 100vh;
+      }
+      .hq-side {
+        border-right: 1px solid var(--rule);
+        padding: 20px 16px;
+      }
+      .hq-side strong {
+        display: block;
+        margin-bottom: 20px;
+        font-size: 17px;
+      }
+      .hq-side a {
+        display: block;
+        padding: 7px 10px;
+        border-radius: 6px;
+        color: var(--muted);
+        text-decoration: none;
+      }
+      .hq-side a[aria-current] {
+        background: var(--card);
+        color: var(--ink);
+        box-shadow: inset 0 0 0 1px var(--rule);
+      }
+      .hq-main {
+        min-width: 0;
+        padding: 20px 28px;
+      }
+      .hq-bar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        border-bottom: 1px solid var(--rule);
+        padding-bottom: 14px;
+      }
+      .hq-bar h1 {
+        font-size: 22px;
+        margin: 0;
+      }
+      .hq-btn {
+        border: 1px solid var(--rule);
+        background: var(--card);
+        color: var(--ink);
+        border-radius: 6px;
+        padding: 6px 12px;
+        font: inherit;
+        cursor: pointer;
+      }
+      .hq-sample {
+        margin: 12px 0 0;
+        color: var(--muted);
+      }
+      #dossier {
+        display: block;
+        /* Custom properties are the one thing that crosses into the embed on purpose. */
+        --dossier-padding: 20px 0 32px;
+      }
+      @media (max-width: 760px) {
+        .hq {
+          grid-template-columns: 1fr;
+        }
+        .hq-side {
+          display: flex;
+          gap: 4px;
+          align-items: center;
+          overflow-x: auto;
+          border-right: 0;
+          border-bottom: 1px solid var(--rule);
+          padding: 10px 12px;
+        }
+        .hq-side strong {
+          margin: 0 10px 0 0;
+        }
+        .hq-main {
+          padding: 16px;
+        }
+      }
+    </style>
+    <style id="hostile" media="not all">
+      /* Hostile global CSS (?hostile=1): none of it may reach the embed's UI. */
+      html { font-size: 10px; }
+      * { color: red !important; box-sizing: content-box; letter-spacing: 0.08em; }
+      button { all: unset; }
+      a { text-decoration: underline wavy; }
+      div, span, p, li { line-height: 3 !important; text-transform: uppercase; }
+      h1, h2, h3 { font-family: Georgia, serif !important; }
+      table, td, th { border: 3px dashed blue !important; }
+      :root { --color-ink: lime; --color-paper: black; --spacing: 20px; }
+    </style>
+  </head>
+  <body>
+    <div class="hq">
+      <nav class="hq-side" aria-label="Workspace">
+        <strong>Example HQ</strong>
+        <a href="#">Pipeline</a>
+        <a href="#">Schools</a>
+        <a href="/analytics" aria-current="page">Website</a>
+        <a href="#">Settings</a>
+      </nav>
+      <main class="hq-main">
+        <div class="hq-bar">
+          <h1>Website analytics</h1>
+          <button type="button" class="hq-btn" id="mode">Dark mode</button>
+        </div>
+        <p class="hq-sample" id="sample">Public, anonymous visitors only. Signed-in users are never sent.</p>
+        <div id="dossier"></div>
+      </main>
+    </div>
+    <script type="module">
+      import { mountDossier } from '/embed/index.js';
+
+      const q = new URLSearchParams(location.search);
+      if (q.get('hostile') === '1') {
+        document.getElementById('hostile').media = 'all';
+        // The standalone dashboard's config tags: the embed must ignore them (its options come from mountDossier).
+        for (const [name, content] of [['preset', 'full'], ['outreach', 'true'], ['inbox', 'true']]) {
+          document.head.append(Object.assign(document.createElement('meta'), { name: `dossier-dashboard-${name}`, content }));
+        }
+      }
+      // ?view=analytics mounts the analytics preset; ?outreach=1 turns on outreach-only UI.
+      const view = q.get('view') === 'analytics' ? 'analytics' : 'site';
+      let mode = q.get('theme') === 'dark' ? 'dark' : 'light';
+
+      // The host's palette mapped onto Dossier's tokens (chart colors keep Dossier's validated set).
+      const TOKENS = {
+        light: {
+          paper: '#f7f3ec', 'paper-2': '#efe8dd', 'paper-3': '#e6ddd0', cotton: '#fffdf9',
+          ink: '#2a2420', 'ink-2': '#4a4038', muted: '#6e6258', faint: '#7a6d62',
+          rule: '#e6ddd0', 'rule-2': '#d7cab9', accent: '#b4532a', 'accent-2': '#9a4321',
+          'accent-wash': '#f6e3d8', focus: '#b4532a', primary: '#2a2420', 'primary-ink': '#fffdf9',
+        },
+        dark: {
+          paper: '#1b1714', 'paper-2': '#241f1b', 'paper-3': '#2f2823', cotton: '#27211d',
+          ink: '#f1e9df', 'ink-2': '#d8ccbe', muted: '#a89a8b', faint: '#978a7c',
+          rule: '#352e28', 'rule-2': '#463d36', accent: '#e07a4f', 'accent-2': '#ee9a72',
+          'accent-wash': 'rgb(224 122 79 / 0.16)', focus: '#ee9a72', primary: '#f1e9df', 'primary-ink': '#1b1714',
+        },
+      };
+      const theme = () => ({ mode, tokens: TOKENS[mode] });
+      const paint = () => {
+        document.documentElement.dataset.mode = mode;
+        document.getElementById('mode').textContent = mode === 'dark' ? 'Light mode' : 'Dark mode';
+      };
+      paint();
+
+      // Every data call goes through the host's own backend, which holds the read token.
+      window.__fetches = [];
+      const fetcher = async (route, params) => {
+        window.__fetches.push(route);
+        const res = await fetch(`/hq-api/dossier?${new URLSearchParams({ api: route, ...params })}`);
+        if (!res.ok) {
+          const body = await res.json().catch(() => ({}));
+          throw Object.assign(new Error(body.error ?? res.statusText), { status: res.status });
+        }
+        return res.json();
+      };
+
+      // ?hoststate=1: the host keeps the embed's route in its own URL (?r=...), so reload and back work.
+      const hostState = q.get('hoststate') === '1';
+      const navigate = (hash, { replace }) => {
+        const url = new URL(location.href);
+        url.searchParams.set('r', hash);
+        history[replace ? 'replaceState' : 'pushState'](null, '', url);
+      };
+
+      if (q.get('noembed') !== '1') {
+        const handle = mountDossier(document.getElementById('dossier'), {
+          site: q.get('site') ?? 'northfield',
+          views: [view],
+          dashboard: { outreach: q.get('outreach') === '1' },
+          fetcher,
+          theme: theme(),
+          ...(hostState ? { navigate, route: q.get('r') ?? undefined } : {}),
+        });
+        window.__dossier = handle;
+        if (hostState) addEventListener('popstate', () => handle.update({ route: new URLSearchParams(location.search).get('r') ?? '#/site' }));
+        document.getElementById('mode').addEventListener('click', () => {
+          mode = mode === 'dark' ? 'light' : 'dark';
+          paint();
+          handle.update({ theme: theme() });
+        });
+      }
+    </script>
+  </body>
+</html>

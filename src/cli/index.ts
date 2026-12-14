@@ -1,17 +1,17 @@
 #!/usr/bin/env node
 import { randomBytes } from 'node:crypto';
 import { buildAsn } from './asn.js';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { getConfig } from '../server/config.js';
-import { createPgDb, createPgliteDb, databaseUrl, migrationUrl, type Db } from '../server/db.js';
+import { createPgliteDb, databaseUrl, migrationUrl, type Db } from '../server/db.js';
 import { log, setLogFormat } from '../server/log.js';
 import { migrate } from '../server/migrations.js';
 import { parseTrustProxy } from '../server/node.js';
 import { dashboardBase, describeNotice, detectFormat, sendNotice, type Notice } from '../server/notify.js';
 import { getSettings, pruneExpired } from '../server/retention.js';
 import { startServer, type RunningServer } from '../server/serve.js';
-import { linksCommand, siteCommand } from './admin-commands.js';
+import { linksCommand, presetsCommand, siteCommand } from './admin-commands.js';
 import { inboxCommand } from './inbox-command.js';
 import { importCommand } from './import-command.js';
 import { sampleSite } from '../demo/sample-site.js';
@@ -22,20 +22,36 @@ import { deploysCommand } from './deploys-command.js';
 import { networksCommand } from './networks-command.js';
 import { crmCommand } from './crm-command.js';
 import { alertsCommand } from './alerts-command.js';
+import { metricsCommand } from './metrics-command.js';
 import { seedDemoOutreach } from '../demo/outreach-seed.js';
+import { seedMetricsDemo } from '../demo/metrics-seed.js';
 import { VERSION } from '../version.js';
+import { openDb, runCommand } from './common.js';
+import { initCommand } from './init.js';
+import { doctorCommand } from './doctor.js';
+import { verifyCommand } from './verify.js';
+import { retentionCommand, schemaCommand, validateCommand } from './validate-command.js';
+import { siteAgentCommand } from './site-agent.js';
+import { reportPrivacyUpgrade } from './upgrade-notices.js';
 
 const HELP = `dossier ${VERSION}
 
 Usage: npx dossier <command> [options]
 
 Commands
+  init               Scaffold a site config for a preset: --preset personal|business|product|analytics --site <id>
+                     (without --preset: add api/collect.ts and api/admin.ts for Vercel)
+  doctor             Check the install (database, migrations, auth, sites, keys, CORS/CSP) and say what to fix
+  verify             Send a synthetic test visit, check it against the privacy mode, delete it
+  validate           Check config files offline: dossier validate dossier/site.json
+  schema             Print a published JSON Schema (site-config, site-settings, metrics, boards, ...)
+  retention          Show or set data retention (instance-wide)
   enrich build-asn   Build the optional local network organization table
-  init               Add api/collect.ts and api/admin.ts to this project (Vercel)
   migrate            Create or upgrade the Postgres tables (needs DATABASE_URL)
   demo               Run the dashboard on fake data, no database needed
   serve              Run collector + dashboard + /health as a Node server (needs DATABASE_URL)
-  site               Manage sites: add | list | set | key   (dossier site --help)
+  site               Manage sites: apply | show | add | list | set | key | token  (dossier site --help)
+  presets            List presets: modules, settings, dashboard and tracker options (--json)
   links              Manage named links: add | list | rm     (dossier links --help)
   inbox              Form submissions and chats: list | show | rm (dossier inbox --help)
   outreach           Outreach sends: import | list           (dossier outreach --help)
@@ -43,6 +59,9 @@ Commands
   networks           Hosting/VPN network lists: refresh | status | sources (dossier networks --help)
   crm                CRM sync: sync | push attio              (dossier crm --help)
   alerts             Alert rules: list | preset | set | run | test | log | detect (dossier alerts help)
+  metrics            Metric registry: define | show | delete    (dossier metrics --help)
+  signals            Signal kinds: define | delete
+  boards             Boards of metrics and analytics: set | clear
   import beacon-log  Import a JSONL beacon log and inbox log (dossier import --help)
   prune              Delete data older than your retention settings
   notify-test        Send a sample "link opened" notification to DOSSIER_NOTIFY_URL
@@ -62,7 +81,11 @@ Options
   --force            init: overwrite existing files
   --return           notify-test: send a "came back" notification instead of "opened"
 
+Agent-facing commands (init, doctor, verify, validate, schema, retention, site) take --json:
+one JSON object on stdout, exit code 0 ok, 1 failed, 2 invalid input, 3 environment not ready.
+
 Environment is read from the process and from .env / .env.local in the current directory.
+DATABASE_URL may be pglite:<dir> for a local embedded database (one process at a time).
 `;
 
 function arg(name: string): string | undefined {
@@ -85,12 +108,12 @@ function loadEnvFiles() {
   }
 }
 
-function requireDb(url = databaseUrl()): Db {
+async function requireDb(url = databaseUrl()): Promise<Db> {
   if (!url) {
-    console.error('DATABASE_URL is not set. Put it in .env or export it, e.g.\n  DATABASE_URL=postgres://user:pass@host:5432/db npx dossier migrate');
-    process.exit(1);
+    console.error('DATABASE_URL is not set. Put it in .env or export it, e.g.\n  DATABASE_URL=postgres://user:pass@host:5432/db npx dossier migrate\nTo try Dossier locally without Postgres: DATABASE_URL=pglite:./.dossier/db');
+    process.exit(3);
   }
-  return createPgDb(url);
+  return openDb(url);
 }
 
 /** Run the server until SIGINT/SIGTERM, then shut down gracefully (a second signal exits at once). */
@@ -112,13 +135,45 @@ async function serveUntilSignal(opts: Parameters<typeof startServer>[0], banner:
   process.on('SIGTERM', () => stop('SIGTERM'));
 }
 
-const SHIMS: Record<string, string> = {
-  'api/collect.ts': `// Dossier collector: events, replay chunks, and the tracker script (GET).\nexport { default } from '@trevor050/dossier/vercel/collect';\n`,
-  'api/admin.ts': `// Dossier dashboard and admin API, protected by DOSSIER_ADMIN_TOKEN.\nexport { default } from '@trevor050/dossier/vercel/admin';\n`,
+/** Help for commands that have no options parser of their own (they must never start work on --help). */
+const COMMAND_USAGE: Record<string, string> = {
+  serve: `Usage: dossier serve [--port <n>] [--host <addr>] [--migrate [--concurrently]] [--sample] [--trust-proxy [header]]
+
+Runs the collector (/api/collect), dashboard and admin API (/api/admin) and /api/health as a Node
+server. Needs DATABASE_URL. With DATABASE_URL=pglite:<dir> the server holds that directory: stop it
+before running other dossier commands on the same directory.
+
+  --port <n>         port (default $PORT or 8787)
+  --host <addr>      interface to listen on (default all)
+  --migrate          apply pending migrations before listening
+  --concurrently     with --migrate: build indexes without blocking writes
+  --sample           also serve a sample site at / that sends events
+  --trust-proxy [h]  take the client IP from header h, or from X-Real-IP / X-Forwarded-For`,
+  demo: `Usage: dossier demo [--port <n>]
+
+Runs the dashboard on an in-memory database with fake visitors, a sample site at / and a metrics
+demo site (?site=quillmark). Nothing is written to disk.`,
+  migrate: `Usage: dossier migrate [--concurrently] [--json]
+
+Creates or upgrades the tables in DATABASE_URL (Postgres, or pglite:<dir> for a local trial).
+Safe to re-run. --json prints {"ok":true,"applied":[...]}.`,
+  prune: `Usage: dossier prune
+
+Deletes data older than the retention settings once (the server also does this hourly).`,
+  token: `Usage: dossier token
+
+Prints a random admin token for DOSSIER_ADMIN_TOKEN.`,
+  'notify-test': `Usage: dossier notify-test [--return]
+
+Sends a sample "link opened" (or, with --return, "came back") notification to DOSSIER_NOTIFY_URL.`,
 };
 
 async function main() {
   const cmd = process.argv[2];
+  if (cmd && COMMAND_USAGE[cmd] && (flag('help') || process.argv.includes('-h'))) {
+    console.log(COMMAND_USAGE[cmd]);
+    return;
+  }
   loadEnvFiles();
   const port = Number(arg('port') ?? process.env.PORT ?? 8787);
 
@@ -127,45 +182,41 @@ async function main() {
       if (process.argv[3] !== 'build-asn') throw new Error('Usage: dossier enrich build-asn [--out path] [--input tsv] [--strict]');
       await buildAsn(process.argv.slice(4));
       return;
-    case 'init': {
-      const dir = resolve(arg('dir') ?? '.');
-      for (const [file, body] of Object.entries(SHIMS)) {
-        const path = join(dir, file);
-        if (existsSync(path) && !flag('force')) {
-          console.log(`  skip   ${file} (exists; --force to overwrite)`);
-          continue;
-        }
-        mkdirSync(dirname(path), { recursive: true });
-        writeFileSync(path, body);
-        console.log(`  create ${file}`);
-      }
-      console.log(`
-Next:
-  1. Set environment variables (Vercel project settings, and .env for local commands):
-       DATABASE_URL=postgres://...
-       DOSSIER_ADMIN_TOKEN=${randomBytes(24).toString('base64url')}
-  2. Create the tables:   npx dossier migrate
-  3. Add the tracker to your site's HTML:
-       <script defer src="/api/collect"></script>
-     or, in a bundled app:  import { initDossier } from '@trevor050/dossier/client'; initDossier();
-  4. Deploy, then open /api/admin and create a link for each person you send it to.
-`);
+    case 'init':
+      await runCommand(process.argv, () => initCommand(process.argv.slice(3)));
       return;
-    }
+    case 'doctor':
+      await runCommand(process.argv, () => doctorCommand(process.argv.slice(3)));
+      return;
+    case 'verify':
+      await runCommand(process.argv, () => verifyCommand(process.argv.slice(3)));
+      return;
+    case 'validate':
+      await runCommand(process.argv, () => validateCommand(process.argv.slice(3)));
+      return;
+    case 'schema':
+      await runCommand(process.argv, () => schemaCommand(process.argv.slice(3)));
+      return;
+    case 'retention':
+      await runCommand(process.argv, () => retentionCommand(process.argv.slice(3)));
+      return;
     case 'migrate': {
-      const db = requireDb(migrationUrl());
+      const db = await requireDb(migrationUrl());
+      const json = flag('json');
       try {
-        const applied = await migrate(db, (m) => console.log(`  ${m}`), { concurrently: flag('concurrently') });
-        console.log(applied.length ? `Applied ${applied.length} migration(s).` : 'Already up to date.');
+        const applied = await migrate(db, json ? () => {} : (m) => console.log(`  ${m}`), { concurrently: flag('concurrently') });
+        if (json) console.log(JSON.stringify({ ok: true, applied }));
+        else console.log(applied.length ? `Applied ${applied.length} migration(s).` : 'Already up to date.');
+        await reportPrivacyUpgrade(db, console.warn);
       } finally {
         await db.close();
       }
       return;
     }
     case 'prune': {
-      const db = requireDb();
+      const db = await requireDb();
       try {
-        const result = await pruneExpired(db, await getSettings(db), 10_000);
+        const result = await pruneExpired(db, await getSettings(db), 10_000, { offModules: true });
         console.log(result);
       } finally {
         await db.close();
@@ -180,6 +231,7 @@ Next:
       await seedDemo(db);
       await seedAnalyticsDemo(db);
       await seedDemoOutreach(db);
+      await seedMetricsDemo(db);
       await serveUntilSignal({ db, port, demo: true, sampleHtml: sampleSite({ replay: 1 }), retentionMinutes: 0 }, (base) => {
         console.log(`\n  Dashboard  ${base}/api/admin`);
         console.log(`  Sample     ${base}/   (try ${base}/?to=admissions-office)`);
@@ -194,15 +246,16 @@ Next:
         flag('trust-proxy') ? (arg('trust-proxy') ?? true) : (process.env.DOSSIER_TRUST_PROXY ?? false),
       );
       if (flag('migrate')) {
-        const mdb = requireDb(migrationUrl());
+        const mdb = await requireDb(migrationUrl());
         try {
           const applied = await migrate(mdb, (m) => log('info', `migration ${m}`), { concurrently: flag('concurrently') });
           log('info', applied.length ? `applied ${applied.length} migration(s)` : 'schema up to date');
+          await reportPrivacyUpgrade(mdb, (message) => log('warn', message));
         } finally {
           await mdb.close();
         }
       }
-      const db = requireDb();
+      const db = await requireDb();
       const retention = Number(process.env.DOSSIER_RETENTION_INTERVAL_MIN ?? 60);
       await serveUntilSignal(
         {
@@ -227,8 +280,17 @@ Next:
       );
       return;
     }
-    case 'site':
+    case 'site': {
+      const [sub, ...rest] = process.argv.slice(3);
+      if (sub === 'apply' || sub === 'show' || (sub && rest.includes('--json'))) {
+        await runCommand(process.argv, () => siteAgentCommand(sub, rest));
+        return;
+      }
       await siteCommand(process.argv.slice(3));
+      return;
+    }
+    case 'presets':
+      presetsCommand(process.argv.slice(3));
       return;
     case 'links':
       await linksCommand(process.argv.slice(3));
@@ -253,6 +315,11 @@ Next:
       return;
     case 'alerts':
       await alertsCommand(process.argv.slice(3));
+      return;
+    case 'metrics':
+    case 'signals':
+    case 'boards':
+      await metricsCommand(cmd, process.argv.slice(3));
       return;
     case 'notify-test': {
       const config = getConfig();

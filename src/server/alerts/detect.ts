@@ -9,7 +9,7 @@ import { MESSAGE_COLUMNS, toInboxMessage, type InboxMessage } from '../messages.
 import { LOOKUP_EVENTS, OPTOUT_RE } from '../outreach/adapter.js';
 import { outreachModel, type OutreachModel, type UnitRecord } from '../outreach/model.js';
 import { orgKind, targetMatcher } from '../outreach/score.js';
-import type { Site } from '../sites.js';
+import { moduleOn, type Site } from '../sites.js';
 import { configKey, pageMatches, type TriggerSpec, type TriggerType } from './spec.js';
 
 /**
@@ -34,17 +34,17 @@ import { configKey, pageMatches, type TriggerSpec, type TriggerType } from './sp
 
 export type MomentKind =
   | 'contact' | 'ownscan' | 'chat' | 'optout' | 'verify' | 'first' | 'return' | 'likely' | 'ambiguous' | 'intent'
-  | 'form' | 'chatline' | 'event' | 'target' | 'account';
+  | 'form' | 'chatline' | 'event' | 'target' | 'account' | 'metric' | 'signal';
 
 export const PRIORITY: Record<MomentKind, number> = {
   form: -2, chatline: -1, contact: 0, ownscan: 1, chat: 2, optout: 3, verify: 4, first: 5, return: 6, likely: 7, ambiguous: 8,
-  intent: 9, event: 10, target: 11, account: 12,
+  intent: 9, event: 10, target: 11, account: 12, metric: 13, signal: 14,
 };
 
 export const TITLES: Record<MomentKind, string> = {
   contact: 'Contact form', ownscan: 'Prospect domain scanned', chat: 'Live chat', optout: 'Opt-out', verify: 'Email checked on /contacted',
   first: 'Email link opened', return: 'Email link used again', likely: 'Likely prospect visit', ambiguous: 'Ambiguous prospect visit',
-  intent: 'Hot lead', form: 'Form submission', chatline: 'Chat', event: 'Event', target: 'New target organization', account: 'Target organization back',
+  intent: 'Hot lead', form: 'Form submission', chatline: 'Chat', event: 'Event', target: 'New target organization', account: 'Target organization back', metric: 'Metric threshold', signal: 'Signal',
 };
 
 export type MomentFacts = {
@@ -224,14 +224,20 @@ export function markScanners(sessions: Iterable<SessionFacts>): void {
 
 // ---- detection -----------------------------------------------------------------------------
 
+/** Triggers that never need the visit log (inbox lines; the metrics module reads its own tables). */
+const NON_VISIT_TRIGGERS: ReadonlySet<TriggerType> = new Set(['inbox_form', 'inbox_chat', 'metric', 'metric_stale', 'signal']);
+
 export async function detectMoments(db: Db, site: Site, opts: DetectOptions = {}): Promise<{ moments: Moment[]; ctx: DetectContext }> {
   const now = opts.now ?? Date.now();
   const windowStart = now - (opts.windowHours ?? 24) * 3_600_000;
   const triggers = opts.triggers ?? [];
-  const want = (t: TriggerType) => !opts.triggers || triggers.some((x) => x.type === t);
+  // A module that is off for the site is never read: inbox triggers see no messages and
+  // matching runs without the outreach model.
+  const inboxOn = moduleOn(site, 'inbox');
+  const want = (t: TriggerType) => (inboxOn || (t !== 'inbox_form' && t !== 'inbox_chat')) && (!opts.triggers || triggers.some((x) => x.type === t));
   const tz = site.settings.timezone || 'UTC';
   const target = targetMatcher(site.settings.target_words);
-  const visitTriggers = !opts.triggers || triggers.some((t) => t.type !== 'inbox_form' && t.type !== 'inbox_chat');
+  const visitTriggers = !opts.triggers || triggers.some((t) => !NON_VISIT_TRIGGERS.has(t.type));
 
   // Visits from a little before the window (a session that started earlier can still act inside it).
   const sessions = new Map<string, SessionFacts>();
@@ -261,7 +267,7 @@ export async function detectMoments(db: Db, site: Site, opts: DetectOptions = {}
   }
 
   let model: OutreachModel | null = null;
-  if (visitTriggers && opts.outreach !== false) {
+  if (visitTriggers && opts.outreach !== false && moduleOn(site, 'outreach')) {
     const { rows } = await db.query<{ n: number }>(`SELECT count(*)::int AS n FROM sends WHERE site_id = $1 AND superseded_by IS NULL`, [site.id]);
     if (rows[0]!.n > 0) model = await outreachModel(db, site, now);
   }

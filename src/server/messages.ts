@@ -7,8 +7,10 @@ import { assertSchemaReady, SchemaNotReadyError } from './migrations.js';
 import { isTeamNetwork, networkHashesBetween, networkHashOn } from './network.js';
 import { inBackground } from './notify.js';
 import { RateLimiter } from './security.js';
+import { countPathRejection, pathAllowed } from './paths.js';
+import { hasNetworkAddress } from './relay-payload.js';
 import { SID_SKEW_MS } from './server-events.js';
-import { siteForServerKey, type Site } from './sites.js';
+import { moduleOn, requestServerKey, siteForServerKey, type Site } from './sites.js';
 import { cleanString, type ChatInput, type Result } from './validate.js';
 
 /**
@@ -243,7 +245,7 @@ export function contactFromFields(fields: Record<string, FieldValue> | null): Pa
   return out;
 }
 
-export function parseMessage(e: unknown, now = Date.now()): Result<MessageInput> {
+export function parseMessage(e: unknown, now = Date.now(), allowMetadataOnly = false): Result<MessageInput> {
   const bad = (why: string): Result<MessageInput> => ({ ok: false, error: why });
   if (!isObject(e)) return bad('must be an object');
   const kind = e.kind == null ? 'form' : e.kind;
@@ -320,13 +322,15 @@ export function parseMessage(e: unknown, now = Date.now()): Result<MessageInput>
     region: cleanString(e.region, 80),
     country: cleanString(e.country, 8),
   };
-  if (!m.body && !m.fields && !m.subject && !m.name && !m.email) return bad('a message needs body, fields, subject, name or email');
+  if (!m.body && !m.fields && !m.subject && !m.name && !m.email && !(allowMetadataOnly && (m.topic || m.delivery))) {
+    return bad('a message needs body, fields, subject, name or email');
+  }
   if (m.kind === 'chat' && !m.thread && !m.sid) return bad('a chat message needs a thread (conversation id) or sid');
   return { ok: true, value: m };
 }
 
 /** `{ messages: [...] }` or one message object. */
-export function parseMessages(body: unknown, now = Date.now()): Result<MessageInput[]> {
+export function parseMessages(body: unknown, now = Date.now(), allowMetadataOnly = false): Result<MessageInput[]> {
   if (!isObject(body)) return { ok: false, error: 'body must be {"messages": [...]} or one message object' };
   const list = Array.isArray(body.messages) ? body.messages : body.messages == null ? [body] : null;
   if (!list) return { ok: false, error: 'messages must be an array' };
@@ -334,7 +338,7 @@ export function parseMessages(body: unknown, now = Date.now()): Result<MessageIn
   if (list.length > MESSAGE_LIMITS.messages) return { ok: false, error: `at most ${MESSAGE_LIMITS.messages} messages per request` };
   const out: MessageInput[] = [];
   for (const [i, e] of list.entries()) {
-    const r = parseMessage(e, now);
+    const r = parseMessage(e, now, allowMetadataOnly);
     if (!r.ok) return { ok: false, error: list.length > 1 || Array.isArray(body.messages) ? `messages[${i}]: ${r.error}` : r.error };
     out.push(r.value);
   }
@@ -670,25 +674,35 @@ const limiter = new RateLimiter(600, 60_000);
 /** `POST <collector>?kind=message` with the site's server key. */
 export async function ingestMessages(req: Request, db: Db | null, ctx?: RequestContext): Promise<Response> {
   if (req.method !== 'POST') return json({ error: 'method not allowed' }, { status: 405, headers: { allow: 'POST' } });
-  const auth = req.headers.get('authorization') ?? '';
-  const key = auth.toLowerCase().startsWith('bearer ') ? auth.slice(7).trim() : null;
+  const key = requestServerKey(req);
   if (!key) return json({ error: 'missing server key' }, { status: 401 });
   if (!db) return json({ error: 'no_database' }, { status: 503 });
   try {
     await assertSchemaReady(db);
     const site = await siteForServerKey(db, key);
     if (!site) return json({ error: 'invalid server key' }, { status: 401 });
+    if (!moduleOn(site, 'inbox')) return json({ error: 'not_found', module: 'inbox' }, { status: 404 });
     const named = new URL(req.url, 'http://localhost').searchParams.get('site');
     if (named && named !== site.id) return json({ error: 'key does not belong to this site' }, { status: 403 });
     if (!limiter.take(site.id)) return json({ error: 'too many requests' }, { status: 429 });
-    const parsed = parseMessages(await readJson(req, MESSAGE_LIMITS.bodyBytes));
+    const relay = site.settings.ingest === 'relay';
+    const parsed = parseMessages(await readJson(req, MESSAGE_LIMITS.bodyBytes), Date.now(), relay);
     if (!parsed.ok) return json({ error: parsed.error }, { status: 400 });
+    if (relay && parsed.value.some((m) =>
+      m.ip || hasNetworkAddress(JSON.stringify(m)) || (site.settings.relay_messages !== true && (m.name || m.email || m.org || m.phone || m.fields || m.subject || m.body)),
+    )) return json({ error: 'personal message data is disabled for this relay site' }, { status: 403 });
     const stored: Array<{ id: string; session_id: string | null; joined_by: InboxMessage['joined_by']; staff: boolean; duplicate: boolean }> = [];
+    let rejected = 0;
     for (const m of parsed.value) {
+      if (m.page && !pathAllowed(site.settings.paths, m.page)) {
+        countPathRejection('message');
+        rejected++;
+        continue;
+      }
       const r = await storeMessage(db, site, m, { source: 'server', ctx });
       stored.push({ id: r.message.id, session_id: r.message.session_id, joined_by: r.message.joined_by, staff: r.message.staff, duplicate: r.duplicate });
     }
-    return json({ ok: true, site: site.id, messages: stored });
+    return json({ ok: true, site: site.id, messages: stored, ...(rejected ? { rejected } : {}) });
   } catch (err) {
     if (err instanceof HttpError) return json({ error: err.message }, { status: err.status });
     if (err instanceof SchemaNotReadyError) return json({ error: 'schema', message: err.message }, { status: 503 });

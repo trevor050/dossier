@@ -2,7 +2,7 @@ import { dataVersion } from '../data-version.js';
 import { createHash } from 'node:crypto';
 import type { Db } from '../db.js';
 import { inTransaction } from '../db.js';
-import type { Site } from '../sites.js';
+import { moduleOn, type Site } from '../sites.js';
 import { getConfig } from '../config.js';
 import { siteConfig } from '../sites.js';
 import { HttpError } from '../http.js';
@@ -34,7 +34,9 @@ export const teamFor=(site:Site)=>[...new Set(['Unassigned',...(site.settings.te
 async function compute(db: Db, site: Site, now: number) {
   const config = siteConfig(getConfig(), site);
   const opts: ReportOpts = { siteId: site.id, site, config, range:'30d', host:null, includeBots:false, includeStaff:false, now:new Date(now) };
-  const [model,messages,analytics] = await Promise.all([outreachModel(db,site,now),inboxList(db, site.id, {limit:1000}),taskAnalytics(db,opts)]);
+  // The outreach model is empty when outreach is off; the inbox is not read when it is off.
+  const noInbox = { items: [], next: null } as Pick<Awaited<ReturnType<typeof inboxList>>, 'items' | 'next'>;
+  const [model,messages,analytics] = await Promise.all([outreachModel(db,site,now),moduleOn(site,'inbox') ? inboxList(db, site.id, {limit:1000}) : noInbox,taskAnalytics(db,opts)]);
   const signals = sendAnalytics(model);
   const pr = prospects(model,{from:now-3650*86_400_000,to:now+60_000}).prospects;
   const input = { graph:buildGraph(model.sends,signals,pr), sends:model.sends, signals, prospects:pr, inbox:messages.items,
@@ -52,7 +54,7 @@ async function baseTasks(db: Db, site: Site, now: number) {
 /**
  * The teammate a signed-in email belongs to: an explicit `team_emails` entry, else the teammate
  * whose name the email's local part starts with (alex@ → Alex), else the only teammate whose
- * initial it starts with (bjones@ → Blake). Null when nothing matches unambiguously.
+ * initial it starts with (ajones@ → Alex). Null when nothing matches unambiguously.
  */
 export function teammateFor(site: Site, email: string | null): string | null {
   if (!email) return null;

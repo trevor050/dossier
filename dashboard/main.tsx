@@ -2,6 +2,7 @@ import { render } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import './styles.css';
 import { ApiError, api, ago, post, setSite, setSiteOrigin, useNow, useRefresh } from './lib.js';
+import { allowedView as moduleAllows } from './modules.js';
 import { allStrips, allViews, viewFor, type RangeKey, type SiteInfo, type Status, type ViewContext } from './registry.js';
 import { go, hv, link, useHash } from './state.js';
 import { SEGMENT_LABELS, SegmentSelect } from './segments.js';
@@ -9,7 +10,8 @@ import { dashboard } from './config.js';
 import { classicDestination } from './deep-links.js';
 import './views/index.js';
 
-const allowedView = (id: string) => (dashboard.inbox || id !== 'inbox') && (dashboard.outreach || !['prospects', 'campaigns', 'accounts'].includes(id));
+/** Module tabs show only when the instance shows the module and it is on for the site (modules.ts). */
+const allowedView = (id: string, site?: SiteInfo) => moduleAllows(id, dashboard, site);
 
 function readPref<T>(key: string, fallback: T): T {
   try {
@@ -217,7 +219,7 @@ function Shell({ status }: { status: Status }) {
 
   const t = hash.t ?? defaultTab();
   const candidate = viewFor(t);
-  const view = (candidate && allowedView(candidate.id) ? candidate : undefined) ?? viewFor('brief') ?? allViews()[0]!;
+  const view = (candidate && allowedView(candidate.id, site) ? candidate : undefined) ?? viewFor('brief') ?? allViews()[0]!;
   useEffect(() => {
     if (!view.hidden) writePref('tab', view.id);
   }, [view.id]);
@@ -264,7 +266,7 @@ function Shell({ status }: { status: Status }) {
     location.reload();
   };
   const activeTab = view.tab ?? view.id;
-  const tabs = allViews().filter((v) => allowedView(v.id) && !v.hidden && (!v.when || v.when(ctx)));
+  const tabs = allViews().filter((v) => allowedView(v.id, site) && !v.hidden && (!v.when || v.when(ctx)));
   const age = Math.max(0, now - at);
 
   return (
@@ -431,7 +433,7 @@ function Shell({ status }: { status: Status }) {
           </div>
         </div>
       )}
-      {dashboard.outreach && allStrips().map((s) => (
+      {dashboard.outreach && site.modules?.outreach !== false && allStrips().map((s) => (
         <s.component ctx={ctx} />
       ))}
       <main class="page" key={`${site.id}:${view.id}`}>

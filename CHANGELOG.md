@@ -1,5 +1,54 @@
 # Changelog
 
+## 0.6.0 (2026-12-13)
+
+### Highlights
+
+- **Presets and opt-in modules**: configure a site in one setting (`personal`, `business`, `product`, `analytics`) and toggle individual modules (`outreach`, `inbox`, `alerts`, `replay`, `relay`, `embed`, `metrics`) with `modules`. Modules that are off are invisible: no dashboard tabs, no extra tracker bytes, no hot-path queries, and `404` on their routes. Consumer contract tests (`test/consumers/`) verify every preset in CI. See `docs/presets.md`.
+- **Lazy tracker chunks**: optional tracker features (`errors`, `forms`, `vitals`, `chat`) now load on demand as separate chunks (`?asset=<name>.js` for script tags, dynamic `import()` for bundlers), buffering early events with their original timestamps and order. First load is 8.8 KB gzipped (`personal`/`analytics`) to 10.2 KB (`business`), down from 10.3 KB inline in 0.5.1, enforced by `npm run size`.
+- **Relay sites, embed kit and metrics**: new opt-in modules for relaying anonymous public-page analytics through a host backend, embedding the analytics UI inside another app with site-scoped read tokens, and charting host-pushed aggregate metrics and signals on custom boards.
+- **Agent-first install kit**: shipped integration skill (`skills/dossier/SKILL.md`), `llms.txt`, published JSON Schemas (`schemas/`), preset recipes (`docs/recipes/`), and non-interactive `--json` CLI commands (`init`, `validate`, `site apply`, `doctor`, `verify`, `retention`).
+
+### New modules
+
+- **Relay (`@trevor050/dossier/relay`, `ingest=relay`)**: added tracker `transport` hook (`initDossier({ transport })`) and a dependency-free relay SDK (`createRelay`) for forwarding cookieless public-page visits through a host backend with host-owned daily salts. Relay sites keep raw IPs and prefixes out of storage, disable browser collection, link persistence, replay, fingerprinting and chat capture, support custom `headers`/`fetch` hooks (including Cloud Run IAM with `X-Dossier-Key`), return machine-readable validation errors, and enforce site path allow/deny rules across every ingest kind. See `docs/relay.md`.
+- **Embed (`@trevor050/dossier/embed`) and read tokens (`dsr_`)**: `mountDossier(element, { site, views, fetcher, theme, navigate?, route?, dashboard? })` mounts the `site` or `analytics` view inside another app in a shadow root with two-way style isolation, host-proxied data fetching, theme token overrides and bundled React (~126 KB gzipped). `dossier site token <site> --read` issues hashed, site-scoped `dsr_` tokens restricted to read-only analytics and metrics routes (`READ_TOKEN_ROUTES`). See `docs/embed.md`.
+- **Metrics, signals and boards (`metrics` module)**: backends push fixed-point decimal aggregates (`?kind=metrics`, hour or day buckets pinned to a time zone, per-source `set` and idempotent `add` with `Idempotency-Key`) and dated markers or open/resolved conditions (`?kind=signals`, append-only transition log) against versioned JSON configs (`dossier metrics define`, `dossier signals define`, `dossier boards set`). Boards render as dashboard tabs with stat, line, bar, stacked, table, breakdown, signals and built-in analytics panels; missing buckets stay gaps, not zeros. Supports minimum contributor `k`-suppression (with complementary suppression and template-enforced signal titles on `k` sites) and per-rule alert triggers (`metric`, `metric_stale`, `signal`) with episode tracking. `dossier demo` includes a metrics site (`?site=quillmark`). See `docs/metrics.md` and `examples/metrics/`.
+
+### Privacy
+
+- **Server-side privacy ceiling**: the collector now enforces each native site's `persist` mode regardless of what a client sends. `persist=none` forces cookieless IDs and drops replay; `persist=link` permits persistent native visits only through a registered link or an already linked session.
+- **GPC and DNT at the collector**: `Sec-GPC` and `DNT` headers now drop native analytics and replay at the collector by default (`respect_privacy_signals !== false`). Opted-in chat capture still accepts messages for the inbox.
+- **Active-session UTC midnight continuity**: cookieless sessions (native and relay) can continue across UTC midnight under yesterday's visitor ID only while yesterday's salt is available and the session was active less than 30 minutes ago. Once that session expires, the next visit gets today's visitor ID; network hashes always rotate at midnight. Relay salt providers now receive requests for yesterday's UTC day.
+- **Error scrubbing**: common email addresses, JWTs, long tokens, IP literals and URL query/fragment values are scrubbed from `js_error` messages in both the tracker and ingest (browser, relay and server).
+
+### Upgrading
+
+- **Run `dossier migrate` before deploying** (adds migrations 20 to 23: `site_read_tokens`, `metric_points`, `metric_sources`, `metric_batches`, `signals`, `signal_transitions`, `metric_alert_state`).
+- **Pre-release 0.6 metrics databases**: databases created from pre-release 0.6 branches that applied earlier versions of the metrics migrations are unsupported and must be recreated before running 0.6.0.
+- **Existing 0.5.x sites**: sites with neither `preset` nor `modules` keep 0.5.1 behavior (all modules available; `metrics` activates automatically if the site defines metrics, signal kinds or boards).
+- **Native privacy behavior changes**: `dossier migrate` and `dossier doctor` (`site.<id>.upgrade.privacy`) report which of the 0.6 privacy enforcements apply to each native site:
+  - `persist=none` now forces native analytics to be cookieless and disables replay.
+  - `persist=link` now permits persistent native visits only through a registered link.
+  - GPC and DNT now drop native analytics and replay at the collector by default (opted-in chat still accepts messages). Set `respect_privacy_signals=false` per site only if you need the previous behavior.
+
+### Agent kit
+
+- **Published JSON Schemas** in `schemas/` (`dossier schema <name>`): `site-config`, `site-settings`, `metrics`, `signal-kinds`, `boards`, `metric-points`, `signals`, generated from the same definitions the server validates writes with.
+- **Agent-grade CLI**: `init --preset`, `validate`, `site apply --file [--dry-run]`, `site show`, `site key`, `site token --read`, `doctor [--offline] [--page-url]`, `verify [--in-process]`, `retention`, `presets` and `migrate --json`. Agent commands return one JSON object on stdout, stable exit codes (`0` ok, `1` failed, `2` invalid input, `3` environment not ready), and a `fix` on failure.
+- **Embedded local database**: `DATABASE_URL=pglite:<dir>` works across every CLI command for local trials and tests (one process at a time; `verify` runs in-process on PGlite).
+- **Docs in the package**: `skills/dossier/SKILL.md`, `llms.txt`, `docs/*.md`, `docs/recipes/` (one walkthrough per preset) and `examples/` ship in the npm package. `docs/design/friction-0.6.md` logs the 0.6 integration friction and resolutions.
+
+### Fixes
+
+- Fixed the UI build on Windows by spawning npm through `npm_execpath`.
+- Metrics and signals ingest now accept the server key in `X-Dossier-Key` alongside `Authorization: Bearer`, matching relay, server events and messages.
+- The tracker now detects a `<meta name="dossier:status" content="404">` tag added by a lazily rendered route after init.
+- Embed: exported `supportedViews` for feature detection, exported `READ_TOKEN_ROUTES` from the package for host proxies, and rendered a labeled `<section>` instead of a second `<main>` landmark.
+- `serve`, `demo`, `migrate`, `prune`, `token` and `notify-test` now print usage on `--help` instead of running.
+- `doctor` preserves ports on site hosts and accepts `--page-url` (`DOSSIER_PAGE_URL`) to probe exact page URLs for CORS and CSP.
+- `dossier metrics|signals|boards` now accept `--flag=value` and reject unknown flags before touching the database; metric documents accept `$schema` (not stored); board ids and labels colliding with built-in tabs are refused.
+
 ## 0.5.1
 
 - Added an optional analytics dashboard with hourly and daily charts, audience filters, section attention, named actions and linked visit histories. Inbox and Outreach can be switched independently.

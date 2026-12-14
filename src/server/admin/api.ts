@@ -2,7 +2,7 @@ import type { DossierConfig } from '../config.js';
 import { ACTION_TYPES, collapseActions, countActions, type ActionEvent } from './actions.js';
 import type { Db } from '../db.js';
 import { getSettings } from '../retention.js';
-import type { Site } from '../sites.js';
+import { loadSites, moduleOn, type Site } from '../sites.js';
 import {
   buildPeople,
   loadLinks,
@@ -55,7 +55,8 @@ export async function overview(db: Db, config: DossierConfig, opts: ViewScope & 
     [opts.days, opts.siteId],
   );
   // Outreach links (one per send) live on the Prospects view, not in this list.
-  const { rows: outreach } = await db.query<{ link_id: string }>(
+  const site = (await loadSites(db)).find((s) => s.id === opts.siteId);
+  const { rows: outreach } = site && !moduleOn(site, 'outreach') ? { rows: [] as Array<{ link_id: string }> } : await db.query<{ link_id: string }>(
     `SELECT DISTINCT link_id FROM sends WHERE site_id = $1 AND link_id IS NOT NULL`,
     [opts.siteId],
   );
@@ -283,7 +284,7 @@ export async function settings(db: Db, config: DossierConfig, site: Site) {
   const { rows } = await db.query<Record<string, unknown>>(
     `SELECT (SELECT COUNT(*)::int FROM visitors WHERE site_id = $1) AS visitors, (SELECT COUNT(*)::int FROM sessions WHERE site_id = $1) AS sessions,
             (SELECT COUNT(*)::int FROM events WHERE site_id = $1) AS events,
-            (SELECT COALESCE(SUM(bytes), 0)::bigint FROM replay_events WHERE site_id = $1) AS replay_bytes`,
+            ${moduleOn(site, 'replay') ? '(SELECT COALESCE(SUM(bytes), 0)::bigint FROM replay_events WHERE site_id = $1)' : '0::bigint'} AS replay_bytes`,
     [site.id],
   );
   return {

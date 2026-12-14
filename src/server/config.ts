@@ -15,6 +15,8 @@ export type DossierConfig = {
   allowLocalhost: boolean;
   replayMaxBytesPerSession: number;
   maxEventsPerSession: number;
+  /** Relay requests per server key per minute in this process. */
+  relayRateLimit: number;
   /** How much of each IP address is stored. Cookieless visits never store more than `truncated`. */
   ipStorage: IpStorage;
   /** Where link notifications are posted. Empty disables notifications. */
@@ -108,6 +110,7 @@ export function getConfig(env: NodeJS.ProcessEnv = process.env): DossierConfig {
     allowLocalhost: bool(env.DOSSIER_ALLOW_LOCALHOST, !production),
     replayMaxBytesPerSession: Math.floor(num(env.DOSSIER_REPLAY_MAX_MB, 5, 0.1, 100) * 1024 * 1024),
     maxEventsPerSession: num(env.DOSSIER_MAX_EVENTS_PER_SESSION, 5000, 100, 100_000),
+    relayRateLimit: Math.floor(num(env.DOSSIER_RELAY_RATE_LIMIT, 6000, 1, 100_000)),
     ipStorage: ipStorage(env.DOSSIER_IP_STORAGE),
     notifyUrls: String(env.DOSSIER_NOTIFY_URL ?? '')
       .split(/[\s,]+/)

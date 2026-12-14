@@ -1,26 +1,100 @@
 # Dossier
 
-Self-hosted, first-party website analytics with a lightweight outreach CRM.
+Self-hosted, first-party web analytics on your own Postgres, with opt-in modules, presets, and privacy modes enforced on the server.
 
-Dossier answers questions that aggregate analytics tools don't: which organization visited, whether it was a real person, what they read, and what to do next about it. It runs on your own server and Postgres database, and nothing leaves your infrastructure unless you turn on an integration.
+Dossier runs on your own infrastructure and stores nothing with third parties unless you turn on an integration. Start with a single preset for your kind of site: every capability you do not enable stays invisible (no tab, no extra tracker bytes, no hot-path queries, and 404 on its routes). Your coding agent can install, configure and verify it end to end from the shipped skill, JSON Schemas and `--json` CLI.
 
-Dossier grows by being carved against real sites one at a time and generalized back as opt-in modules, so each site gets what it needs and none of what it doesn't, and so a site owner's coding agent can install and tailor it unaided. The direction and the rules every version keeps are in [docs/design/thesis.md](docs/design/thesis.md).
+| Preset | Fits | Privacy defaults | Modules enabled |
+| --- | --- | --- | --- |
+| `personal` | Personal or portfolio site sending named links (`?to=<tag>`) | `persist=link` (cookieless until a registered link is opened) | none |
+| `business` | Company site with forms, chat, leads or outreach | `persist=none`, `ip_storage=truncated` | `outreach`, `inbox`, `alerts` |
+| `product` | Product with a backend and signed-in users on the same origin | `ingest=relay`, `persist=none`, `ip_storage=none` | `relay`, `embed`, `metrics` |
+| `analytics` | Visit analytics only | Instance defaults | none |
 
-## What it does
+Every site gets core visit analytics: pages, sources, conversions, heading or explicit section dwell, Web Vitals, script errors, 404s, deploy markers, visit quality classification (likely humans by default), previous-period comparisons, and multi-site isolation in one instance.
 
-- **Site analytics.** Visits, pages, sources, conversions, sections read, Web Vitals, errors and 404s, with a comparison against the previous period. Visits are grouped into stories per person or organization, not only counted.
-- **Visit quality.** Every visit gets a tier (bot, automated, datacenter, email scanner, foreign, no signal, bounced, light, engaged, converted) with the evidence behind it. Views default to likely humans. Network intelligence classifies hosting, VPN and cloud networks from public, refreshable lists.
-- **Inbox.** Form submissions and chat transcripts posted by your backend (or captured by the tracker), joined to the visit that produced them, with delivery status.
-- **Outreach tracking.** Waves of emails, per-recipient link codes (`?o=<code>`), prospects, and attribution of later visits to the prospect they most likely came from. Ground truth (sent, replied, call booked) is kept separate from inferred numbers (visits, matches).
-- **CRM.** Prospect state (stage, next step, who you are waiting on) with an append-only event history, written through the CLI or the admin API. An optional Attio integration can import and sync lists.
-- **Today.** A ranked task list: replies to answer, inbox messages, prospects who came back, sends that are due, pages worth fixing. Task state is shared by the team.
-- **Alerts.** Per-site rules for new messages, prospect visits and target organizations, delivered to Discord, ntfy or a webhook, with shadow mode for trying rules safely.
-- **Deploy tracking.** Record production deploys and see whether a change helped the pages it touched.
-- **Several sites per instance**, each with its own hosts, settings, data and server key.
+Dossier grows by carving general mechanisms against real sites and keeping domain knowledge in each site's configuration. See [docs/design/thesis.md](docs/design/thesis.md).
 
-The dashboard is a React app served at the admin path (`/api/admin`). The previous dashboard remains available at `?ui=classic`.
+## Presets
 
-## Quickstart with Docker Compose
+A preset applies a bundle of modules, site-setting defaults, dashboard flags and a starter tracker snippet in one setting:
+
+```bash
+npx dossier init --preset business --site my-site --host www.example.com --json
+npx dossier presets                  # compare all presets
+npx dossier presets product --json   # settings, dashboard flags and snippet
+```
+
+Every part stays overridable. Stored site settings win over preset defaults, `modules` switches individual modules on or off (`dossier site set my-site 'modules={"replay":true,"alerts":false}'`), and `relay` always follows `ingest=relay|browser`. Sites with neither `preset` nor `modules` keep 0.5.1 behavior when upgrading. See [docs/presets.md](docs/presets.md).
+
+## Privacy modes
+
+The operator picks the privacy mode per site, and the collector enforces it regardless of what a browser or integration sends:
+
+- **Cookieless (`persist=none`).** Nothing is written to cookies, localStorage or sessionStorage (except an explicit opt-out). Visits are grouped by a daily salted hash (`cl_`/`cs_`); an active session can continue across UTC midnight for up to 30 minutes while yesterday's salt exists, and salts older than yesterday are deleted. IPs are stored at most truncated (`/24`, `/48`) or not at all (`ip_storage=none`). No identity graph, reverse DNS or third-party IP lookups.
+- **Named links (`persist=link`).** Anonymous visitors are handled identically to `persist=none`. Only visitors who arrive through a link registered on the site (`?to=<tag>`) keep an identifier in the browser so you can see when they return.
+- **Tracked (`persist=localStorage` or `cookie`).** Persistent first-party identifiers across days, with optional session replay and fingerprinting.
+- **Relay (`ingest=relay`).** The browser posts only to your own backend (`initDossier({ transport })`), which drops signed-in traffic and forwards eligible public-page visits with `@trevor050/dossier/relay` using a host-owned daily salt. Raw IPs and prefixes are never stored by Dossier; browser collection, replay, fingerprinting and chat capture are refused at the collector. Path allow/deny rules are enforced on every ingest kind.
+- **Aggregate metrics (`metrics` module).** Backends push bucketed numbers and host-authored signals with no visitor rows. Counts of people can require a minimum contributor threshold (`k`) with complementary suppression within each response (see [docs/metrics.md](docs/metrics.md) for the threat model).
+
+Global Privacy Control (`Sec-GPC`) and Do Not Track (`DNT`) are honored by default for analytics and replay (at the tracker and the collector). `?dossier=off` opts any browser out. Error messages are scrubbed for emails, tokens, IP literals and URL parameters before storage. Retention is configurable per instance, and any person, email address or conversation can be deleted completely.
+
+You are the operator: disclosure and compliance with the rules that apply to you are your responsibility. Exact storage per mode is documented in [docs/privacy.md](docs/privacy.md).
+
+## Modules
+
+Every module is opt-in per site. When a module is off, its dashboard tabs are hidden, its admin and ingest routes answer `404`, hot-path analytics queries never touch its tables, and optional tracker features (`forms`, `vitals`, `errors`, `chat`) load as lazy chunks only when enabled.
+
+| Module | What it does | Turn it on | When it is off |
+| --- | --- | --- | --- |
+| `relay` | Collects public-page visits through your backend (`@trevor050/dossier/relay`) with host-owned salts and path allow/deny rules. | `preset=product` or `ingest=relay` | Standard browser collection. |
+| `embed` | Issues site-scoped `dsr_` read tokens so `@trevor050/dossier/embed` can mount Dossier's analytics inside another app in a shadow root. | `preset=product` or `modules={"embed":true}` | Read-token requests answer 404. |
+| `metrics` | Ingests backend aggregate metrics (`?kind=metrics`) and signals (`?kind=signals`), renders custom boards next to analytics, and adds metric/signal alert triggers. | `preset=product` or `modules={"metrics":true}` | Ingest, read routes and CLI define/set refuse or 404; no Boards tab; board code is never downloaded; no metric queries. |
+| `inbox` | Stores delivered form submissions (`?kind=message`) and optional browser chat lines (`?kind=chat`), joined to the visit that produced them, with delivery status. | `preset=business` or `modules={"inbox":true}` | No Inbox tab; inbox routes and both ingest kinds answer 404. |
+| `outreach` | Tracks outreach waves, per-recipient links, prospect attribution (ground truth separate from inferred matches), native append-only CRM, Today tasks and optional Attio sync. | `preset=business` or `modules={"outreach":true}` | Outreach tabs hidden (Today too when `inbox` is off); routes 404; site analytics skips outreach tables. |
+| `alerts` | Evaluates per-site rules for inbox, prospect, target-organization, metric and signal moments, with dedupe, throttle, shadow mode and Discord/ntfy/webhook delivery. | `preset=business` or `modules={"alerts":true}` | Rules are never evaluated; alert routes answer 404. |
+| `replay` | Captures masked session replays (`?kind=replay`) with an on-demand recorder chunk (tracked visitors only). | `modules={"replay":true}` | Replay ingest, recorder asset and replay routes answer 404; session queries skip replay lookups. |
+
+Tracker size is budgeted in CI (`npm run size`): a first page load fetches about 8.8 KB gzipped for `personal`/`analytics`, 9.8 KB for `product`, and 10.2 KB for `business`.
+
+## Install with an agent
+
+Hand the shipped skill to your coding agent:
+
+```text
+Install Dossier on this site. Follow node_modules/@trevor050/dossier/skills/dossier/SKILL.md
+(or https://github.com/trevor050/dossier/blob/main/skills/dossier/SKILL.md before installing).
+```
+
+The skill is a step-by-step decision procedure: inspect the stack, pick a preset and hosting, map forms, server events and product metrics into config, validate offline against the JSON Schemas in `schemas/`, apply, deploy, and prove the install with `dossier doctor` and `dossier verify`.
+
+The agent-facing CLI commands (`init`, `migrate`, `validate`, `schema`, `site`, `doctor`, `verify`, `retention`) are non-interactive, idempotent, accept `--json`, and return stable exit codes (`0` ok, `1` failed, `2` invalid input, `3` environment not ready) with a `fix` field on failure. `llms.txt` indexes the docs, and [docs/recipes/](docs/recipes/) has a complete walkthrough for each preset.
+
+By hand, the same flow is:
+
+```bash
+npx dossier init --preset business --site my-site --host www.example.com
+npx dossier validate dossier/*.json
+npx dossier migrate && npx dossier site apply --file dossier/site.json
+npx dossier doctor --site my-site && npx dossier verify --site my-site
+```
+
+## Self-hosting
+
+Dossier runs anywhere Node 20.19+ and Postgres 14+ run. The React dashboard is served at `/api/admin` (the previous dashboard remains at `?ui=classic`).
+
+### Local trial (no Postgres)
+
+Try the dashboard on synthetic data (including a metrics site at `?site=quillmark`):
+
+```bash
+npm install
+npm run demo        # http://localhost:8787/api/admin, sample site at http://localhost:8787/
+```
+
+Or run every CLI command and `dossier serve` against an embedded local database with `DATABASE_URL=pglite:./.dossier/db` (one process at a time).
+
+### Docker Compose
 
 ```bash
 git clone https://github.com/trevor050/dossier && cd dossier
@@ -29,52 +103,19 @@ export POSTGRES_PASSWORD=$(openssl rand -hex 16)
 docker compose up -d
 ```
 
-This starts Postgres 17 and Dossier, applies migrations, and listens on `127.0.0.1:8787`. Open `http://localhost:8787/api/admin` and sign in with the admin token. Put a reverse proxy or a tunnel in front of it to reach it from your sites; behind Cloudflare, add `--trust-proxy cf-connecting-ip` to the command in `docker-compose.yml`.
+Starts Postgres 17 and Dossier (`serve --migrate`) on `127.0.0.1:8787`. Put a reverse proxy or Cloudflare Tunnel in front of it; behind Cloudflare, add `--trust-proxy cf-connecting-ip`. Register a site with `docker compose run --rm dossier site add my-site --name "My Site" --hosts www.example.com`.
 
-Register the site the tracker will run on:
+### Other deployments
 
-```bash
-docker compose run --rm dossier site add my-site --name "My Site" --hosts www.example.com
-```
+- **Plain Node**: `npx dossier migrate && npx dossier serve --port 8787 --trust-proxy x-forwarded-for`.
+- **Vercel + Neon**: `npx dossier init --preset personal --site my-site --host www.example.com --vercel` adds `api/collect.ts` and `api/admin.ts`.
+- **Isolated relay instance (Cloud Run + Cloud SQL)**: deploy the `Dockerfile` with `--no-allow-unauthenticated` so only your host backend invokes Dossier (Google ID token in `Authorization`, site key in `X-Dossier-Key`).
 
-To try it with sample data and no database:
+See [docs/self-host.md](docs/self-host.md) and [docs/setup.md](docs/setup.md).
 
-```bash
-npm install
-npm run demo        # http://localhost:8787/api/admin, sample site at http://localhost:8787/
-```
+## Add the tracker and backend calls
 
-Other ways to run it (plain Node with `npx dossier serve`, Vercel functions, Cloudflare Tunnel and Access) are covered in [docs/self-host.md](docs/self-host.md) and [docs/setup.md](docs/setup.md).
-
-## Analytics dashboard
-
-Set `DOSSIER_DASHBOARD_PRESET=analytics` to open a traffic report with Inbox and Outreach off. The original `full` preset remains the default. Override either module with `DOSSIER_DASHBOARD_INBOX` or `DOSSIER_DASHBOARD_OUTREACH` (`true` or `false`). These switches change navigation and presentation only. They do not change collection or API permissions.
-
-For an embedded dashboard, pass the defaults to the admin handler. Explicit options take precedence over environment flags. Site settings override default labels and time zone.
-
-```ts
-import { createAdminHandler } from '@trevor050/dossier/server';
-
-export const admin = createAdminHandler({
-  dashboard: {
-    preset: 'analytics',
-    name: 'Example journal',
-    defaultRange: '30d',
-    timezone: 'Europe/London',
-    actions: ['article_opened', 'subscribed'],
-    labels: { 'event:article_opened': 'Article opened' },
-    subjects: { article_opened: { atlas: 'An atlas of tides' } },
-  },
-});
-```
-
-Send `track('article_opened', { subject: 'atlas' })` from the tracker. Use stable public codes. The report splits an action on a page by subject only when all its codes have configured titles. Omit `actions` to discover custom events automatically. An empty array hides them from the report. Choose `today`, `7d`, `30d`, `90d` or `all` for the initial range.
-
-Use **All traffic** to narrow Overview, Audience and Engagement by source, campaign, location, network or device. Select a chart point, row or hour to inspect the visits behind it. Hours use the site time zone. The previous period ends at the same local time and appears only when tracking covers it. People counts are estimates based on distinct visitor IDs. Network names indicate where traffic came from and do not establish an employer. The filtered visits list explains exclusions.
-
-## Add the tracker
-
-Serve the collector from your own domain (proxy a path to Dossier) and add:
+Serve the collector from your own domain (or proxy a path to Dossier) and add the snippet printed by `npx dossier site show <site> --json`:
 
 ```html
 <script defer src="/api/collect" data-persist="none"></script>
@@ -89,94 +130,54 @@ export const dossier = initDossier({ persist: 'none' });
 dossier.track('contact_submitted', { form: 'contact' });
 ```
 
-Useful attributes and options: `data-persist` (`none`, `link` or `localStorage`), `data-link-params` (for example `o` for outreach codes), `data-vitals`, `data-errors`, `data-forms`, `data-opt-out-params`. The full list is in [docs/setup.md](docs/setup.md#client-options).
+Backends authenticate with the site's server key (`npx dossier site key my-site`) in `Authorization: Bearer <key>` or `X-Dossier-Key`:
 
-Backends post server-side events and inbox messages with the site's server key (`dossier site key my-site`):
-
-```bash
-curl -X POST "https://dossier.example.com/api/collect?kind=server" \
-  -H "Authorization: Bearer $DOSSIER_SERVER_KEY" -H 'Content-Type: application/json' \
-  --data '{"events":[{"name":"contact_submitted","page":"/contact"}]}'
-```
-
-See [docs/inbox.md](docs/inbox.md) for `?kind=message` (forms and chats).
+- `?kind=server`: server-side events (`contact_submitted`, payments, bookings), joined to the visitor's session when possible.
+- `?kind=message`: delivered form submissions and chat lines for the [inbox](docs/inbox.md).
+- `?kind=relay`: cookieless public-page visits forwarded through `@trevor050/dossier/relay` ([docs/relay.md](docs/relay.md)).
+- `?kind=metrics` and `?kind=signals`: aggregate metrics and timeline signals for [boards](docs/metrics.md).
 
 ## Configuration
 
-Environment variables configure the instance; per-site settings (`dossier site set <site> key=value`) override them for one site.
+Environment variables configure the instance; per-site settings (`dossier site set <site> key=value` or `dossier site apply --file dossier/site.json`) override them per site.
 
 | Variable | Purpose |
 | --- | --- |
-| `DATABASE_URL` | Postgres connection string (required). |
-| `DOSSIER_ADMIN_TOKEN` | Dashboard and admin API token, 16+ characters. `npx dossier token` makes one. |
-| `DOSSIER_AUTH` | `token` (default) or `cloudflare-access`, with `DOSSIER_CF_TEAM_DOMAIN`, `DOSSIER_CF_AUD` and optionally `DOSSIER_ADMIN_EMAILS`. |
-| `DOSSIER_ALLOWED_HOSTS` | Hosts of the `default` site. Other sites keep their hosts in the sites table. |
+| `DATABASE_URL` | Postgres connection string (or `pglite:<dir>` locally). |
+| `DOSSIER_ADMIN_TOKEN` | Dashboard and admin API token, 16+ characters (`npx dossier token`). |
+| `DOSSIER_AUTH` | `token` (default) or `cloudflare-access`, with `DOSSIER_CF_TEAM_DOMAIN`, `DOSSIER_CF_AUD` and optional `DOSSIER_ADMIN_EMAILS`. |
+| `DOSSIER_ALLOWED_HOSTS` | Hosts of the `default` site. Other sites keep their hosts in the database. |
 | `DOSSIER_DEFAULT_SITE` | Site the dashboard opens on. |
-| `DOSSIER_TRUST_PROXY` | Header that carries the client IP behind your proxy (for example `cf-connecting-ip`). |
+| `DOSSIER_TRUST_PROXY` | Header carrying the client IP behind your proxy (for example `cf-connecting-ip`). |
 | `DOSSIER_IP_STORAGE` | `full`, `truncated` or `none`. |
-| `DOSSIER_GOALS` | Events that count as conversions, `event:Label,...`. |
-| `DOSSIER_PUBLIC_URL` | Public dashboard URL, used in notifications. |
-| `DOSSIER_NOTIFY_URL` | ntfy, Discord, Slack or webhook URL for link notifications. |
-| `DOSSIER_ALERTS` | `on`, `shadow` or `off` for alert rules. Channel URLs and tokens come from `DOSSIER_ALERT_*` variables. |
+| `DOSSIER_PUBLIC_URL` | Public dashboard URL, used in notifications and `doctor`. |
+| `DOSSIER_NOTIFY_URL` | ntfy, Discord, Slack or webhook URL for named-link notifications. |
+| `DOSSIER_ALERTS` | `on`, `shadow` or `off` for alert rules (`DOSSIER_ALERT_*` holds channel URLs/tokens). |
 | `DOSSIER_ASN_DATA` | Path to the local ASN table built by `dossier enrich build-asn`. |
-| `IPINFO_TOKEN` | Optional IPinfo enrichment. |
-| `ATTIO_API_KEY`, `DOSSIER_ATTIO` | Optional Attio integration; `DOSSIER_ATTIO=off` disables it in a process. |
+| `IPINFO_TOKEN`, `ATTIO_API_KEY` | Optional third-party integrations (`DOSSIER_ATTIO=off` disables Attio per process). |
 
-Common site settings:
+Common site settings: `preset`, `modules`, `ingest`, `persist`, `ip_storage`, `respect_privacy_signals`, `paths`, `timezone`, `goals`, `funnels`, `page_groups`, `labels`, `brand_logo`, `brand_accent`, `staff_hosts`, `chat_capture`. Full reference in [docs/setup.md](docs/setup.md) and `npx dossier schema site-settings`.
 
-| Setting | Purpose |
-| --- | --- |
-| `timezone` | Day boundaries and "today" for the site. |
-| `goals`, `funnels`, `page_groups`, `labels` | What counts as a conversion, funnel steps, page grouping and display labels. |
-| `brand_logo`, `brand_accent` | Logo and accent color in the dashboard. |
-| `team_members`, `task_owners`, `team_emails` | The team, which teammate owns each task kind, and email-to-teammate mapping. |
-| `target_segments`, `target_words`, `home_countries` | Which visiting organizations count as target buyers. |
-| `link_params`, `campaign_pages`, `own_domains`, `home_region`, `non_cold_arms` | Outreach attribution. See [docs/outreach.md](docs/outreach.md). |
-| `staff_hosts` | Hosts only your team opens; networks that open them are treated as team traffic. |
-| `chat_capture` | Accept chat lines captured by the tracker. |
+## Docs
 
-Every variable and setting is documented in [docs/setup.md](docs/setup.md).
-
-## CRM from the command line and API
-
-Prospect state is written with JSON on stdin (or `--file`) and recorded in an append-only history:
-
-```bash
-echo '{"email":"pat@example.com","wave":"Wave 1","name":"Pat Example","org":"Example Org","stage":"Sent","sent_at":"2026-12-11T15:00:00Z"}' \
-  | npx dossier crm upsert --site my-site --actor me
-echo '{"email":"pat@example.com","wave":"Wave 1","stage":"Replied","next_step":"Send proposal","waiting_on":"Us"}' \
-  | npx dossier crm set --site my-site --actor me
-echo '{"email":"pat@example.com","wave":"Wave 1","text":"Proposal sent."}' \
-  | npx dossier crm note --site my-site --actor me
-```
-
-The same bodies can be posted to the admin API (`POST /api/admin?site=my-site&api=prospect.upsert|prospect.set|prospect.note`) with the admin token or a Cloudflare Access session. Outreach manifests are imported with `dossier outreach import`. Attio lists can be imported, synced and diffed with `dossier crm import-attio-snapshot`, `crm sync attio` and `crm diff-attio`. See [docs/outreach.md](docs/outreach.md).
-
-Other commands: `site`, `links`, `inbox`, `outreach`, `deploys`, `networks`, `alerts`, `import`, `migrate`, `prune`. Run `npx dossier --help`.
-
-## Privacy
-
-Dossier is first-party: the tracker is served from your domain, data goes to your database, and third parties are contacted only for integrations you enable (IP enrichment, notifications, Attio).
-
-- **Cookieless by choice.** With `persist: 'none'` nothing is written to the visitor's device; visits are grouped by a salted daily hash whose salt is deleted after a day. `persist: 'link'` stores an id only for visitors who arrived through a link you sent. Full tracking (`localStorage`) is available for sites that want it.
-- **IP addresses** can be stored in full, truncated (`/24`, `/48`) or not at all. Cookieless visits are always stored truncated at most.
-- **Global Privacy Control and Do Not Track** are honored by default. `?dossier=off` opts a browser out.
-- **Retention** is configurable per site, and a person or organization can be deleted with everything derived from it.
-- Outreach attribution is inference, labeled with its confidence and evidence. It is not identification.
-
-You are the operator: disclosure and compliance with the rules that apply to you are your responsibility. What each mode stores is listed in [docs/privacy.md](docs/privacy.md).
+- **Start here**: [Agent skill](skills/dossier/SKILL.md) · [llms.txt](llms.txt) · [Presets and modules](docs/presets.md) · [Privacy](docs/privacy.md)
+- **Recipes**: [Personal site](docs/recipes/personal-site.md) · [Business site](docs/recipes/business-site.md) · [Product with a backend](docs/recipes/product.md)
+- **Modules**: [Relay sites](docs/relay.md) · [Embedding](docs/embed.md) · [Metrics, signals and boards](docs/metrics.md) · [Inbox](docs/inbox.md) · [Alerts](docs/alerts.md) · [Outreach and CRM](docs/outreach.md)
+- **Operations and reference**: [Setup and tracker options](docs/setup.md) · [Self-hosting](docs/self-host.md) · [Identity graph](docs/identity.md) · [Network sources](docs/network-sources.md) · [JSON Schemas](schemas/)
+- **Design**: [Thesis](docs/design/thesis.md) · [Carving process](docs/design/carving.md)
 
 ## Development
 
 ```bash
 npm install
-npm run build        # tracker, dashboards, TypeScript
-npm test             # vitest; integration tests run against PGlite
+npm run build        # tracker, dashboards, embed, TypeScript, JSON Schemas
+npm test             # vitest (PGlite integration + consumer contract tests)
 npm run typecheck
+npm run size         # per-preset tracker size budgets
 npm run demo
 ```
 
-The React dashboard lives in `ui/` (its own package; `npm run dev:fixtures` there serves synthetic data). Set `DOSSIER_TEST_PG` to also run the Postgres-specific tests against a real database. Migrations are append-only.
+The React dashboard and embed kit live in `ui/` (separate package; `npm run dev:fixtures` serves synthetic data). Set `DOSSIER_TEST_PG` to also run the Postgres-specific tests against a real database. Migrations are append-only.
 
 ## License
 

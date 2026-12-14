@@ -15,7 +15,7 @@ import {
   weekdays,
   type Pulse,
 } from '../lib/pulse';
-import { href, patchQuery, useRoute } from '../lib/route';
+import { go, href, patchQuery, useRoute } from '../lib/route';
 import type { Range } from '../lib/types';
 import { StoryList } from './Site';
 import '../analytics.css';
@@ -89,7 +89,7 @@ function Ranking({ title, first, second, third, lines, empty, limit = 8, control
   );
 }
 
-function Reach({ data, range, dimension }: { dimension?: Dimension } & Report) {
+export function Reach({ data, range, dimension }: { dimension?: Dimension } & Report) {
   const visitsUrl = useDrilldown();
   const [picked, pick] = useState<Dimension>('sources');
   const active = dimension ?? picked;
@@ -131,7 +131,7 @@ function Reach({ data, range, dimension }: { dimension?: Dimension } & Report) {
   );
 }
 
-function Pages({ data, range }: { data: Pulse; range: Range }) {
+export function Pages({ data, range }: { data: Pulse; range: Range }) {
   const visitsUrl = useDrilldown();
   const [sort, change] = useState('views');
   const rows = data.pages.slice();
@@ -163,7 +163,7 @@ function Pages({ data, range }: { data: Pulse; range: Range }) {
   );
 }
 
-function Engagement({ data, range, full = false }: Report & { full?: boolean }) {
+export function Engagement({ data, range, full = false }: Report & { full?: boolean }) {
   const visitsUrl = useDrilldown();
   const label = (path: string) => data.pages.find((p) => p.path === path)?.label || pageLabel(path);
   const actions = data.actions;
@@ -220,7 +220,7 @@ function Engagement({ data, range, full = false }: Report & { full?: boolean }) 
   );
 }
 
-function Quality({ data, range }: Report) {
+export function Quality({ data, range }: Report) {
   const visitsUrl = useDrilldown();
   const q = data.quality;
   return (
@@ -503,7 +503,7 @@ export function VisitorLog({ range }: { range: Range }) {
           role="search"
           onSubmit={(e) => {
             e.preventDefault();
-            location.hash = hrefFor({ q: String(new FormData(e.currentTarget).get('q') || '').trim() });
+            go(hrefFor({ q: String(new FormData(e.currentTarget).get('q') || '').trim() }));
           }}
         >
           <Search size={15} />

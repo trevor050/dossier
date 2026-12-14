@@ -1,6 +1,9 @@
 import { invalidateDashboard } from './dashboard/cache.js';
 import type { Db } from './db.js';
 import { nodeFp, nodeIpUa, nodeScid, nodeVid } from './identity.js';
+import type { ModuleName } from '../presets.js';
+import { loadSites, moduleOn } from './sites.js';
+import { METRIC_LIMITS } from './metrics/ingest.js';
 
 export type Settings = {
   retention_human_days: number;
@@ -14,7 +17,8 @@ export const DEFAULT_SETTINGS: Settings = {
   retention_replay_days: 30,
 };
 
-const BOUNDS: Record<keyof Settings, [number, number]> = {
+/** Allowed range per retention setting (days). The CLI and the dashboard both validate with it. */
+export const RETENTION_BOUNDS: Record<keyof Settings, readonly [number, number]> = {
   retention_human_days: [1, 3650],
   retention_bot_days: [1, 365],
   retention_replay_days: [1, 365],
@@ -23,7 +27,7 @@ const BOUNDS: Record<keyof Settings, [number, number]> = {
 function bounded(key: keyof Settings, value: unknown, fallback: number): number {
   const n = typeof value === 'number' ? value : typeof value === 'string' ? Number(value) : NaN;
   if (!Number.isFinite(n)) return fallback;
-  const [min, max] = BOUNDS[key];
+  const [min, max] = RETENTION_BOUNDS[key];
   return Math.max(min, Math.min(max, Math.trunc(n)));
 }
 
@@ -74,12 +78,36 @@ async function count(db: Db, sql: string, params: unknown[]): Promise<number> {
   return Number(rows[0]?.n ?? 0);
 }
 
+export type PruneOptions = {
+  /**
+   * Also clean the tables of modules that are off for every site (rows left from when they were
+   * on). Background passes leave those tables untouched; explicit prunes (`dossier prune`, the
+   * admin prune action) set this.
+   */
+  offModules?: boolean;
+};
+
+/** Whether any site of the instance has `module` on (cached site list). Unknown sites = assume on. */
+async function moduleUsed(db: Db): Promise<(m: ModuleName) => boolean> {
+  try {
+    const sites = await loadSites(db);
+    return (m) => sites.some((s) => moduleOn(s, m));
+  } catch {
+    return () => true;
+  }
+}
+
 /**
  * Delete everything older than the configured retention windows. `batch` bounds
- * the work so it can run opportunistically inside a request.
+ * the work so it can run opportunistically inside a request. A module's tables are only
+ * touched when some site has the module on, unless `offModules` is set.
  */
-export async function pruneExpired(db: Db, settings: Settings, batch = 1000): Promise<PruneResult> {
-  await db.query(`DELETE FROM task_state WHERE (site_id,task_id) IN (SELECT site_id,task_id FROM task_state WHERE last_seen_at<NOW()-INTERVAL '30 days' LIMIT $1)`,[batch]);
+export async function pruneExpired(db: Db, settings: Settings, batch = 1000, opts: PruneOptions = {}): Promise<PruneResult> {
+  const used = opts.offModules ? () => true : await moduleUsed(db);
+  // Today's tasks exist only with outreach or the inbox.
+  if (used('outreach') || used('inbox')) {
+    await db.query(`DELETE FROM task_state WHERE (site_id,task_id) IN (SELECT site_id,task_id FROM task_state WHERE last_seen_at<NOW()-INTERVAL '30 days' LIMIT $1)`,[batch]);
+  }
   const sessions =
     (await count(
       db,
@@ -105,7 +133,7 @@ export async function pruneExpired(db: Db, settings: Settings, batch = 1000): Pr
     [settings.retention_human_days, batch],
   );
 
-  const replay_chunks = await count(
+  const replay_chunks = !used('replay') ? 0 : await count(
     db,
     `DELETE FROM replay_events WHERE id IN (
        SELECT id FROM replay_events WHERE ts < NOW() - ($1::int * INTERVAL '1 day') ORDER BY id LIMIT $2)`,
@@ -136,6 +164,17 @@ export async function pruneExpired(db: Db, settings: Settings, batch = 1000): Pr
       db,
       `DELETE FROM ${table} WHERE COALESCE(fetched_at, error_at, NOW()) < NOW() - INTERVAL '30 days'`,
       [],
+    );
+  }
+
+  // Metrics: points, signals, their transition log and alert state are kept until deleted
+  // (`dossier metrics delete`, `dossier signals delete`); only expired idempotency keys of `add`
+  // batches go here, and only when some site uses the module.
+  if (used('metrics')) {
+    await db.query(
+      `DELETE FROM metric_batches WHERE (site_id, idem_key) IN (
+         SELECT site_id, idem_key FROM metric_batches WHERE created_at < NOW() - make_interval(days => $1::int) LIMIT $2)`,
+      [METRIC_LIMITS.idempotencyDays, batch],
     );
   }
 

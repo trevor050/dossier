@@ -1,9 +1,10 @@
-import { createPgDb, databaseUrl, type Db } from '../server/db.js';
+import { openDb } from './common.js';
+import { databaseUrl, type Db } from '../server/db.js';
 import { assertSchemaReady } from '../server/migrations.js';
 import { installPreset, presetFor, PRESETS } from '../server/alerts/defaults.js';
 import { detectMoments } from '../server/alerts/detect.js';
 import { listDeliveries, loadRules, ruleMoments, runAlerts, saveRule, testRule } from '../server/alerts/engine.js';
-import { getSite } from '../server/sites.js';
+import { getSite, moduleOffMessage } from '../server/sites.js';
 
 const HELP = `Usage: dossier alerts <command> --site <id>
 
@@ -67,7 +68,7 @@ export async function alertsCommand(argv: string[]): Promise<void> {
   }
   const url = databaseUrl();
   if (!url) fail('Set DATABASE_URL.');
-  const db: Db = createPgDb(url);
+  const db: Db = await openDb(url);
   try {
     await assertSchemaReady(db);
     if (cmd === 'run') {
@@ -78,6 +79,8 @@ export async function alertsCommand(argv: string[]): Promise<void> {
     const siteId = str('site') ?? 'default';
     const site = await getSite(db, siteId);
     if (!site) fail(`unknown site ${siteId}`);
+    const off = moduleOffMessage(site, 'alerts');
+    if (off) fail(off);
     switch (cmd) {
       case 'list': {
         const rules = await loadRules(db, siteId);

@@ -193,6 +193,47 @@ describe('persistence modes', () => {
     expect(sent[0]!.body.cookieless).toBe(true);
   });
 
+  it('sends transport payloads and beacon intent without network or storage writes by default', async () => {
+    const transport = vi.fn(async (_body: string, _meta: { beacon: boolean }) => ({ ok: true }));
+    const beacon = vi.fn(() => true);
+    setNavigator({ sendBeacon: beacon });
+    setUrl('/pilot');
+    const writes = await writesDuring(async () => {
+      handle = initDossier({ transport, replay: 1, fingerprint: true, chatCapture: true, sections: false });
+      handle.chat({ event: 'message', text: 'private chat text' });
+      await handle.flush();
+      window.dispatchEvent(new Event('pagehide'));
+      handle.stop();
+      handle = null;
+    });
+    expect(writes).toEqual([]);
+    expect(sent).toEqual([]);
+    expect(beacon).not.toHaveBeenCalled();
+    expect(document.querySelector('script[src*="asset="]')).toBeNull();
+    expect(transport.mock.calls[0]?.[1]).toEqual({ beacon: false });
+    expect(transport.mock.calls.some(([, meta]) => meta.beacon)).toBe(true);
+    expect(JSON.parse(transport.mock.calls[0]![0])).toMatchObject({ page: '/pilot', cookieless: true });
+    expect(transport.mock.calls.some(([body]) => body.includes('private chat text'))).toBe(false);
+  });
+
+  it('keeps an explicit link or cookie transport cookieless even after a successful link answer', async () => {
+    const transport = vi.fn(async (_body: string) => ({ ok: true, json: { link: true } }));
+    for (const persist of ['link', 'cookie'] as const) {
+      setUrl('/?to=recruiter');
+      const writes = await writesDuring(async () => {
+        handle = initDossier({ transport, persist, sections: false });
+        await handle.flush();
+        handle.stop();
+        handle = null;
+      });
+      expect(writes).toEqual([]);
+      const body = JSON.parse(transport.mock.calls.at(-1)![0]);
+      expect(body).toMatchObject({ cookieless: true });
+      expect(body.link_pending).toBeUndefined();
+    }
+    expect(sent).toEqual([]);
+  });
+
   it("persist: 'link' keeps the visitor of a named link, on this and later visits", async () => {
     setUrl('/?to=recruiter');
     let first: Record<string, unknown> = {};

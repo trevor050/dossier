@@ -8,6 +8,7 @@ Dossier runs anywhere Node 20.19+ and Postgres 14+ run. `dossier serve` is the w
 - [Client IPs behind a proxy](#client-ips-behind-a-proxy)
 - [Same-origin proxying](#same-origin-proxying)
 - [Cloudflare Access](#cloudflare-access)
+- [Isolated instances for relay sites](#isolated-instances-for-relay-sites)
 - [Operations](#operations)
 
 ## Docker Compose with Postgres
@@ -112,12 +113,28 @@ Signing in through Access also marks your network as a [team network](setup.md#t
 
 With `DOSSIER_AUTH=cloudflare-access` alone, the admin token is ignored and the sign-in form is disabled. Keep `token,cloudflare-access` if you want CLI access through the admin API (`dossier links` with `DOSSIER_PUBLIC_URL`), or use the CLI with `DATABASE_URL` instead.
 
+## Isolated instances for relay sites
+
+Put the collector on an address reachable only by the host’s telemetry backend. Give the backend the relay site’s server key and use an HTTPS URL on the private network. The browser uses the host’s existing telemetry endpoint. See [Relay sites](relay.md) for the configuration and wire format.
+
+For a Cloud Run deployment that requires IAM, grant the telemetry backend’s service account `roles/run.invoker` on the Dossier service. Send a Google ID token for the service URL in `Authorization: Bearer <Google ID token>` and the site’s `dsk_` key in `X-Dossier-Key`. This works for relay events, server events, and backend messages. [Relay SDK setup for Cloud Run](relay.md#invoke-a-cloud-run-service-that-requires-iam) · [Cloud Run service-to-service authentication](https://docs.cloud.google.com/run/docs/authenticating/service-to-service)
+
+Keep the admin API private for embedding hosts and issue each site a read token. If humans use the standalone dashboard, protect that entry point with Cloudflare Access. The host backend must have a path to Dossier that accepts its read token without a browser Access login. For admin reads through Cloud Run IAM, send the Google bearer in `X-Serverless-Authorization` and the `dsr_` bearer in `Authorization`. [Cloud Run ID token headers](https://docs.cloud.google.com/run/docs/authenticating/service-to-service)
+
 ## Operations
 
 - **Health.** `GET /api/health` (any prefix) answers 200 with `{"ok":true,"status":"ok","schema":5}` when the database answers and the schema is current, and 503 with `database_unreachable`, `migrations_pending` or `shutting_down` otherwise.
 - **Shutdown.** On SIGTERM or SIGINT the server stops accepting connections, reports 503 on health, finishes in-flight requests and pending notifications and closes the database pool, all within 10 seconds, then exits 0. A second signal exits immediately.
 - **Logs.** JSON lines (`time`, `level`, `msg`, fields) when stdout is not a terminal or `DOSSIER_LOG_FORMAT=json`. Errors are rate limited per kind. `DOSSIER_LOG_REQUESTS=1` adds one line per request with method, path, status and duration; IPs, query strings and bodies are never logged.
-- **Retention.** The server prunes expired data a minute after start and then every `DOSSIER_RETENTION_INTERVAL_MIN` minutes (default 60), in bounded batches, using the retention settings from the dashboard. `npx dossier prune` does the same once.
+- **Retention.** The server prunes expired data a minute after start and then every `DOSSIER_RETENTION_INTERVAL_MIN` minutes (default 60), in bounded batches, using the retention settings. `npx dossier prune` does the same once. The settings cover the whole instance (every site), and are set in the dashboard or with `dossier retention --human-days N --bot-days N --replay-days N [--json]` (no options prints them):
+
+  | Key | Range (days) | Default | Deletes |
+  |---|---|---|---|
+  | `retention_human_days` | 1-3650 | 365 | Human visits, their events and unattached server events |
+  | `retention_bot_days` | 1-365 | 30 | Visits classified as bots |
+  | `retention_replay_days` | 1-365 | 30 | Session replay chunks |
+
+  Inbox messages, metric points and signals are never pruned by retention (delete them with `dossier inbox rm`, `dossier metrics delete` and `dossier signals delete`).
 - **Upgrades.** Pull the new image (or install the new version) and restart; `serve --migrate` applies new migrations first. Without `--migrate`, run `dossier migrate` before starting the new version; the old version keeps working on the migrated schema meanwhile. On large databases use `dossier migrate --concurrently` (or `serve --migrate --concurrently`) so index builds do not block writes.
 - **Backups.** Everything is in Postgres. `pg_dump` the database; restoring it restores Dossier.
 - **Resources.** The server is one Node process; 512 MB is plenty for small sites. Postgres connections are limited by `DOSSIER_DB_POOL_MAX` (default 3).

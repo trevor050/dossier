@@ -1,6 +1,8 @@
-import { createHash } from 'node:crypto';
+import { hashNetwork, networkOf } from './cookieless-ids.js';
 import { dailySalt, existingSalt, NETWORK_SALT_SCOPE, utcDay } from './cookieless.js';
 import type { Db } from './db.js';
+
+export { hashNetwork, networkOf } from './cookieless-ids.js';
 
 /**
  * Daily network hashes and team networks
@@ -17,39 +19,6 @@ import type { Db } from './db.js';
  * be recognized on every other site of the instance for the rest of that UTC day.
  * It is never used to join visitors across sites.
  */
-
-/** The part of an address that identifies a network. Null when it does not parse. */
-export function networkOf(ip: string): string | null {
-  const v = ip.trim().toLowerCase();
-  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(v)) return v.split('.').every((n) => Number(n) <= 255) ? v : null;
-  if (!v.includes(':')) return null;
-  const groups = expandV6(v);
-  return groups ? `${groups.slice(0, 4).join(':')}::/64` : null;
-}
-
-function expandV6(ip: string): string[] | null {
-  let v = ip;
-  const zone = v.indexOf('%');
-  if (zone >= 0) v = v.slice(0, zone);
-  const v4 = /(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(v);
-  if (v4) {
-    const [a, b, c, d] = v4.slice(1).map(Number) as [number, number, number, number];
-    v = `${v.slice(0, v4.index)}${((a << 8) | b).toString(16)}:${((c << 8) | d).toString(16)}`;
-  }
-  const halves = v.split('::');
-  if (halves.length > 2) return null;
-  const head = halves[0] ? halves[0].split(':') : [];
-  const tail = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
-  const missing = 8 - head.length - tail.length;
-  if (halves.length === 1 ? missing !== 0 : missing < 1) return null;
-  const all = [...head, ...Array<string>(halves.length === 2 ? missing : 0).fill('0'), ...tail];
-  if (!all.every((g) => /^[0-9a-f]{1,4}$/.test(g))) return null;
-  return all.map((g) => parseInt(g, 16).toString(16));
-}
-
-export function hashNetwork(salt: string, network: string): string {
-  return `nh_${createHash('sha256').update(`${salt}\u0000${network}`).digest('base64url').slice(0, 22)}`;
-}
 
 /** Today's (UTC) network hash for an IP, creating the day's salt when needed. */
 export async function networkHash(db: Db, ip: string | null, now = new Date()): Promise<string | null> {

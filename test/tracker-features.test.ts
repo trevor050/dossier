@@ -104,6 +104,7 @@ describe('vitals', () => {
   it('sends LCP, INP, CLS, FCP and TTFB once per page load, when the page is first hidden', async () => {
     setUrl('/pricing');
     start({ vitals: true });
+    await vi.dynamicImportSettled(); // the vitals module loads lazily; its observers exist once it has
     FakeObserver.emit('paint', [{ name: 'first-contentful-paint', startTime: 410.6 }]);
     FakeObserver.emit('largest-contentful-paint', [{ startTime: 900 }, { startTime: 1250.2 }]);
     FakeObserver.emit('layout-shift', [
@@ -152,6 +153,15 @@ describe('vitals', () => {
 describe('errors', () => {
   const fire = (message: string, filename = '', lineno = 0) =>
     window.dispatchEvent(new ErrorEvent('error', { message, filename, lineno, colno: 7 }));
+
+  it('scrubs errors before sending and groups reports by their sanitized message', async () => {
+    start();
+    fire('Failed for alice@example.test from 192.0.2.5', 'https://cdn.example/app.js?token=secret', 3);
+    fire('Failed for bob@example.test from 192.0.2.6', 'https://cdn.example/app.js?token=other', 3);
+    await handle!.flush();
+    expect(events('js_error')).toHaveLength(1);
+    expect(events('js_error')[0]!.data).toEqual({ message: 'Failed for [email] from [ip]', source: 'https://cdn.example/app.js', line: 3, col: 7 });
+  });
 
   it('reports message and file:line without the query, deduped and capped at 5 per page', async () => {
     start();
@@ -214,6 +224,16 @@ describe('notFound', () => {
     vi.advanceTimersByTime(200);
     await handle!.flush();
     expect(events('not_found').map((e) => e.data)).toEqual([{ path: '/client/missing', referrer: 'internal' }]);
+  });
+
+  it('on a hard load, picks up a meta a lazy 404 route adds after init', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+    setUrl('/lazy/missing');
+    start();
+    document.head.insertAdjacentHTML('beforeend', '<meta name="dossier:status" content="404">');
+    vi.advanceTimersByTime(1100);
+    await handle!.flush();
+    expect(events('not_found').map((e) => e.data)).toEqual([{ path: '/lazy/missing' }]);
   });
 
   it('leaves out the referrer for a direct visit', async () => {

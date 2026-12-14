@@ -25,6 +25,23 @@ jobs:
       - run: npm run typecheck
       - run: npm test
 
+  contracts:
+    # Consumer contract tests (one per reference install shape) and the tracker size budget per preset.
+    # Both also run inside `npm test` above; this job names them so a failure says which contract broke.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+      - name: Consumer contracts (personal, business, product)
+        run: npx vitest run test/consumers test/presets.test.ts test/tracker-modules.test.ts
+      - name: Tracker size budget per preset (gzip)
+        run: node scripts/tracker-size.mjs
+
   postgres:
     # Same migrations and API against a real Postgres server, not just PGlite.
     runs-on: ubuntu-latest

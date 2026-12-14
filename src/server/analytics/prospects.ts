@@ -1,6 +1,6 @@
 import type { Db } from '../db.js';
 import { outreachModel, type OutreachModel } from '../outreach/model.js';
-import type { Site } from '../sites.js';
+import { moduleOn, type Site } from '../sites.js';
 
 /**
  * Prospect lens
@@ -47,6 +47,7 @@ export function lensOf(model: OutreachModel): ProspectLens {
 
 /** The site's prospect lens; empty (and no model built) for a site without outreach sends. */
 export async function prospectLens(db: Db, site: Site): Promise<ProspectLens> {
+  if (!moduleOn(site, 'outreach')) return EMPTY_LENS;
   const { rows } = await db.query<{ any: boolean }>(`SELECT EXISTS (SELECT 1 FROM sends WHERE site_id = $1) AS any`, [site.id]);
   if (!rows[0]?.any) return EMPTY_LENS;
   return lensOf(await outreachModel(db, site));

@@ -11,7 +11,7 @@ describe('task UI concurrent patches',()=>{
   const bundle=await build({entryPoints:['ui/src/lib/local.ts'],bundle:true,format:'cjs',platform:'node',write:false,plugins:[{name:'ui-test',setup(b){
    b.onResolve({filter:/^\.\/api$/},()=>({path:'api',namespace:'mock'}));
    b.onResolve({filter:/^react$/},()=>({path:'react',namespace:'mock'}));
-   b.onLoad({filter:/.*/,namespace:'mock'},({path})=>({contents:path==='api'?`export const fixtureMode='off'; const BASE='/api/admin',SITE='test'; class ApiError extends Error{}; ${post}`:'export function useSyncExternalStore(sub,get){return get();}',loader:'ts'}));
+   b.onLoad({filter:/.*/,namespace:'mock'},({path})=>({contents:path==='api'?`export const fixtureMode='off'; const __DOSSIER_EMBED__=false,base=()=>'/api/admin',SITE='test'; class ApiError extends Error{}; ${post}`:'export function useSyncExternalStore(sub,get){return get();}',loader:'ts'}));
   }}]});
   const module={exports:{} as Record<string,any>};
   const exports=module.exports;

@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "boards": [
+    {
+      "id": "readers",
+      "label": "Readers",
+      "description": "Readers, listeners and subscribers.",
+      "panels": [
+        { "type": "stat", "metric": "newsletter_subscribers", "agg": "last" },
+        { "type": "stat", "metric": "newsletter_signups" },
+        { "type": "stat", "metric": "email_open_rate", "agg": "last", "thresholds": { "warn": 30, "critical": 20, "direction": "below" } },
+        { "type": "line", "metric": "newsletter_subscribers", "span": 2, "kinds": ["issue", "publish"] },
+        { "type": "breakdown", "metric": "newsletter_signups", "by": "source" },
+        { "type": "stacked", "metric": "podcast_downloads", "by": "show", "span": 2 },
+        { "type": "signals", "kinds": ["publish", "issue"], "title": "Published" },
+        { "type": "analytics", "query": "analytics.pulse", "block": "pages" },
+        { "type": "analytics", "query": "analytics.pulse", "block": "sources" },
+        { "type": "analytics", "query": "analytics.pulse", "block": "engagement" }
+      ]
+    },
+    {
+      "id": "money",
+      "label": "Revenue and costs",
+      "panels": [
+        { "type": "stat", "metric": "member_revenue_usd" },
+        { "type": "stat", "metric": "cdn_egress_bytes" },
+        { "type": "stat", "metric": "newsletter_unsubscribes", "note": "Days with fewer than 5 are withheld." },
+        { "type": "bar", "metric": "member_revenue_usd", "span": 2 },
+        { "type": "line", "metric": "build_time_ms", "agg": "max", "title": "Slowest build", "kinds": ["deploy"] },
+        { "type": "table", "metric": "member_revenue_usd", "span": 3 }
+      ]
+    }
+  ]
+}

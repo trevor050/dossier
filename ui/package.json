@@ -1,12 +1,13 @@
 {
   "name": "dossier-ui",
   "private": true,
-  "version": "0.5.1",
+  "version": "0.6.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "dev:fixtures": "VITE_FIXTURES=1 vite",
     "build": "tsc -b && vite build",
+    "build:embed": "vite build -c vite.embed.config.ts",
     "typecheck": "tsc -b --noEmit",
     "preview": "vite preview"
   },

@@ -3,7 +3,7 @@ import { invalidateDashboard } from '../dashboard/cache.js';
 import type { HomeRegion, Prospect, RollupBy, Send } from '../../outreach/index.js';
 import { parseArmSegments, sendKey, units } from '../../outreach/index.js';
 import type { Db } from '../db.js';
-import type { Site } from '../sites.js';
+import { moduleOn, type Site } from '../sites.js';
 import { DEFAULT_CONVERSION_EVENTS, loadOutreachEvents, loadSessions, type DossierEvent, type SessionInfo } from './adapter.js';
 import {
   ACCOUNT_KINDS,
@@ -154,7 +154,9 @@ export async function buildOutreachModel({ db, site, now = Date.now() }: BuildIn
   const target = targetMatcher(settings.target_words);
   const senderCheckPage = settings.sender_check_page ? pagePath(settings.sender_check_page) : null;
   const since = new Date(now - LOOKBACK_DAYS * 86_400_000);
-  const [sends,sessions]=await Promise.all([listSends(db,site.id),loadSessions(db,site.id,since)]);
+  // Outreach off for the site: an empty model, without reading sends or any visit.
+  const off = !moduleOn(site, 'outreach');
+  const [sends,sessions]: [SendRow[], Map<string, SessionInfo>] = off ? [[], new Map()] : await Promise.all([listSends(db,site.id),loadSessions(db,site.id,since)]);
   const campaignPages = listSetting(settings.campaign_pages);
   if (senderCheckPage && !campaignPages.includes(senderCheckPage)) campaignPages.push(senderCheckPage);
   const book = bookFromSends(sends, {
@@ -174,7 +176,7 @@ export async function buildOutreachModel({ db, site, now = Date.now() }: BuildIn
 
   const linkParams = listSetting(settings.link_params);
   const conversionEvents = settings.conversion_events ? listSetting(settings.conversion_events) : DEFAULT_CONVERSION_EVENTS;
-  const events = await loadOutreachEvents(db, site.id, sessions, { since, conversionEvents, linkParams });
+  const events = off ? [] : await loadOutreachEvents(db, site.id, sessions, { since, conversionEvents, linkParams });
 
   // Recognition: a browser that keeps its ids (not cookieless) and arrived through prospects'
   // links, with the first time per prospect. The resolver abstains when there is more than one.

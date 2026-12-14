@@ -15,7 +15,7 @@ describe('parseCollect', () => {
 
   it('rejects oversized batches and drops malformed events', () => {
     const many = Array.from({ length: LIMITS.eventsPerRequest + 1 }, () => ({ type: 'click' }));
-    expect(parseCollect({ ...base, events: many })).toEqual({ ok: false, error: 'too many events' });
+    expect(parseCollect({ ...base, events: many })).toEqual({ ok: false, error: 'too many events', detail: 'events_limit' });
     const r = parseCollect({ ...base, events: [{ type: 'ok_event' }, { type: '<script>' }, { type: 5 }, null, 'x'] }, NOW);
     expect(r.ok && r.value.events.map((e) => e.type)).toEqual(['ok_event']);
   });

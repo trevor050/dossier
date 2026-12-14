@@ -1,6 +1,6 @@
 # Alerts
 
-Dossier can ping Discord, ntfy or any webhook when something worth a human's attention happens on a site: a form submission, a chat, a prospect opening their email link, someone checking that your cold email is real, a school district reading your pricing page.
+Dossier can ping Discord, ntfy or any webhook when something worth a human's attention happens on a site: a form submission, a chat, a prospect opening their email link, someone checking that your cold email is real, a target organization reading your pricing page, or a backend metric breaching a threshold.
 
 Alerts are **rules** per site. A rule says which moments it cares about (triggers), which of those count (conditions), where the message goes (actions), and how often it may speak (dedupe, throttle, aggregation). Every message a rule composes is written to a delivery log, including the ones it does not send.
 
@@ -49,6 +49,7 @@ npx dossier alerts set leads --live --site my-site
 | `server_event` | Any event of the listed types (`quote_*`) with the listed fields (`tier=enterprise`) | `event:<type>:<ts>:<sid>` |
 | `target_first_visit` | First visit from a target organization's network | `target:<org>` |
 | `account_return` | A target organization comes back on a new day | `account:<org>:<day>` |
+| `metric`, `metric_stale`, `signal` | A registered metric crosses a threshold, a producer goes silent, or a signal fires (requires the `metrics` module; see [metrics.md](metrics.md)) | per rule and episode/signal |
 
 Moments are grouped by **subject**: a prospect (`p:`), a target organization (`org:`), one visit (`sess:`), a network without a visit (`net:`), one form, one chat conversation. One message per subject per pass. Prospects are recognized by their link, by the network their link was used from that day, or by a match; target organizations by the site's `target_words` and `target_segments`. Mail security scanners (three links opened from one network within ten minutes, cloud networks, sub-second single-page visits) never count.
 
@@ -82,11 +83,11 @@ Actions name environment variables (they must start with `DOSSIER_ALERT_`). The 
 
 ## Dedupe, throttle, aggregation, retries
 
-- **Dedupe.** A rule handles each moment key once. Keys are claimed atomically before anything is sent, so two processes never both send. Keys are remembered `dedupe_days` (default 8).
+- **Dedupe.** A rule handles each moment key once. Keys are claimed atomically before anything is sent, so two processes never both send. Keys are remembered `dedupe_days` (default 8). Metric breaches and silences (`metric`, `metric_stale`) are conditions: a rule remembers handling one for as long as it holds, however long that is (see docs/metrics.md).
 - **Settle.** Visit moments wait `hold_seconds` (default 90) after the visit started, so a digest sees the whole visit.
 - **Throttle.** One message per subject per `throttle_minutes` (default 30). Moments that arrive in between are kept and go out with the subject's next message. Urgent and forced moments skip it.
 - **Quiet aggregation.** With `quiet_seconds`, a subject waits until it has been quiet that long (at most `quiet_max_seconds`) and then goes out as one message.
-- **Backfill.** A new rule records moments older than `backfill_minutes` (default 15) as handled without sending: no history flood.
+- **Backfill.** A new rule records moments older than `backfill_minutes` (default 15) as handled without sending: no history flood. Metric breaches and silences hold now and are never backfilled: a new rule sends the ones it observes.
 - **Retries.** Each channel is its own delivery. A failed one is retried alone after 1, 2, 4 ... 30 minutes (8 attempts; a 4xx other than 408/429 stops at once); one that succeeded is never sent again. Long Discord messages are split into pieces and a retry continues after the delivered ones. A retry checks the rule as it is at that moment: switched to shadow (or `DOSSIER_ALERTS=shadow`) turns it into a shadow entry, disabled or deleted cancels it. Stored errors are a fixed class (`HTTP 502`, `timeout`, `network error`) plus a short snippet with every part of the URL, topic and token removed.
 - **Concurrency.** The throttle check, the claim, the delivery rows and the subject's last-message time are written in one transaction, serialized per rule and subject (a Postgres advisory lock), so several processes never send two digests for one subject and a crash in between loses nothing.
 

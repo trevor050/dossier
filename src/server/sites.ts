@@ -3,6 +3,11 @@ import { parseGoals, type DossierConfig, type IpStorage, type NotifyFormat } fro
 import type { Db } from './db.js';
 import { hostFromUrl } from './http.js';
 import { safeEqual } from './security.js';
+import { checkSetting, settingErrorMessage, SETTING_KEYS, WHO_SEGMENTS } from '../schemas/site-settings.js';
+import { suggest } from '../schemas/validator.js';
+import { boardsOf, kindsOf, pinRegistry, registryOf, type BoardsDoc, type MetricsDoc, type SignalKindsDoc } from './metrics/registry.js';
+import type { PathPolicy } from './paths.js';
+import { presetFor, resolveModules, withPresetDefaults, type ModuleName, type Modules, type PresetName } from '../presets.js';
 
 /**
  * Sites
@@ -21,8 +26,18 @@ export const SITE_ID_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
 
 /** Per-site overrides. Every key is optional; unset keys fall back to the environment. */
 export type SiteSettings = {
+  /** Named bundle of modules, setting defaults, dashboard flags and tracker options (src/presets.ts). Unset = 0.5.1 behavior. */
+  preset?: PresetName;
+  /** Module switches over the preset (or over the 0.5.1 set when no preset): `{"replay": true, "alerts": false}`. */
+  modules?: Partial<Modules>;
   /** Mark every network that loads this site as a team network for the UTC day (e.g. a staff or demo host). */
   team?: boolean;
+  /** `relay`: events arrive only through the site's backend (`?kind=relay`); browser collection is refused. */
+  ingest?: 'browser' | 'relay';
+  /** Path allow/deny rules enforced for every ingest kind. */
+  paths?: PathPolicy;
+  /** Relay sites: accept inbox messages with personal fields. */
+  relay_messages?: boolean;
   ip_storage?: IpStorage;
   /** Same syntax as DOSSIER_GOALS: `name:Label,other`. */
   goals?: string;
@@ -31,8 +46,10 @@ export type SiteSettings = {
   notify_return_hours?: number;
   bot_threshold?: number;
   link_threshold?: number;
-  /** Stored for snippets and the tracker; the collector does not enforce them. */
+  /** Browser persistence ceiling, also enforced by the collector. */
   persist?: 'localStorage' | 'cookie' | 'none' | 'link';
+  /** Honor browser GPC and DNT signals (default true). */
+  respect_privacy_signals?: boolean;
   link_params?: string;
   opt_out_param?: string;
   sections?: string;
@@ -90,96 +107,17 @@ export type SiteSettings = {
   staff_hosts?: string;
   /** Extra words the dashboard writes in capitals when it turns paths and codes into labels (`faq,crm`), comma separated. */
   acronyms?: string;
+  /** Metrics module: the host's metric registry, signal kinds and boards (docs/metrics.md). Unset = module off. */
+  metrics?: MetricsDoc;
+  signal_kinds?: SignalKindsDoc;
+  boards?: BoardsDoc;
 };
 
-export const WHO_SEGMENT_KEYS = ['k12', 'gov', 'higher-ed', 'business', 'isp', 'mobile', 'hosting', 'unknown'] as const;
-
-function parseJson(v: unknown): unknown {
-  if (typeof v !== 'string') return v;
-  try {
-    return JSON.parse(v);
-  } catch {
-    return undefined;
-  }
-}
-
-function parseLabels(v: unknown): Record<string, string> | undefined {
-  const raw = parseJson(v);
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
-  const entries = Object.entries(raw as Record<string, unknown>).filter(
-    (e): e is [string, string] => typeof e[1] === 'string' && e[0].length <= 200 && e[1].trim().length > 0 && e[1].length <= 80,
-  );
-  return entries.length && entries.length <= 500 ? Object.fromEntries(entries.map(([k, l]) => [k, l.trim()])) : undefined;
-}
-
-function parsePageGroups(v: unknown): Array<{ label: string; match: string }> | undefined {
-  const raw = parseJson(v);
-  if (!Array.isArray(raw) || !raw.length || raw.length > 50) return undefined;
-  const out: Array<{ label: string; match: string }> = [];
-  for (const g of raw) {
-    if (!g || typeof g !== 'object') return undefined;
-    const { label, match } = g as Record<string, unknown>;
-    if (typeof label !== 'string' || !label.trim() || label.length > 60) return undefined;
-    if (typeof match !== 'string' || !/^\/[^\s]{0,200}$/.test(match)) return undefined;
-    out.push({ label: label.trim(), match });
-  }
-  return out;
-}
+export const WHO_SEGMENT_KEYS = WHO_SEGMENTS;
 
 /** A funnel step matches a page (exact path, or a prefix ending in `*`) or an event type. */
 export type FunnelStep = { label: string; page?: string; event?: string };
 export type FunnelDef = { name: string; steps: FunnelStep[] };
-
-const HEX_RE = /^#[0-9a-f]{6}$/i;
-const LOGO_DATA_RE = /^data:image\/(png|jpeg|gif|webp|svg\+xml);base64,[A-Za-z0-9+/=]+$/;
-
-function parseLogo(v: unknown): string | undefined {
-  if (typeof v !== 'string') return undefined;
-  const s = v.trim();
-  if (LOGO_DATA_RE.test(s)) return s.length <= 140_000 ? s : undefined;
-  return /^https:\/\/[^\s"'<>]{4,2000}$/i.test(s) ? s : undefined;
-}
-
-function parseTimezone(v: unknown): string | undefined {
-  if (typeof v !== 'string' || !/^[A-Za-z_]+(\/[A-Za-z0-9_+-]+){0,2}$/.test(v.trim())) return undefined;
-  try {
-    new Intl.DateTimeFormat('en-US', { timeZone: v.trim() });
-    return v.trim();
-  } catch {
-    return undefined;
-  }
-}
-
-/** Funnels arrive as JSON (from the CLI) or as an array; anything malformed is dropped whole. */
-export function parseFunnels(v: unknown): FunnelDef[] | undefined {
-  let raw = v;
-  if (typeof raw === 'string') {
-    try {
-      raw = JSON.parse(raw);
-    } catch {
-      return undefined;
-    }
-  }
-  if (!Array.isArray(raw) || !raw.length || raw.length > 10) return undefined;
-  const out: FunnelDef[] = [];
-  for (const f of raw) {
-    if (!f || typeof f !== 'object') return undefined;
-    const name = typeof f.name === 'string' ? f.name.trim().slice(0, 60) : '';
-    if (!name || !Array.isArray(f.steps) || f.steps.length < 2 || f.steps.length > 10) return undefined;
-    const steps: FunnelStep[] = [];
-    for (const st of f.steps as unknown[]) {
-      if (!st || typeof st !== 'object') return undefined;
-      const s = st as Record<string, unknown>;
-      const page = typeof s.page === 'string' && /^\/[^\s]{0,200}$/.test(s.page) ? s.page : undefined;
-      const event = typeof s.event === 'string' && /^[A-Za-z][A-Za-z0-9_:.-]{0,63}$/.test(s.event) ? s.event : undefined;
-      if (!page === !event) return undefined;
-      const label = typeof s.label === 'string' && s.label.trim() ? s.label.trim().slice(0, 60) : (page ?? event)!;
-      steps.push({ label, ...(page ? { page } : { event }) });
-    }
-    out.push({ name, steps });
-  }
-  return out;
-}
 
 export type Site = {
   id: string;
@@ -199,91 +137,36 @@ type SiteRow = {
   created_at: Date | string;
 };
 
-const SETTING_PARSERS: { [K in keyof SiteSettings]-?: (v: unknown) => SiteSettings[K] | undefined } = {
-  team: (v) => (typeof v === 'boolean' ? v : v === 'true' ? true : v === 'false' ? false : undefined),
-  ip_storage: (v) => (v === 'full' || v === 'truncated' || v === 'none' ? v : undefined),
-  goals: (v) => (typeof v === 'string' && parseGoals(v).length ? v : undefined),
-  notify_url: (v) =>
-    typeof v === 'string' && v.split(/[\s,]+/).filter(Boolean).every((u) => /^https?:\/\//i.test(u)) && v.trim() ? v.trim() : undefined,
-  notify_format: (v) => (v === 'json' || v === 'ntfy' || v === 'discord' || v === 'slack' ? v : undefined),
-  notify_return_hours: (v) => numberIn(v, 0, 24 * 365),
-  bot_threshold: (v) => numberIn(v, 1, 100),
-  link_threshold: (v) => numberIn(v, 0.05, 1),
-  persist: (v) => (v === 'localStorage' || v === 'cookie' || v === 'none' || v === 'link' ? v : undefined),
-  link_params: (v) => (typeof v === 'string' && /^[A-Za-z0-9_,-]{1,100}$/.test(v) ? v : undefined),
-  opt_out_param: (v) => (typeof v === 'string' && /^[A-Za-z0-9_-]{1,40}$/.test(v) ? v : undefined),
-  sections: (v) => (typeof v === 'string' && v.length <= 200 && v.trim() ? v.trim() : undefined),
-  brand_logo: parseLogo,
-  brand_accent: (v) => (typeof v === 'string' && HEX_RE.test(v.trim()) ? v.trim().toLowerCase() : undefined),
-  brand_accent_2: (v) => (typeof v === 'string' && HEX_RE.test(v.trim()) ? v.trim().toLowerCase() : undefined),
-  timezone: parseTimezone,
-  funnels: parseFunnels,
-  labels: parseLabels,
-  page_groups: parsePageGroups,
-  home_countries: (v) => {
-    if (typeof v !== 'string') return undefined;
-    const codes = v.split(',').map((x) => x.trim().toUpperCase()).filter(Boolean);
-    return codes.length && codes.length <= 50 && codes.every((c) => /^[A-Z]{2}$/.test(c)) ? codes.join(',') : undefined;
-  },
-  network_allow: (v) => {
-    if (typeof v !== 'string') return undefined;
-    const asns = v.split(',').map((x) => x.trim().replace(/^AS/i, '')).filter(Boolean);
-    return asns.length && asns.length <= 200 && asns.every((a) => /^\d{1,10}$/.test(a) && Number(a) > 0 && Number(a) <= 0xffffffff) ? asns.join(',') : undefined;
-  },
-  target_segments: (v) => {
-    if (typeof v !== 'string') return undefined;
-    const keys = v.split(',').map((x) => x.trim()).filter(Boolean);
-    return keys.length && keys.every((k) => (WHO_SEGMENT_KEYS as readonly string[]).includes(k)) ? keys.join(',') : undefined;
-  },
-  chat_capture: (v) => (typeof v === 'boolean' ? v : v === 'true' ? true : v === 'false' ? false : undefined),
-  sender_check_page: (v) => (typeof v === 'string' && /^\/[A-Za-z0-9_./-]{0,199}$/.test(v.trim()) ? v.trim() : undefined),
-  intent_pages: (v) =>
-    typeof v === 'string' && v.length <= 1000 && /^\s*\/[^,=\s]*(=\d{1,3})?(\s*,\s*\/[^,=\s]*(=\d{1,3})?)*\s*$/.test(v) ? v.trim() : undefined,
-  campaign_pages: (v) => (typeof v === 'string' && v.length <= 1000 && /^\s*\/[^,\s]*(\s*,\s*\/[^,\s]*)*\s*$/.test(v) ? v.trim() : undefined),
-  attio_next_step_attribute:(v)=>typeof v==='string'&&/^[a-zA-Z][a-zA-Z0-9_]{0,99}$/.test(v)?v:undefined,
-  attio_waiting_on_attribute:(v)=>typeof v==='string'&&/^[a-zA-Z][a-zA-Z0-9_]{0,99}$/.test(v)?v:undefined,
-  outreach_wait_business_days:(v)=>{const n=numberIn(v,1,60);return n!==undefined&&Number.isInteger(n)?n:undefined;},
-  team_members: (v) => typeof v==='string'&&v.length<=1000&&v.split(',').every(x=>x.trim()&&x.trim().length<=80)?v:undefined,
-  deploy_mapping:(v)=>{
-    const raw=parseJson(v) as SiteSettings['deploy_mapping'];
-    if(!raw||typeof raw!=='object')return undefined;
-    if(raw.ignore_titles&&(!Array.isArray(raw.ignore_titles)||raw.ignore_titles.length>100||raw.ignore_titles.some(x=>typeof x!=='string'||x.length>100)))return undefined;
-    if(raw.ignore_files&&(!Array.isArray(raw.ignore_files)||raw.ignore_files.length>100||raw.ignore_files.some(x=>typeof x!=='string'||x.length>200)))return undefined;
-    if(raw.file_pages&&(!Array.isArray(raw.file_pages)||raw.file_pages.length>100||raw.file_pages.some(x=>typeof x.prefix!=='string'||x.prefix.length>200||typeof x.page!=='string'||!/^\/|^site-wide$/.test(x.page))))return undefined;
-    return raw;
-  },
-  team_emails: (v) => {
-    const raw = parseJson(v);
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
-    const entries = Object.entries(raw);
-    if (!entries.length || entries.length > 50 || entries.some(([e, n]) => !e.includes('@') || e.length > 254 || typeof n !== 'string' || !n.trim() || n.length > 80)) return undefined;
-    return Object.fromEntries(entries.map(([e, n]) => [e.toLowerCase(), (n as string).trim()]));
-  },
-  task_owners: (v) => {
-    const raw = parseJson(v);
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
-    const entries = Object.entries(raw);
-    const keys = ['outreach','inbox','site','reply','scan','came_back','org_cluster','send_due','sender_check','site_fix','opportunity'];
-    if (!entries.length || entries.some(([k, o]) => !keys.includes(k) || typeof o!=='string' || !o.trim() || o.length>80)) return undefined;
-    return Object.fromEntries(entries) as Record<string, string>;
-  },
-  non_cold_arms: (v) => (typeof v === 'string' && v.trim() && v.length <= 1000 && !/[\n\r]/.test(v) ? v.trim() : undefined),
-  own_domains: (v) => (typeof v === 'string' && v.length <= 1000 && /^[a-z0-9.,\s-]+$/i.test(v) && v.trim() ? v.trim().toLowerCase() : undefined),
-  home_region: (v) => (typeof v === 'string' && /^[A-Za-z]{2}(:[^:,]{1,60}(\|[^:|,]{1,60})*)?$/.test(v.trim()) ? v.trim() : undefined),
-  arm_segments: (v) => (typeof v === 'string' && v.length <= 1000 && /^\s*[^:,\s]+\s*:\s*(school|town|business)\s*(,\s*[^:,\s]+\s*:\s*(school|town|business)\s*)*$/i.test(v) ? v.trim() : undefined),
-  k12_networks: (v) => (typeof v === 'string' && v.length <= 1000 && v.trim() && !/[\n\r]/.test(v) ? v.trim() : undefined),
-  target_words: (v) => (typeof v === 'string' && v.length <= 1000 && v.trim() ? v.trim() : undefined),
-  conversion_events: (v) => (typeof v === 'string' && /^[A-Za-z0-9_:.,\s-]{1,500}$/.test(v) && v.trim() ? v.trim() : undefined),
-  staff_hosts: (v) => (typeof v === 'string' && v.length <= 1000 && /^[a-z0-9.:,\s-]+$/i.test(v) && v.trim() ? v.trim().toLowerCase() : undefined),
-  acronyms: (v) => (typeof v === 'string' && v.length <= 1000 && /^[a-z0-9,\s-]+$/i.test(v) && v.trim() ? v.trim().toLowerCase() : undefined),
-};
+/** Every setting key, in the order of the schema table (`src/schemas/site-settings.ts`). */
+export const SITE_SETTING_KEYS = SETTING_KEYS;
 
-function numberIn(v: unknown, min: number, max: number): number | undefined {
-  const n = typeof v === 'number' ? v : typeof v === 'string' && v.trim() ? Number(v) : NaN;
-  return Number.isFinite(n) && n >= min && n <= max ? n : undefined;
+/** Versioned documents of the metrics module: kept as stored JSON unless a write replaces them. */
+const DOC_KEYS = ['metrics', 'signal_kinds', 'boards'] as const;
+
+/**
+ * Settings to store after applying `patch` to the stored JSON `raw`. Patched keys are validated;
+ * versioned documents the patch does not touch are kept exactly as stored (a document from a newer
+ * Dossier, which this version may not fully read, survives an unrelated change). A written metric
+ * registry has its metrics' time zones and grains pinned against the stored one, whatever path the
+ * write comes through.
+ */
+function nextSettings(raw: unknown, patch: Record<string, unknown>): Record<string, unknown> {
+  const stored = parseSiteSettings(raw);
+  const out: Record<string, unknown> = { ...stored };
+  const rawObj = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+  for (const k of DOC_KEYS) if (!Object.hasOwn(patch, k) && rawObj[k] !== undefined && rawObj[k] !== null) out[k] = rawObj[k];
+  for (const [k, v] of Object.entries(patch)) {
+    const [key, value] = validateSetting(k, v);
+    if (value === null) delete out[key];
+    else out[key] = value;
+  }
+  const doc = Object.hasOwn(patch, 'metrics') ? (out.metrics as MetricsDoc | undefined) : undefined;
+  if (doc) {
+    const tz = (typeof out.timezone === 'string' && out.timezone) || 'UTC';
+    out.metrics = { ...doc, metrics: pinRegistry(doc.metrics, registryOf({ settings: stored }), tz) };
+  }
+  return out;
 }
-
-export const SITE_SETTING_KEYS = Object.keys(SETTING_PARSERS) as Array<keyof SiteSettings>;
 
 /** The site's `staff_hosts`, normalized (empty when unset). */
 export function staffHosts(settings: SiteSettings): string[] {
@@ -295,22 +178,25 @@ export function parseSiteSettings(raw: unknown): SiteSettings {
   const out: Record<string, unknown> = {};
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
   for (const key of SITE_SETTING_KEYS) {
-    const v = SETTING_PARSERS[key]((raw as Record<string, unknown>)[key]);
-    if (v !== undefined) out[key] = v;
+    const v = (raw as Record<string, unknown>)[key];
+    if (v === undefined || v === null) continue;
+    const r = checkSetting(key, v, 'read');
+    if (r.ok) out[key] = r.value;
   }
   return out as SiteSettings;
 }
 
-/** Validate one `key=value` change. Throws with a readable message. `null` value removes the key. */
+/** Validate one `key=value` change against the settings schema. Throws with a readable message. `null` value removes the key. */
 export function validateSetting(key: string, value: unknown): [keyof SiteSettings, unknown] {
   if (!(SITE_SETTING_KEYS as string[]).includes(key)) {
-    throw new Error(`unknown setting "${key}". Known: ${SITE_SETTING_KEYS.join(', ')}`);
+    const hint = suggest(key, SITE_SETTING_KEYS);
+    throw new Error(`unknown setting "${key}"${hint ? ` (did you mean "${hint}"?)` : ''}. Known: ${SITE_SETTING_KEYS.join(', ')}`);
   }
   const k = key as keyof SiteSettings;
   if (value === null || value === '') return [k, null];
-  const parsed = SETTING_PARSERS[k](value);
-  if (parsed === undefined) throw new Error(`invalid value for ${key}: ${JSON.stringify(value)}`);
-  return [k, parsed];
+  const r = checkSetting(k, value, 'write');
+  if (!r.ok) throw new Error(settingErrorMessage(key, r.errors));
+  return [k, r.value];
 }
 
 /**
@@ -363,7 +249,8 @@ function toSite(r: SiteRow): Site {
     id: r.id,
     name: r.name,
     hosts: (r.hosts ?? []).map((h) => normalizeHost(h) ?? h.toLowerCase()),
-    settings: parseSiteSettings(r.settings),
+    // Preset defaults sit under the stored settings, so every reader sees the effective value.
+    settings: parseSiteSettings(withPresetDefaults(parseSiteSettings(r.settings))),
     hasServerKey: Boolean(r.server_key_hash),
     createdAt: r.created_at instanceof Date ? r.created_at.toISOString() : String(r.created_at),
   };
@@ -393,13 +280,48 @@ export async function getSite(db: Db, id: string): Promise<Site | null> {
   return (await loadSites(db)).find((s) => s.id === id) ?? null;
 }
 
+/**
+ * Which modules are on for this site (preset, then `modules`; no preset = 0.5.1 behavior). The
+ * metrics module of a site that sets it neither by preset nor by `modules` (a 0.5.1 site) is on
+ * only once the site defines metrics, signal kinds or boards: until then it has no routes, tab or
+ * queries, exactly as before the module existed.
+ */
+export function siteModules(site: Pick<Site, 'settings'>): Modules {
+  const modules = resolveModules(site.settings);
+  if (modules.metrics && !metricsSwitched(site)) modules.metrics = definesMetrics(site);
+  return modules;
+}
+
+const metricsSwitched = (site: Pick<Site, 'settings'>) => presetFor(site.settings.preset) !== undefined || site.settings.modules?.metrics !== undefined;
+const definesMetrics = (site: Pick<Site, 'settings'>) =>
+  Object.keys(registryOf(site)).length > 0 || Object.keys(kindsOf(site)).length > 0 || boardsOf(site).length > 0;
+
+/**
+ * Whether the site may define metrics, signal kinds and boards: its metrics switch (preset or
+ * `modules`; on for a 0.5.1 site), whether or not it has defined any yet.
+ */
+export function metricsAllowed(site: Pick<Site, 'settings'>): boolean {
+  return resolveModules(site.settings).metrics;
+}
+
+export function moduleOn(site: Pick<Site, 'settings'>, name: ModuleName): boolean {
+  return siteModules(site)[name];
+}
+
+/** Why a command cannot use module `name` on this site, with the fix; null when the module is on. */
+export function moduleOffMessage(site: Pick<Site, 'id' | 'settings'>, name: ModuleName): string | null {
+  if (moduleOn(site, name)) return null;
+  if (name === 'relay') return `site "${site.id}" does not use relay ingest. Turn it on with: dossier site set ${site.id} ingest=relay`;
+  return `the ${name} module is off for site "${site.id}" (preset ${site.settings.preset ?? 'none'}). Turn it on with: dossier site set ${site.id} 'modules={"${name}":true}'`;
+}
+
 /** The effective configuration for one site: its settings over the environment. */
 export function siteConfig(base: DossierConfig, site: Site | null): DossierConfig {
   if (!site) return base;
   const s = site.settings;
   return {
     ...base,
-    ...(s.ip_storage ? { ipStorage: s.ip_storage } : {}),
+    ...(s.ingest === 'relay' ? { ipStorage: 'none' as const } : s.ip_storage ? { ipStorage: s.ip_storage } : {}),
     ...(s.goals ? { goals: parseGoals(s.goals) } : {}),
     ...(s.notify_url ? { notifyUrls: s.notify_url.split(/[\s,]+/).filter((u) => /^https?:\/\//i.test(u)) } : {}),
     ...(s.notify_format ? { notifyFormat: s.notify_format } : {}),
@@ -471,11 +393,7 @@ export async function createSite(db: Db, input: { id: string; name?: string; hos
   const id = input.id.trim().toLowerCase();
   if (!SITE_ID_RE.test(id)) throw new Error('site id must be 1-40 lowercase letters, digits or dashes, starting with a letter or digit');
   const hosts = normalizeHosts(input.hosts ?? []);
-  const settings: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(input.settings ?? {})) {
-    const [key, value] = validateSetting(k, v);
-    if (value !== null) settings[key] = value;
-  }
+  const settings = nextSettings({}, input.settings ?? {});
   await assertHostsFree(db, id, hosts);
   const { rows } = await db.query<SiteRow>(
     `INSERT INTO sites (id, name, hosts, settings) VALUES ($1, $2, $3::text[], $4::jsonb)
@@ -510,12 +428,7 @@ export async function updateSite(db: Db, id: string, patch: SitePatch): Promise<
     hosts = hosts.filter((h) => !drop.has(h));
   }
   await assertHostsFree(db, id, hosts);
-  const settings: Record<string, unknown> = { ...parseSiteSettings(row.settings) };
-  for (const [k, v] of Object.entries(patch.settings ?? {})) {
-    const [key, value] = validateSetting(k, v);
-    if (value === null) delete settings[key];
-    else settings[key] = value;
-  }
+  const settings = nextSettings(row.settings, patch.settings ?? {});
   const { rows: updated } = await db.query<SiteRow>(
     `UPDATE sites SET name = $2, hosts = $3::text[], settings = $4::jsonb, updated_at = NOW() WHERE id = $1
      RETURNING id, name, hosts, settings, server_key_hash, created_at`,
@@ -577,7 +490,14 @@ export async function serverKeyInfo(db: Db, siteId: string): Promise<{ exists: b
   return { exists: Boolean(r.server_key_hash), createdAt: at ? (at instanceof Date ? at.toISOString() : String(at)) : null };
 }
 
-/** The site a bearer server key belongs to, or null. Compared by hash, in constant time. */
+/** A dedicated key takes precedence so Authorization can authenticate to the hosting service. */
+export function requestServerKey(req: Request): string | null {
+  const dedicated = req.headers.get('x-dossier-key');
+  if (dedicated !== null) return dedicated.trim() || null;
+  return /^bearer (.+)$/i.exec(req.headers.get('authorization') ?? '')?.[1]?.trim() || null;
+}
+
+/** The site a server key belongs to, or null. Compared by hash, in constant time. */
 export async function siteForServerKey(db: Db, key: string | null): Promise<Site | null> {
   if (!key || !key.startsWith(SERVER_KEY_PREFIX) || key.length > 200) return null;
   const hash = hashServerKey(key);
