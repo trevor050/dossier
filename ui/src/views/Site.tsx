@@ -1,5 +1,5 @@
-import { ChartNoAxesColumn, ChevronRight, Gauge, GitCommitHorizontal, ShieldCheck, TriangleAlert } from 'lucide-react';
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { ChartNoAxesColumn, ChevronLeft, ChevronRight, Gauge, GitCommitHorizontal, ShieldCheck, TriangleAlert } from 'lucide-react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { DailyBars } from '../components/DailyBars';
 import { VisitDetail, visitMeta } from '../components/VisitDetail';
 import { Empty, ErrorNote, ListSkeleton, Segmented, Skeleton, cx } from '../components/ui';
@@ -74,11 +74,6 @@ export function Site({ section, board }: { section: string | undefined; board?: 
   const sec = section === 'page' ? 'page' : section === 'raw' ? 'raw' : boardView !== 'fallback' ? 'board' : (sections.find((s) => s.id === section)?.id ?? 'overview');
   const lens: Lens = !analytics && sec !== 'board' && dashboard.outreach && route.query.get('lens') === 'target' ? 'target' : 'all';
   const boardId = typeof boardView === 'object' ? boardView.id : undefined;
-  const nav = useRef<HTMLElement>(null);
-  // Board tabs follow the built-in sections; on narrow screens keep the open one in view.
-  useEffect(() => {
-    if (boardId) nav.current?.querySelector('[aria-current="page"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-  }, [boardId, boards.length]);
   // Overview answers "how was this week"; page scorecards need more visits, so they default to 90 days.
   const selectedRange = route.query.get('r') as Range | null;
   const chosen = selectedRange && ['today','7d','30d','90d','all'].includes(selectedRange) ? selectedRange : null;
@@ -98,7 +93,7 @@ export function Site({ section, board }: { section: string | undefined; board?: 
   return (
     <div className={analytics ? "analytics-site" : undefined}>
       <div className="mb-6 flex flex-wrap items-center justify-between gap-3 border-b border-rule">
-        <nav ref={nav} aria-label="Site" className={cx('-mx-1 max-w-full gap-1 overflow-x-auto px-1 [scrollbar-width:none]', tabsInBar ? 'hidden md:flex' : 'flex')}>
+        <TabStrip className={tabsInBar ? 'hidden md:block' : undefined} current={`${sec}:${boardId ?? ''}:${boards.length}`}>
           {sections.map((s) => {
             const cur = sec === s.id || (sec === 'page' && s.id === 'pages');
             const Icon = SECTION_ICONS[s.id];
@@ -136,7 +131,7 @@ export function Site({ section, board }: { section: string | undefined; board?: 
               </a>
             );
           })}
-        </nav>
+        </TabStrip>
         <div className="flex flex-wrap items-center gap-2">
           {!analytics && sec !== 'board' && dashboard.outreach && <Segmented<Lens>
             label="Who"
@@ -204,6 +199,69 @@ export function Site({ section, board }: { section: string | undefined; board?: 
           </a>{' '}
           (sources, pages, speed).
         </p>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Site's section and board tabs: one row that scrolls sideways when the tabs outgrow it (many boards,
+ * narrow screens). Faded edges show there is more; on mouse devices arrow buttons page through it. The
+ * current tab is kept in view by scrolling the strip itself, never the page (an embed's host included).
+ */
+function TabStrip({ children, current, className }: { children: ReactNode; current: string; className?: string }) {
+  const nav = useRef<HTMLElement>(null);
+  const [edges, setEdges] = useState({ left: false, right: false });
+  const measure = useCallback(() => {
+    const el = nav.current;
+    if (!el) return;
+    const left = el.scrollLeft > 1;
+    const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
+    setEdges((e) => (e.left === left && e.right === right ? e : { left, right }));
+  }, []);
+  useEffect(() => {
+    const el = nav.current;
+    if (!el) return;
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [measure]);
+  useEffect(() => {
+    const el = nav.current;
+    const tab = el?.querySelector<HTMLElement>('[aria-current="page"]');
+    if (!el || !tab) return measure();
+    const pad = 40;
+    if (tab.offsetLeft - pad < el.scrollLeft) el.scrollLeft = Math.max(0, tab.offsetLeft - pad);
+    else if (tab.offsetLeft + tab.offsetWidth + pad > el.scrollLeft + el.clientWidth) el.scrollLeft = tab.offsetLeft + tab.offsetWidth + pad - el.clientWidth;
+    measure();
+  }, [current, measure]);
+  const page = (dir: 1 | -1) => nav.current?.scrollBy({ left: dir * nav.current.clientWidth * 0.75, behavior: 'smooth' });
+  const fade = 32;
+  const mask = edges.left || edges.right
+    ? `linear-gradient(to right, ${edges.left ? `transparent, #000 ${fade}px` : '#000'}, ${edges.right ? `#000 calc(100% - ${fade}px), transparent` : '#000'})`
+    : undefined;
+  const arrow = 'absolute top-1/2 z-10 hidden size-7 -translate-y-1/2 place-items-center rounded-full border border-rule bg-cotton text-muted shadow-[0_1px_2px_rgb(0_0_0/0.06)] transition-colors hover:text-ink pointer-fine:grid';
+  return (
+    <div className={cx('relative max-w-full shrink-0', className)}>
+      <nav
+        ref={nav}
+        aria-label="Site"
+        onScroll={measure}
+        className="-mx-1 flex gap-1 overflow-x-auto px-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        style={mask ? { maskImage: mask, WebkitMaskImage: mask } : undefined}
+      >
+        {children}
+      </nav>
+      {edges.left && (
+        <button type="button" tabIndex={-1} aria-hidden onClick={() => page(-1)} className={cx(arrow, '-left-2')}>
+          <ChevronLeft size={16} strokeWidth={1.75} />
+        </button>
+      )}
+      {edges.right && (
+        <button type="button" tabIndex={-1} aria-hidden onClick={() => page(1)} className={cx(arrow, '-right-2')}>
+          <ChevronRight size={16} strokeWidth={1.75} />
+        </button>
       )}
     </div>
   );

@@ -131,6 +131,27 @@ function describeSite(s: Site): string {
   ].join('\n');
 }
 
+/**
+ * What to do after `dossier site add`. Browser sites get the tracker tag; relay sites refuse browser
+ * collection, so they get the relay setup (server key for the host backend, `createRelay`, the browser
+ * `transport` hook) instead of a script tag that would never be accepted.
+ */
+export function nextSteps(site: Pick<Site, 'id' | 'hosts' | 'settings'>): string[] {
+  if (site.settings.ingest === 'relay') {
+    return [
+      `Relay site: browser collection is off. Events arrive only through ${site.hosts[0] ?? 'the host'}'s backend.`,
+      `Server key (for the host backend): dossier site key ${site.id}`,
+      `Backend: forward with createRelay() from @trevor050/dossier/relay. Browser: initDossier({ transport }) on public pages.`,
+      `Dashboard read token (optional, for embedding): dossier site token ${site.id} --read`,
+      `Guide: docs/relay.md. Check it end to end: DOSSIER_SERVER_KEY=<key> dossier verify --site ${site.id}`,
+    ];
+  }
+  return [
+    `Tracker: <script defer src="https://<dossier>/api/collect"></script> on ${site.hosts[0] ?? 'the site'}`,
+    `Server key: dossier site key ${site.id}`,
+  ];
+}
+
 export async function siteCommand(argv: string[]): Promise<void> {
   const [cmd, ...rest] = argv;
   if (!cmd || cmd === '--help' || cmd === 'help') {
@@ -154,8 +175,7 @@ export async function siteCommand(argv: string[]): Promise<void> {
         try {
           const site = await createSite(db, { id, name: str('name'), hosts: str('hosts') ? [str('hosts')!] : [], settings });
           console.log(describeSite(site));
-          console.log(`\nTracker: <script defer src="https://<dossier>/api/collect"></script> on ${site.hosts[0] ?? 'the site'}`);
-          console.log(`Server key: dossier site key ${site.id}`);
+          console.log(`\n${nextSteps(site).join('\n')}`);
         } catch (err) {
           fail(err instanceof Error ? err.message : String(err));
         }

@@ -123,7 +123,7 @@ Store it as a secret on your backend. The browser never sees it, and the browser
 An Express handler:
 
 ```js
-import { READ_TOKEN_ROUTES } from '@trevor050/dossier'; // the exact set a read token reaches
+import { READ_TOKEN_ROUTES } from '@trevor050/dossier/routes'; // the exact set a read token reaches (no server code loaded)
 
 const DOSSIER = 'https://dossier.example.internal';
 

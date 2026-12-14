@@ -2,7 +2,8 @@
 // directions, networking only through the host's fetcher, no writes to the host's URL unless the host
 // owns the route, keyboard focus and accessible names inside the shadow root, the analytics view and
 // dashboard options (never the host's meta tags), and screenshots of both views at 1440 and 390 in light
-// and dark. Fails on any console error.
+// and dark, and a host with many boards (the tab strip scrolls instead of clipping). Fails on any console
+// error in the main views.
 // Usage: npm run demo; node scripts/embed-demo/server.mjs; node scripts/embed-check.mjs [outDir]
 //   HOST=http://127.0.0.1:8790 (the embed host demo)
 import { mkdirSync } from 'node:fs';
@@ -61,7 +62,8 @@ const embedStyles = (page) =>
     const pick = {
       root: root.querySelector('.dossier-embed'),
       navLink: root.querySelector('nav[aria-label="Site"] a'),
-      segmentButton: root.querySelector('[role="radiogroup"] button, [role="group"] button, button'),
+      // The range control's button (a selector list would return whichever button comes first in the DOM).
+      segmentButton: root.querySelector('[role="radiogroup"] button') ?? root.querySelector('[role="group"] button') ?? root.querySelector('button'),
       kpi: root.querySelector('dd.num'),
       cell: root.querySelector('td'),
       heading: root.querySelector('h2'),
@@ -273,6 +275,46 @@ for (const theme of ['light', 'dark']) {
   const r = await open('?theme=dark&hostile=1');
   await r.page.screenshot({ path: `${out}/hostile-dark-1440.png` });
   await r.context.close();
+}
+
+// 8. Many boards: the section tab strip scrolls (faded edge, arrow buttons, current tab kept in view)
+// instead of clipping its last tabs. The host's `sites` answer is padded with extra boards.
+for (const [name, query] of [['overview', ''], ['analytics', 'view=analytics&']]) {
+  const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, colorScheme: 'light' });
+  const page = await context.newPage();
+  await page.route('**/hq-api/dossier?*api=sites*', async (route) => {
+    const res = await route.fetch();
+    const body = await res.json();
+    const site = new URL(route.request().url()).searchParams.get('site');
+    for (const s of body.sites ?? []) {
+      if (s.id === site) s.boards = [...(s.boards ?? []), ...['Activation funnel', 'Retention cohorts', 'Billing health', 'Support load', 'Search quality', 'Onboarding', 'Growth', 'Reliability'].map((label, i) => ({ id: `many-${i}`, label }))];
+    }
+    await route.fulfill({ response: res, json: body });
+  });
+  await page.goto(`${host}/?${query}theme=light`, { waitUntil: 'networkidle' });
+  await (query ? readyAnalytics(page) : ready(page));
+  const strip = '#dossier div:has(> nav[aria-label="Site"])';
+  const state = () => page.evaluate(() => {
+    const nav = document.querySelector('#dossier').shadowRoot.querySelector('nav[aria-label="Site"]');
+    const n = nav.getBoundingClientRect();
+    const cur = nav.querySelector('[aria-current="page"]')?.getBoundingClientRect();
+    return { overflow: nav.scrollWidth > nav.clientWidth, curInView: !!cur && cur.left >= n.left - 1 && cur.right <= n.right + 1, hostY: scrollY, hostOverflow: document.documentElement.scrollWidth - innerWidth };
+  });
+  const before = await state();
+  check(before.overflow, `many boards ${name} 1440: the tabs outgrow the strip (test setup)`);
+  check(await page.locator(`${strip} > button:has(svg.lucide-chevron-right)`).isVisible(), `many boards ${name} 1440: a next arrow shows the hidden tabs`);
+  await page.screenshot({ path: `${out}/tabs-many-boards-${name}-1440.png`, clip: { x: 0, y: 0, width: 1440, height: 260 } });
+  for (let i = 0; i < 6 && (await page.locator(`${strip} > button:has(svg.lucide-chevron-right)`).isVisible()); i++) {
+    await page.locator(`${strip} > button:has(svg.lucide-chevron-right)`).click();
+    await page.waitForTimeout(450);
+  }
+  await page.locator('#dossier nav[aria-label="Site"] a').last().click();
+  await page.waitForTimeout(800);
+  const after = await state();
+  check(after.curInView, `many boards ${name} 1440: the last board tab opens fully in view`);
+  check(after.hostY === 0 && after.hostOverflow <= 0, `many boards ${name} 1440: the host page neither scrolls nor overflows`);
+  await page.screenshot({ path: `${out}/tabs-many-boards-${name}-1440-end.png`, clip: { x: 0, y: 0, width: 1440, height: 260 } });
+  await context.close();
 }
 
 await browser.close();

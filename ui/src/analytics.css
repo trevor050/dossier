@@ -488,6 +488,9 @@
     gap: 12px;
     padding-bottom: 10px;
   }
+  .analytics-site > div:first-child > div:has(> nav) {
+    width: 100%;
+  }
   .analytics-site > div:first-child nav {
     width: 100%;
     margin: 0;

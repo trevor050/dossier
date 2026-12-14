@@ -1,4 +1,5 @@
 import { lookupReadToken, READ_TOKEN_PREFIX } from '../read-token.js';
+import { READ_TOKEN_ROUTES } from '../../routes.js';
 import { log } from '../log.js';
 import { ProspectInputError } from '../outreach/prospect-state.js';
 import { dataVersion } from '../data-version.js';
@@ -200,16 +201,8 @@ type Auth =
 
 const accessConfigured = (config: DossierConfig) => Boolean(config.access.teamDomain && config.access.audiences.length);
 
-// Explicit allowlist. New analytics routes need to opt in after their read behavior is checked.
-/** Admin API routes a site read token (`dsr_`) may call: analytics reads, `sites` and `deploys`. Hosts proxying the embed allow exactly these. */
-export const READ_TOKEN_ROUTES: ReadonlySet<string> = new Set([
-  'analytics.site', 'analytics.compare', 'analytics.brief', 'analytics.visits', 'analytics.segments',
-  'analytics.flows', 'analytics.attention', 'analytics.actions', 'analytics.overview', 'analytics.acquisition',
-  'analytics.content', 'analytics.page', 'analytics.behavior', 'analytics.funnels', 'analytics.audience',
-  'analytics.quality', 'analytics.live', 'analytics.pulse', 'sites', 'deploys',
-  // Metrics module reads (metrics/read.ts): aggregates after k-suppression, 404 when the site has no module.
-  'metrics.registry', 'metrics.series', 'metrics.breakdown', 'signals.list', 'boards',
-]);
+/** Admin API routes a site read token (`dsr_`) may call. Defined dependency-free in src/routes.ts for host proxies. */
+export { READ_TOKEN_ROUTES };
 
 /**
  * Dashboard authentication. DOSSIER_AUTH picks the methods: `token` (bearer or the signed
