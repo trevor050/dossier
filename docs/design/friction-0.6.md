@@ -2,7 +2,7 @@
 
 Three agents integrated Dossier 0.6 pre-releases into a real product, one lane each, and logged every point where they had to read Dossier's source, guess, or work around something. This file restates each entry without the consumer's specifics and records what 0.6 did about it. The fixes are judged by the thesis test (docs/design/thesis.md): an agent should be able to install and operate Dossier from the docs, the schemas and the `--json` CLI alone.
 
-Totals: 41 entries; 34 closed, 7 open. Section 4 lists friction found while building the fixes; it is not counted in the totals.
+Totals: 41 entries; 34 closed, 7 open. Section 4 lists friction found while building the fixes, and section 5 friction from the first production upgrade; neither is counted in the totals.
 
 ## 1. Relay ingest (13 entries)
 
@@ -80,3 +80,14 @@ The skill was then run end to end by two fresh agents on throwaway sample sites 
 | N9 | The recipe's `clientIp` had no source for a bare Node server. | **Fixed.** The recipe names `req.socket.remoteAddress` and the proxy headers. |
 | N10 | Doctor's CSP check loaded `http://<host>/`, so a site served on another port (local trial) was skipped. | **Fixed.** Hosts carry their port (`localhost:3000`) and doctor probes it; `doctor --page-url` (or `DOSSIER_PAGE_URL`) probes exact pages, and a page whose host no site lists fails with the host to add. The skipped check's fix names the option. |
 | N11 | Exercising the relay by hand needed a tracker body; the minimal shape was found from `detail` values. | **Fixed.** relay.md "Test the relay by hand" gives the minimal body and its rules; a test forwards the documented body through `createRelay` and checks it is stored. A full tracker body schema stays open (R3). |
+
+## 5. First production upgrade to 0.6.1
+
+A business-preset consumer upgraded from 0.5.0 to 0.6.1 in production. It restored a production dump, captured 15 admin API responses on 0.5.0, migrated, served the same copy on 0.6.1 and diffed. The only differences were timestamps and time decay, and migrations 20 to 23 applied cleanly. Every session on that site arrives through `import beacon-log`, not the native collector. What it hit:
+
+| # | Friction | Status |
+|---|---|---|
+| U1 | `doctor --json` returns `ok: false` when run from a one-shot CLI container without the server's environment, because the admin-token check cannot see the serving process's config. | **Open.** Needs a way to mark the check as verified elsewhere, or to read the serving config. |
+| U2 | Doctor fails "site key missing" for a site that never sends server events (its data comes from imports). | **Open.** Should be info or skip when a site has no server ingest. |
+| U3 | The privacy upgrade notice in `migrate` and `doctor` ("persist=none now forces native analytics to be cookieless…") appears even for a site with no native collector traffic, which sent the operator into parity work to prove it had no effect. | **Open.** The notice should say when a site had no native sessions in the last 30 days, so the change has no effect there. |
+| U4 | `site set` with a setting added in 0.6 fails with "unknown setting" until the CLI runs the new version. Deployments that pin the CLI image separately from the server hit this. | **Open.** One sentence in the upgrade notes: upgrade every image that runs the CLI before using new settings. |
